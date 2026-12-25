@@ -413,7 +413,19 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
             <button class="btn tiny ${s.aiSettings?.useFastTriage !== false ? 'primary' : ''}" data-action="toggle-ai-triage">
               Fast Triage (decision-2): ${s.aiSettings?.useFastTriage !== false ? 'ON' : 'OFF'}
             </button>
-            <span class="tiny mono">Daily Calls: <b>${s.aiSettings?.callsToday ?? 0} / ${s.aiSettings?.dailyBudget ?? 120}</b></span>
+            <span class="tiny mono">AI Calls Today: <b>${s.aiSettings?.callsToday ?? 0}</b></span>
+            ${(() => {
+              const defaultPartnerId =
+                PARTNERS.find((p) => Boolean(s.aiCompanies?.[p.id]?.enabled))?.id ??
+                PARTNERS[0]?.id ??
+                'verdant';
+              return `
+                <select id="ai-test-partner-select" aria-label="Select AI rival to test" style="padding:3px 6px;font-size:11px;">
+                  ${PARTNERS.map((p) => `<option value="${esc(p.id)}" ${p.id === defaultPartnerId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                </select>
+                <button class="btn tiny primary" data-action="test-ai-plan" data-partner="${esc(defaultPartnerId)}">Run AI Plan Now (Test)</button>
+              `;
+            })()}
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin-bottom:10px;">
             <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">
@@ -448,16 +460,6 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
                 <option value="low" ${s.aiSettings?.dmThinkingLevel === 'low' ? 'selected' : ''}>Low (Quick)</option>
                 <option value="medium" ${s.aiSettings?.dmThinkingLevel === 'medium' ? 'selected' : ''}>Medium (Thoughtful)</option>
                 <option value="high" ${s.aiSettings?.dmThinkingLevel === 'high' ? 'selected' : ''}>High (Detailed)</option>
-              </select>
-            </label>
-            <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">
-              <span>Daily Call Budget</span>
-              <select data-ai-setting="dailyBudget" style="padding:5px 7px;">
-                <option value="50" ${(s.aiSettings?.dailyBudget ?? 120) === 50 ? 'selected' : ''}>50 calls / day</option>
-                <option value="120" ${(s.aiSettings?.dailyBudget ?? 120) === 120 ? 'selected' : ''}>120 calls / day (Default)</option>
-                <option value="250" ${(s.aiSettings?.dailyBudget ?? 120) === 250 ? 'selected' : ''}>250 calls / day</option>
-                <option value="500" ${(s.aiSettings?.dailyBudget ?? 120) === 500 ? 'selected' : ''}>500 calls / day</option>
-                <option value="1000" ${(s.aiSettings?.dailyBudget ?? 120) === 1000 ? 'selected' : ''}>1,000 calls / day</option>
               </select>
             </label>
           </div>
@@ -495,8 +497,10 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
                         ? (() => {
                             const aiC = s.aiCompanies?.[e.partnerId];
                             const live = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
-                            const badge = aiC?.lastStatus === 'thinking' ? 'Thinking...' : live ? 'AI Live' : 'Heuristic';
-                            return `<button class="wiki-link" data-action="view-company" data-partner="${esc(e.partnerId)}">${esc(e.name)}</button> <span class="tag ${live ? 'good' : ''}" style="font-size:10px;">${badge}</span>`;
+                            const badge = aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : live ? 'AI Live' : 'Heuristic';
+                            const cls = aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : live ? 'good' : '';
+                            const errTitle = aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${esc(aiC.lastError)}"` : '';
+                            return `<button class="wiki-link" data-action="view-company" data-partner="${esc(e.partnerId)}">${esc(e.name)}</button> <span class="tag ${cls}" style="font-size:10px;"${errTitle}>${badge}</span>`;
                           })()
                         : `${esc(e.name)}${e.isPlayer ? ' <span class="tag good">YOU</span>' : ''}`
                     }</td>
@@ -691,8 +695,10 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                         <span>${esc(activePartner.name)} ${(() => {
                           const aiC = s.aiCompanies?.[activePartner.id];
                           const live = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
-                          const badge = aiC?.lastStatus === 'thinking' ? 'Thinking...' : live ? 'AI Live' : 'Heuristic';
-                          return `<span class="tag ${live ? 'good' : ''}" style="font-size:10px;">${badge}</span>`;
+                          const badge = aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : live ? 'AI Live' : 'Heuristic';
+                          const cls = aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : live ? 'good' : '';
+                          const errTitle = aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${esc(aiC.lastError)}"` : '';
+                          return `<span class="tag ${cls}" style="font-size:10px;"${errTitle}>${badge}</span>`;
                         })()}</span>
                         <span class="tag good">${activePartner.reliability}% Reliable</span>
                       </div>

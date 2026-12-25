@@ -4740,7 +4740,6 @@ const ALLOWED_AI_THINKING: AiThinkingLevel[] = ['minimal', 'low', 'medium', 'hig
 export function createDefaultAiSettings(): AiSettings {
   return {
     enabled: true,
-    dailyBudget: 120,
     callsToday: 0,
     callsDayKey: todayKey(),
     plannerModel: 'gemini-3.5-flash-lite',
@@ -4759,7 +4758,6 @@ export function hydrateAiSettings(raw: unknown): AiSettings {
   const sameDay = r.callsDayKey === dayKey;
   return {
     enabled: typeof r.enabled === 'boolean' ? r.enabled : base.enabled,
-    dailyBudget: Number.isFinite(r.dailyBudget) ? Math.max(10, Math.min(2000, Math.round(r.dailyBudget!))) : base.dailyBudget,
     callsToday: sameDay && Number.isFinite(r.callsToday) ? Math.max(0, Math.round(r.callsToday!)) : 0,
     callsDayKey: dayKey,
     plannerModel: r.plannerModel && ALLOWED_AI_MODELS.includes(r.plannerModel) ? r.plannerModel : base.plannerModel,
@@ -4772,7 +4770,7 @@ export function hydrateAiSettings(raw: unknown): AiSettings {
 
 export function updateAiModelSettings(
   s: GameState,
-  patch: Partial<Pick<AiSettings, 'plannerModel' | 'fallbackModel' | 'thinkingLevel' | 'dmThinkingLevel' | 'dailyBudget' | 'useFastTriage'>>
+  patch: Partial<Pick<AiSettings, 'plannerModel' | 'fallbackModel' | 'thinkingLevel' | 'dmThinkingLevel' | 'useFastTriage'>>
 ): AiSettings {
   if (!s.aiSettings) s.aiSettings = createDefaultAiSettings();
   if (patch.plannerModel && ALLOWED_AI_MODELS.includes(patch.plannerModel)) {
@@ -4786,9 +4784,6 @@ export function updateAiModelSettings(
   }
   if (patch.dmThinkingLevel && ALLOWED_AI_THINKING.includes(patch.dmThinkingLevel)) {
     s.aiSettings.dmThinkingLevel = patch.dmThinkingLevel;
-  }
-  if (typeof patch.dailyBudget === 'number' && Number.isFinite(patch.dailyBudget)) {
-    s.aiSettings.dailyBudget = Math.max(10, Math.min(2000, Math.round(patch.dailyBudget)));
   }
   if (typeof patch.useFastTriage === 'boolean') {
     s.aiSettings.useFastTriage = patch.useFastTriage;
@@ -4965,9 +4960,8 @@ export function toggleAiRival(s: GameState, rivalId: string, enabled?: boolean):
   return c.enabled;
 }
 
-export function setAiDailyBudget(s: GameState, budget: number): void {
-  if (!s.aiSettings) s.aiSettings = createDefaultAiSettings();
-  s.aiSettings.dailyBudget = Math.max(10, Math.min(2000, Math.round(budget || 120)));
+export function setAiDailyBudget(_s: GameState, _budget: number): void {
+  // Deprecated — daily AI call cap removed; rely on real server HTTP 429 quota fallback.
 }
 
 export function tickAiCompaniesProgress(s: GameState, dtHours: number, cb?: SimCallbacks): void {

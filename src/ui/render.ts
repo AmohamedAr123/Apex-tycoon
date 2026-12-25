@@ -2324,9 +2324,10 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
                     ${(() => {
                       const aiC = s.aiCompanies?.[partner.id];
                       const isLive = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
-                      const status = aiC?.lastStatus === 'thinking' ? 'Thinking...' : isLive ? 'AI Live' : 'Heuristic';
-                      const cls = aiC?.lastStatus === 'thinking' ? 'warn' : isLive ? 'good' : '';
-                      return `<span class="tag ${cls}" style="font-size:10px;">${status}</span>`;
+                      const status = aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic';
+                      const cls = aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : isLive ? 'good' : '';
+                      const errTitle = aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${aiC.lastError.replace(/"/g, '&quot;')}"` : '';
+                      return `<span class="tag ${cls}" style="font-size:10px;"${errTitle}>${status}</span>`;
                     })()}
                     <span class="muted" style="font-size:11px;">${partner.reliability}% Rel.</span>
                     <button class="btn btn-xs" data-action="view-company" data-partner="${partner.id}">Built</button>
@@ -2869,9 +2870,12 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
             `).join('');
             return `
               <div class="wiki-section" style="margin:0;">
-                <div class="wiki-section-title">
-                  <span>AI Executive Intelligence <span class="tag ${isLive ? 'good' : ''}">${aiC.lastStatus === 'thinking' ? 'Thinking...' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
-                  <span class="tiny mono">Trust: <b>${aiC.memory.playerTrust}</b> · AI CV: <b>${fmtMoney(getAiCompanyValue(s, aiC))}</b></span>
+                <div class="wiki-section-title" style="flex-wrap:wrap;gap:6px;">
+                  <span>AI Executive Intelligence <span class="tag ${aiC.lastStatus === 'thinking' ? 'warn' : aiC.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC.lastStatus === 'error' && aiC.lastError ? ` title="${aiC.lastError.replace(/"/g, '&quot;')}"` : ''}>${aiC.lastStatus === 'thinking' ? 'Thinking...' : aiC.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="tiny mono">Trust: <b>${aiC.memory.playerTrust}</b> · AI CV: <b>${fmtMoney(getAiCompanyValue(s, aiC))}</b></span>
+                    <button class="btn btn-xs btn-primary" data-action="test-ai-plan" data-partner="${p.id}">Run AI Plan Now (Test)</button>
+                  </div>
                 </div>
                 <div class="tiny" style="margin-bottom:6px;"><b>Current Goal:</b> ${aiC.memory.currentGoal}</div>
                 ${execRows ? `<div style="margin-bottom:8px;">${execRows}</div>` : ''}
@@ -3016,7 +3020,7 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
     case 'auctions':
       return `auc:${(s.auctions ?? []).map((a) => `${a.id}:${a.currentBidUsd}:${a.playerIsHighest ? 1 : 0}`).join(',')}:${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}`).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'profile':
-      return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${s.aiSettings?.enabled ? 1 : 0}:${s.aiSettings?.useFastTriage !== false ? 1 : 0}:${s.aiSettings?.plannerModel ?? ''}:${s.aiSettings?.fallbackModel ?? ''}:${s.aiSettings?.thinkingLevel ?? ''}:${s.aiSettings?.dmThinkingLevel ?? ''}:${s.aiSettings?.callsToday ?? 0}:${s.aiSettings?.dailyBudget ?? 120}:${draft.aiServerConfigured ? 1 : 0}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.enabled ? 1 : 0}`).join(',')}:${Math.floor(getCompanyValue(s) / 500)}`;
+      return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${s.aiSettings?.enabled ? 1 : 0}:${s.aiSettings?.useFastTriage !== false ? 1 : 0}:${s.aiSettings?.plannerModel ?? ''}:${s.aiSettings?.fallbackModel ?? ''}:${s.aiSettings?.thinkingLevel ?? ''}:${s.aiSettings?.dmThinkingLevel ?? ''}:${s.aiSettings?.callsToday ?? 0}:${draft.aiServerConfigured ? 1 : 0}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.enabled ? 1 : 0}:${c.lastStatus ?? ''}`).join(',')}:${Math.floor(getCompanyValue(s) / 500)}`;
     case 'chat':
       return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}`).join(',')}`;
     default:
@@ -3243,7 +3247,7 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <strong style="font-size:16px;">${p.name}</strong>
             <span class="tag good">${p.rating ?? 'A'}</span>
-            <span class="tag ${isLive ? 'good' : ''}">${aiC?.lastStatus === 'thinking' ? 'Thinking...' : isLive ? 'AI Live' : 'Heuristic'}</span>
+            <span class="tag ${aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${aiC.lastError.replace(/"/g, '&quot;')}"` : ''}>${aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span>
             <span class="tag">Viewing Rival Campus</span>
           </div>
           <div class="panel-sub">${p.specialty} · CV <b class="mono">${fmtMoney(cv)}</b> · ${builtPlots.length} Buildings (${totalLevels} total levels)</div>
@@ -3424,9 +3428,12 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
       ${
         aiC
           ? `<div class="wiki-section" style="margin-top:12px;">
-              <div class="wiki-section-title">
-                <span>AI Executive Intelligence <span class="tag ${isLive ? 'good' : ''}">${aiC.lastStatus === 'thinking' ? 'Thinking...' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
-                <span class="tiny mono">Trust: <b>${aiC.memory.playerTrust}</b> · AI CV: <b>${fmtMoney(cv)}</b></span>
+              <div class="wiki-section-title" style="flex-wrap:wrap;gap:6px;">
+                <span>AI Executive Intelligence <span class="tag ${aiC.lastStatus === 'thinking' ? 'warn' : aiC.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC.lastStatus === 'error' && aiC.lastError ? ` title="${aiC.lastError.replace(/"/g, '&quot;')}"` : ''}>${aiC.lastStatus === 'thinking' ? 'Thinking...' : aiC.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="tiny mono">Trust: <b>${aiC.memory.playerTrust}</b> · AI CV: <b>${fmtMoney(cv)}</b></span>
+                  <button class="btn btn-xs btn-primary" data-action="test-ai-plan" data-partner="${p.id}">Run AI Plan Now (Test)</button>
+                </div>
               </div>
               <div class="tiny" style="margin-bottom:6px;"><b>Current Goal:</b> ${aiC.memory.currentGoal}</div>
               <div class="tiny muted" style="margin-bottom:8px;"><b>Notes:</b> ${aiC.memory.notesToSelf}</div>

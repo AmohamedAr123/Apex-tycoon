@@ -61,11 +61,36 @@ export async function callDecisionBrain(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ input, questions }),
     });
-    const data = (await res.json()) as { ok?: boolean; result?: { answers?: DecisionAnswer[] }; error?: string };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      result?: { answers?: Record<string, Record<string, unknown>> | DecisionAnswer[] };
+      error?: string;
+    };
     if (!res.ok || !data.ok) {
       return { ok: false, answers: [], error: data.error ?? `HTTP ${res.status}` };
     }
-    return { ok: true, answers: Array.isArray(data.result?.answers) ? data.result!.answers! : [] };
+    const rawAnswers = data.result?.answers;
+    let answers: DecisionAnswer[] = [];
+    if (Array.isArray(rawAnswers)) {
+      answers = rawAnswers;
+    } else if (rawAnswers && typeof rawAnswers === 'object') {
+      answers = Object.entries(rawAnswers).map(([id, val]) => ({
+        id,
+        type: (val?.type as DecisionAnswer['type']) ?? 'choice',
+        noul: typeof val?.noul === 'number' ? val.noul : undefined,
+        choice: typeof val?.choice === 'string' ? val.choice : undefined,
+        score: typeof val?.score === 'number' || typeof val?.score === 'string' ? val.score : undefined,
+        probability:
+          typeof val?.noul === 'number'
+            ? val.noul
+            : typeof val?.probability === 'number'
+            ? val.probability
+            : undefined,
+        value: (val?.choice ?? val?.score ?? val?.noul ?? val?.value) as DecisionAnswer['value'],
+        scores: val?.scores && typeof val.scores === 'object' ? (val.scores as Record<string, number>) : undefined,
+      }));
+    }
+    return { ok: true, answers };
   } catch (err) {
     return { ok: false, answers: [], error: err instanceof Error ? err.message : 'Network error' };
   }

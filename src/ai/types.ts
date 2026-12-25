@@ -18,7 +18,7 @@ export type AiTriggerEvent =
   | 'DAILY_STRATEGIC_REVIEW'
   | 'IDLE_PLOT_CHECK';
 
-export type AiRuntimeStatus = 'live' | 'thinking' | 'heuristic' | 'disabled';
+export type AiRuntimeStatus = 'live' | 'thinking' | 'heuristic' | 'error' | 'disabled';
 
 export type AiPlannerModel =
   | 'gemini-3.5-flash-lite'
@@ -68,11 +68,13 @@ export interface AiCompanyState {
   lastDecisionAtMs: number;
   cooldownUntilMs: number;
   lastStatus?: AiRuntimeStatus;
+  lastError?: string;
+  lastInteractionId?: string;
 }
 
 export interface AiSettings {
   enabled: boolean;
-  dailyBudget: number;
+  dailyBudget?: number; // deprecated — no longer enforced
   callsToday: number;
   callsDayKey: string;
   plannerModel?: AiPlannerModel;
@@ -112,6 +114,9 @@ export interface DecisionQuestion {
 export interface DecisionAnswer {
   id: string;
   type: 'noul' | 'choice' | 'score';
+  noul?: number;
+  choice?: string;
+  score?: number | string;
   probability?: number;
   value?: boolean | string | number;
   scores?: Record<string, number>;

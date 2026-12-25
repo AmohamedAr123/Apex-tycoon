@@ -1077,6 +1077,17 @@ document.addEventListener('click', (e) => {
       persistActiveSave();
       break;
     }
+    case 'test-ai-plan': {
+      const inSettings = target.closest('#ai-settings-panel');
+      const selectEl = inSettings?.querySelector('#ai-test-partner-select') as HTMLSelectElement | null;
+      const pid = (inSettings && selectEl?.value) || target.dataset.partner || 'verdant';
+      const rivalName = state.aiCompanies?.[pid]?.name ?? pid;
+      aiController.triggerTestPlan(pid);
+      pushToast(`Triggering live AI plan for ${rivalName}...`, 'info');
+      playSfx('click');
+      renderAll(true);
+      break;
+    }
     case 'open-ai-settings': {
       draft.viewingCompanyId = null;
       draft.drawerOpen = false;
@@ -1655,9 +1666,6 @@ document.addEventListener('change', (e) => {
     } else if (k === 'dmThinkingLevel') {
       updateAiModelSettings(state, { dmThinkingLevel: el.value as AiThinkingLevel });
       pushToast(`DM reply thinking level set to ${el.value}.`, 'info');
-    } else if (k === 'dailyBudget') {
-      updateAiModelSettings(state, { dailyBudget: Number(el.value) || 120 });
-      pushToast(`AI daily call budget set to ${el.value}.`, 'info');
     }
     playSfx('click');
     persistActiveSave();

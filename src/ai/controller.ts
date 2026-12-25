@@ -17,7 +17,6 @@ import type { AiCompanyState, AiTriggerEvent, PendingAiTrigger } from './types';
 
 const DEBOUNCE_MS = 15_000;
 const COOLDOWN_MS = 30_000;
-const MAX_RPM = 10;
 const BUDGET_KEY = 'apex_ai_daily_budget_v1';
 
 export class AiRivalController {
@@ -130,6 +129,31 @@ export class AiRivalController {
     }
   }
 
+  public triggerTestPlan(companyId: string): void {
+    const s = this.getState();
+    if (!s.aiCompanies) return;
+    const company = s.aiCompanies[companyId] ?? Object.values(s.aiCompanies)[0];
+    if (!company) return;
+
+    company.cooldownUntilMs = 0;
+    const existing = this.queue.get(company.id);
+    if (existing) {
+      if (!existing.events.includes('DAILY_STRATEGIC_REVIEW')) {
+        existing.events.push('DAILY_STRATEGIC_REVIEW');
+      }
+      existing.priority = 'immediate';
+      existing.enqueuedAtMs = Date.now();
+    } else {
+      this.queue.set(company.id, {
+        companyId: company.id,
+        events: ['DAILY_STRATEGIC_REVIEW'],
+        priority: 'immediate',
+        enqueuedAtMs: Date.now(),
+      });
+    }
+    void this.flush();
+  }
+
   private async flush(): Promise<void> {
     if (this.inFlight || this.queue.size === 0) return;
     const s = this.getState();
@@ -157,12 +181,10 @@ export class AiRivalController {
 
     this.inFlight = true;
     const aiMasterOn = Boolean(s.aiSettings?.enabled);
-    const budgetRemaining = (s.aiSettings?.callsToday ?? 0) < (s.aiSettings?.dailyBudget ?? 120);
     const canCallLive =
       aiMasterOn &&
       company.enabled &&
-      this.serverStatus.configured &&
-      this.callTimestamps.length < MAX_RPM;
+      this.serverStatus.configured;
 
     company.cooldownUntilMs = now + COOLDOWN_MS;
     company.lastStatus = canCallLive ? 'thinking' : 'heuristic';
@@ -182,7 +204,7 @@ export class AiRivalController {
         chosen.events.includes('DAILY_STRATEGIC_REVIEW') ||
         chosen.events.includes('ECONOMY_PHASE_SHIFT');
 
-      if (!needsPlanner && budgetRemaining) {
+      if (!needsPlanner) {
         const snapshot = buildCompactAiSnapshot(s, company);
         const res = await callDecisionBrain(
           JSON.stringify({ events: chosen.events, snapshot }),
@@ -206,38 +228,62 @@ export class AiRivalController {
             },
           ]
         );
-        this.recordApiCall(s);
-        if (res.ok && res.answers.length > 0) {
+        if (!res.ok) {
+          const errMsg = res.error ?? 'Decision API returned an error';
+          company.lastError = errMsg;
+          console.error(`[AI decision error] ${company.name}:`, errMsg);
+          appendAiDecisionLog(s, company, {
+            brain: 'decision-2',
+            event: chosen.events[0] ?? 'IDLE_PLOT_CHECK',
+            action: 'triage_error',
+            rationale: errMsg.slice(0, 180),
+            ok: false,
+          });
+          this.onToast(`${company.name} triage error: ${errMsg.slice(0, 90)}`, 'warn');
+        } else if (res.answers.length === 0) {
+          company.lastError = 'Decision API returned empty answers payload';
+          appendAiDecisionLog(s, company, {
+            brain: 'decision-2',
+            event: chosen.events[0] ?? 'IDLE_PLOT_CHECK',
+            action: 'triage_empty',
+            rationale: 'Decision API returned empty answers payload',
+            ok: false,
+          });
+        } else {
+          this.recordApiCall(s);
+          company.lastError = undefined;
           const actionAns = res.answers.find((a) => a.id === 'next_action');
           const contractAns = res.answers.find((a) => a.id === 'should_accept_contract');
-          const choice = String(actionAns?.value ?? 'hold');
-          if (chosen.events.includes('CONTRACT_RECEIVED') && contractAns && (contractAns.probability ?? 0) > 0) {
+          const choice = String(actionAns?.choice ?? actionAns?.value ?? 'hold');
+          const prob = contractAns?.noul ?? contractAns?.probability ?? 0;
+          if (chosen.events.includes('CONTRACT_RECEIVED') && contractAns && prob > 0) {
             const pending = s.contracts.find((c) => c.partnerId === company.id && c.status === 'pending_outgoing');
             if (pending) {
-              const accept = (contractAns.probability ?? 0) >= 0.52;
+              const accept = prob >= 0.52;
               const tr = executeAiTool(s, company, accept ? 'accept_contract' : 'decline_contract', { contractId: pending.id }, this.onToast);
               appendAiDecisionLog(s, company, {
                 brain: 'decision-2',
                 event: 'CONTRACT_RECEIVED',
                 action: accept ? 'accept_contract' : 'decline_contract',
-                rationale: `p=${(contractAns.probability ?? 0).toFixed(2)} (${tr.summary ?? tr.reason ?? ''})`,
+                rationale: `p=${prob.toFixed(2)} (${tr.summary ?? tr.reason ?? ''})`,
                 ok: tr.ok,
               });
             }
           }
           if (choice === 'escalate') {
-            await this.runPlanner(s, company, chosen, !budgetRemaining);
+            const planResult = await this.runPlanner(s, company, chosen, false);
+            company.lastStatus = planResult.ok ? 'live' : 'error';
           } else {
             this.executeDecisionChoice(s, company, chosen, choice);
+            company.lastStatus = 'live';
           }
-          company.lastStatus = 'live';
           return;
         }
       }
 
-      // Live planner / talking CEO (falls back to 3.1-flash-lite server-side on 429 or budget cap)
-      await this.runPlanner(s, company, chosen, !budgetRemaining);
-      company.lastStatus = 'live';
+      // Live planner / talking CEO (falls back to fallbackModel server-side on real HTTP 429 quota)
+      const planResult = await this.runPlanner(s, company, chosen, false);
+      company.lastStatus = planResult.ok ? 'live' : 'error';
     } finally {
       this.inFlight = false;
       this.onChanged();
@@ -249,7 +295,7 @@ export class AiRivalController {
     company: AiCompanyState,
     trigger: PendingAiTrigger,
     preferFallback: boolean
-  ): Promise<void> {
+  ): Promise<{ ok: boolean; error?: string; fallbackTriggered?: boolean }> {
     const snapshot = buildCompactAiSnapshot(s, company);
     const isDm = trigger.events.includes('PLAYER_DM_RECEIVED');
     const systemInstruction =
@@ -268,20 +314,57 @@ export class AiRivalController {
       ? (s.aiSettings?.dmThinkingLevel ?? 'minimal')
       : (s.aiSettings?.thinkingLevel ?? 'medium');
 
-    const res = await callPlannerBrain({
+    let res = await callPlannerBrain({
       input: prompt,
       system_instruction: systemInstruction,
       tools: AI_TOOL_DECLARATIONS,
+      previous_interaction_id: company.lastInteractionId,
       thinking_level: thinkingLevel,
       planner_model: plannerModel,
       fallback_model: fallbackModel,
       preferFallback,
     });
-    this.recordApiCall(s);
+
+    // If an old/expired previous_interaction_id was rejected, clear it and retry once cleanly
+    if (!res.ok && company.lastInteractionId && /interaction|not found|400|404/i.test(res.error ?? '')) {
+      company.lastInteractionId = undefined;
+      res = await callPlannerBrain({
+        input: prompt,
+        system_instruction: systemInstruction,
+        tools: AI_TOOL_DECLARATIONS,
+        thinking_level: thinkingLevel,
+        planner_model: plannerModel,
+        fallback_model: fallbackModel,
+        preferFallback,
+      });
+    }
 
     if (!res.ok) {
+      const errMsg = res.error ?? 'Unknown planner API error';
+      company.lastError = errMsg;
+      company.lastStatus = 'error';
+      console.error(`[AI planner error] ${company.name}:`, errMsg);
+      appendAiDecisionLog(s, company, {
+        brain:
+          plannerModel === 'gemini-3.1-flash-lite'
+            ? '3.1-flash-lite'
+            : plannerModel === 'gemini-2.5-flash'
+            ? '2.5-flash'
+            : '3.5-flash-lite',
+        event: trigger.events[0] ?? 'IDLE_PLOT_CHECK',
+        action: 'api_error',
+        rationale: errMsg.slice(0, 180),
+        ok: false,
+      });
+      this.onToast(`${company.name} AI error: ${errMsg.slice(0, 90)}`, 'warn');
       this.runHeuristic(s, company, trigger);
-      return;
+      return { ok: false, error: errMsg };
+    }
+
+    this.recordApiCall(s);
+    company.lastError = undefined;
+    if (res.interactionId) {
+      company.lastInteractionId = res.interactionId;
     }
 
     const brain =
@@ -315,6 +398,7 @@ export class AiRivalController {
         ok: tr.ok,
       });
     }
+    return { ok: true, fallbackTriggered: res.fallbackTriggered };
   }
 
   private executeDecisionChoice(
