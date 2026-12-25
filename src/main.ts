@@ -1,8 +1,17 @@
 import { loadState, registerAutoSave, saveState } from './platform';
-import { initAudioAssets, isMuted, playSfx, toggleMute, unlockAndStartBgm } from './audio';
+import {
+  initAudioAssets,
+  isMusicMuted,
+  isMuted,
+  playSfx,
+  toggleMusicMute,
+  toggleMute,
+  unlockAndStartBgm,
+} from './audio';
 import { startBackgroundCanvas } from './canvasBg';
 import {
   acceptIncomingContract,
+  cancelProduction,
   cancelRetail,
   constructBuilding,
   createInitialState,
@@ -10,6 +19,7 @@ import {
   demolishBuilding,
   dismissExecutive,
   getCompanyValue,
+  getLotQty,
   getNetWorth,
   getSpotPrice,
   hireExecutive,
@@ -17,11 +27,16 @@ import {
   marketBuy,
   marketSell,
   refreshCandidates,
+  renameBuilding,
+  rushPlotJob,
   sendOutgoingContract,
   startProduction,
   startQualityResearch,
   startRetail,
   stepSimulation,
+  switchRealm,
+  toggleRobots,
+  unlockPlotWithBoosts,
   upgradeBuilding,
   type SimCallbacks,
 } from './sim/engine';
@@ -32,11 +47,14 @@ import type {
   ContractDirection,
   ExecutiveRole,
   GameState,
+  HqSubTab,
+  RealmId,
   ResourceId,
   TabId,
 } from './types';
 import {
   createInitialDraft,
+  renderModal,
   renderNavbar,
   renderOnboarding,
   renderTopbar,
@@ -64,7 +82,9 @@ const topbarEl = document.getElementById('topbar') as HTMLElement;
 const navbarEl = document.getElementById('navbar') as HTMLElement;
 const onboardingEl = document.getElementById('onboarding') as HTMLElement;
 const workspaceEl = document.getElementById('workspace') as HTMLElement;
+const modalRootEl = document.getElementById('modal-root') as HTMLElement;
 const toastStackEl = document.getElementById('toast-stack') as HTMLElement;
+const metaThemeEl = document.getElementById('meta-theme-color') as HTMLMetaElement | null;
 
 const campusMap = createCampusMapController((plotIndex) => {
   if (state.screen !== 'playing') return;
@@ -75,6 +95,14 @@ const campusMap = createCampusMapController((plotIndex) => {
   renderAll(true);
   syncWindowGame();
 });
+
+function applyTheme(): void {
+  const theme = state.theme === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  if (metaThemeEl) {
+    metaThemeEl.setAttribute('content', theme === 'light' ? '#ffffff' : '#1c1c1c');
+  }
+}
 
 function pushToast(text: string, tone: 'info' | 'good' | 'warn' | 'bad' = 'info'): void {
   toasts.push({ id: toastSeq++, text, tone, ttl: 4.5 });
@@ -108,6 +136,9 @@ function syncWindowGame(): void {
       hour: Math.round(state.hour * 10) / 10,
       speed: state.speed,
       tab: state.selectedTab,
+      economyPhase: state.economyPhase,
+      activeSeason: state.activeSeason,
+      playerLevel: state.playerLevel,
       player: { x: state.selectedPlot, y: 0 },
     },
     sim(seconds: number) {
@@ -141,20 +172,23 @@ function syncWindowGame(): void {
 function isUserEditingInput(): boolean {
   const active = document.activeElement;
   if (!active) return false;
+  const inWorkspaceOrModal = workspaceEl.contains(active) || modalRootEl.contains(active);
   return (
-    workspaceEl.contains(active) &&
+    inWorkspaceOrModal &&
     (active.tagName === 'INPUT' || active.tagName === 'SELECT' || active.tagName === 'TEXTAREA')
   );
 }
 
 function renderAll(forceWorkspace = false): void {
+  applyTheme();
   if (state.screen !== 'playing') return;
-  renderTopbar(topbarEl, state, isMuted());
+  renderTopbar(topbarEl, state, isMuted(), isMusicMuted());
   renderNavbar(navbarEl, state);
   renderOnboarding(onboardingEl, state);
   if (forceWorkspace || !isUserEditingInput()) {
     renderWorkspace(workspaceEl, state, draft);
   }
+  renderModal(modalRootEl, state, draft);
   if (state.selectedTab === 'map') {
     const campusCanvas = workspaceEl.querySelector('#campus-canvas') as HTMLCanvasElement | null;
     if (campusCanvas) {
@@ -172,8 +206,11 @@ function enterGame(resumeExisting: boolean): void {
   playSfx('click');
   if (!resumeExisting) {
     state = createInitialState();
+    draft.modal = null;
   }
   state.screen = 'playing';
+  draft.companyNameDraft = state.companyName;
+  applyTheme();
   resetRenderCaches();
   titleScreen.classList.add('hidden');
   appEl.classList.remove('hidden');
@@ -187,6 +224,14 @@ function enterGame(resumeExisting: boolean): void {
 
 btnStart.addEventListener('click', () => enterGame(false));
 btnContinue.addEventListener('click', () => enterGame(true));
+
+modalRootEl.addEventListener('click', (e) => {
+  if (e.target === modalRootEl && draft.modal) {
+    draft.modal = null;
+    playSfx('click');
+    renderModal(modalRootEl, state, draft);
+  }
+});
 
 document.addEventListener('click', (e) => {
   const target = (e.target as HTMLElement | null)?.closest('[data-action]') as HTMLElement | null;
@@ -203,8 +248,20 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'toggle-music-mute': {
+      const nowMuted = toggleMusicMute();
+      pushToast(nowMuted ? 'Background music muted.' : 'Background music unmuted.', 'info');
+      break;
+    }
     case 'toggle-mute': {
       toggleMute();
+      break;
+    }
+    case 'toggle-theme': {
+      state.theme = state.theme === 'dark' ? 'light' : 'dark';
+      applyTheme();
+      playSfx('click');
+      void saveState(SAVE_KEY, state);
       break;
     }
     case 'toggle-guide': {
@@ -220,7 +277,46 @@ document.addEventListener('click', (e) => {
     case 'select-tab': {
       const tab = target.dataset.tab as TabId;
       state.selectedTab = tab;
+      if (tab === 'chat') {
+        state.notificationsRead = state.newsFeed.length;
+      }
       playSfx('click');
+      break;
+    }
+    case 'jump-hq': {
+      const sub = (target.dataset.sub as HqSubTab | undefined) ?? 'overview';
+      state.selectedTab = 'hq';
+      state.selectedHqSubTab = sub;
+      draft.companyNameDraft = state.companyName;
+      playSfx('click');
+      break;
+    }
+    case 'hq-sub': {
+      state.selectedHqSubTab = (target.dataset.sub as HqSubTab) ?? 'overview';
+      if (state.selectedHqSubTab === 'overview') {
+        draft.companyNameDraft = state.companyName;
+      }
+      playSfx('click');
+      break;
+    }
+    case 'save-company-name': {
+      const clean = draft.companyNameDraft.trim().slice(0, 32);
+      if (clean) {
+        state.companyName = clean;
+        draft.companyNameDraft = clean;
+        pushToast(`Company renamed to "${clean}".`, 'good');
+        playSfx('click');
+        void saveState(SAVE_KEY, state);
+      } else {
+        playSfx('error');
+        pushToast('Company name cannot be empty.', 'warn');
+      }
+      break;
+    }
+    case 'switch-realm': {
+      const realm = Number(target.dataset.realm) === 1 ? 1 : 0;
+      switchRealm(state, realm as RealmId, simCallbacks);
+      void saveState(SAVE_KEY, state);
       break;
     }
     case 'select-plot': {
@@ -228,19 +324,105 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
-    case 'construct': {
-      const plot = Number(target.dataset.plot);
-      const btype = target.dataset.btype as BuildingType;
-      if (constructBuilding(state, plot, btype, simCallbacks)) {
+    case 'unlock-slot': {
+      if (unlockPlotWithBoosts(state, simCallbacks)) {
         void saveState(SAVE_KEY, state);
       }
       break;
     }
-    case 'upgrade': {
-      const plot = Number(target.dataset.plot);
-      if (upgradeBuilding(state, plot, simCallbacks)) {
+    case 'open-build-modal': {
+      const plotIndex = Number(target.dataset.plot);
+      const btype = target.dataset.btype as BuildingType;
+      draft.modal = {
+        kind: 'construction',
+        plotIndex,
+        buildingType: btype,
+        targetLevel: 1,
+        isUpgrade: false,
+      };
+      playSfx('click');
+      break;
+    }
+    case 'open-upgrade-modal': {
+      const plotIndex = Number(target.dataset.plot);
+      const plot = state.plots[plotIndex];
+      if (plot?.buildingType) {
+        draft.modal = {
+          kind: 'construction',
+          plotIndex,
+          buildingType: plot.buildingType,
+          targetLevel: plot.level + 1,
+          isUpgrade: true,
+        };
+        playSfx('click');
+      }
+      break;
+    }
+    case 'open-rename-modal': {
+      const plotIndex = Number(target.dataset.plot);
+      const plot = state.plots[plotIndex];
+      if (plot?.buildingType) {
+        draft.renameValue = plot.customName ?? '';
+        draft.modal = {
+          kind: 'rename',
+          plotIndex,
+        };
+        playSfx('click');
+      }
+      break;
+    }
+    case 'close-modal': {
+      draft.modal = null;
+      playSfx('click');
+      break;
+    }
+    case 'confirm-rename': {
+      if (draft.modal?.kind === 'rename') {
+        renameBuilding(state, draft.modal.plotIndex, draft.renameValue);
+        draft.modal = null;
+        playSfx('click');
+        pushToast('Building name updated.', 'good');
         void saveState(SAVE_KEY, state);
       }
+      break;
+    }
+    case 'confirm-build': {
+      if (draft.modal?.kind === 'construction' && draft.modal.buildingType) {
+        const buyMissing = target.dataset.buyMissing === '1';
+        const ok = draft.modal.isUpgrade
+          ? upgradeBuilding(state, draft.modal.plotIndex, buyMissing, simCallbacks)
+          : constructBuilding(
+              state,
+              draft.modal.plotIndex,
+              draft.modal.buildingType,
+              buyMissing,
+              simCallbacks
+            );
+        if (ok) {
+          draft.modal = null;
+          void saveState(SAVE_KEY, state);
+        }
+      }
+      break;
+    }
+    case 'toggle-robots': {
+      const plot = Number(target.dataset.plot);
+      if (toggleRobots(state, plot, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'rush-job': {
+      const plot = Number(target.dataset.plot);
+      if (rushPlotJob(state, plot, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'cancel-prod': {
+      const plot = Number(target.dataset.plot);
+      cancelProduction(state, plot, simCallbacks);
+      void saveState(SAVE_KEY, state);
       break;
     }
     case 'demolish': {
@@ -249,17 +431,40 @@ document.addEventListener('click', (e) => {
       void saveState(SAVE_KEY, state);
       break;
     }
+    case 'step-prod-q': {
+      const delta = Number(target.dataset.delta) || 0;
+      draft.prodQuality = Math.max(0, Math.min(12, draft.prodQuality + delta));
+      playSfx('click');
+      break;
+    }
+    case 'set-prod-preset': {
+      const mode = target.dataset.mode === 'hours' ? 'hours' : 'qty';
+      const val = Math.max(1, Math.min(48, Number(target.dataset.val) || 1));
+      draft.prodInputMode = mode;
+      draft.prodBatches = val;
+      playSfx('click');
+      break;
+    }
     case 'start-prod': {
       const plot = Number(target.dataset.plot);
       const recipe = target.dataset.recipe ?? '';
       const q = Number(target.dataset.quality ?? 0);
-      startProduction(state, plot, recipe, draft.prodBatches, q, simCallbacks);
+      const batches = Number(target.dataset.batches ?? draft.prodBatches) || 1;
+      startProduction(state, plot, recipe, batches, q, simCallbacks);
       break;
     }
     case 'start-retail': {
       const plot = Number(target.dataset.plot);
       const [itemId, qStr] = draft.retailItemKey.split(':');
-      startRetail(state, plot, itemId as ResourceId, Number(qStr || 0), draft.retailQty, draft.retailPrice, simCallbacks);
+      startRetail(
+        state,
+        plot,
+        itemId as ResourceId,
+        Number(qStr || 0),
+        draft.retailQty,
+        draft.retailPrice,
+        simCallbacks
+      );
       break;
     }
     case 'cancel-retail': {
@@ -267,11 +472,58 @@ document.addEventListener('click', (e) => {
       cancelRetail(state, plot, simCallbacks);
       break;
     }
-    case 'quick-sell-spot': {
+    case 'wh-toggle-show-all': {
+      draft.whShowAll = !draft.whShowAll;
+      playSfx('click');
+      break;
+    }
+    case 'wh-cat': {
+      draft.whCategory = target.dataset.cat ?? 'all';
+      playSfx('click');
+      break;
+    }
+    case 'wh-select-card': {
+      const key = target.dataset.key ?? '';
+      if (key) {
+        draft.whSelectedKey = draft.whSelectedKey === key ? null : key;
+        if (draft.whSelectedKey) {
+          const [itemId, qStr] = draft.whSelectedKey.split(':');
+          const q = Number(qStr || 0);
+          const have = getLotQty(state, itemId as ResourceId, q);
+          draft.whSellQty = Math.max(1, Math.min(have || 1, draft.whSellQty || 1));
+          draft.whSellPrice = Math.round(getSpotPrice(state, itemId as ResourceId, q) * 100) / 100;
+        }
+        playSfx('click');
+      }
+      break;
+    }
+    case 'wh-goto-market': {
+      const item = target.dataset.item as ResourceId;
+      if (item) {
+        state.selectedMarketItem = item;
+        state.selectedTab = 'market';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'wh-goto-enc': {
+      const item = target.dataset.item as ResourceId;
+      if (item) {
+        draft.encMode = 'items';
+        draft.encCategory = 'all';
+        draft.encSearch = item.replace(/_/g, ' ');
+        state.selectedTab = 'encyclopedia';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'wh-sell-exchange': {
       const item = target.dataset.item as ResourceId;
       const q = Number(target.dataset.quality ?? 0);
-      const qty = Number(target.dataset.qty ?? 1);
-      marketSell(state, item, q, qty, simCallbacks);
+      const customPrice = draft.whSellPrice > 0 ? draft.whSellPrice : undefined;
+      if (marketSell(state, item, q, draft.whSellQty, customPrice, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
       break;
     }
     case 'quick-b2b': {
@@ -323,11 +575,24 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'market-buy': {
-      marketBuy(state, state.selectedMarketItem, state.selectedMarketQuality, draft.marketQty, simCallbacks);
+      marketBuy(
+        state,
+        state.selectedMarketItem,
+        state.selectedMarketQuality,
+        draft.marketQty,
+        simCallbacks
+      );
       break;
     }
     case 'market-sell': {
-      marketSell(state, state.selectedMarketItem, state.selectedMarketQuality, draft.marketQty, simCallbacks);
+      marketSell(
+        state,
+        state.selectedMarketItem,
+        state.selectedMarketQuality,
+        draft.marketQty,
+        undefined,
+        simCallbacks
+      );
       break;
     }
     case 'accept-contract': {
@@ -372,6 +637,30 @@ document.addEventListener('click', (e) => {
       refreshCandidates(state, simCallbacks);
       break;
     }
+    case 'enc-mode': {
+      draft.encMode = target.dataset.mode === 'buildings' ? 'buildings' : 'items';
+      playSfx('click');
+      break;
+    }
+    case 'enc-cat': {
+      draft.encCategory = target.dataset.cat ?? 'all';
+      playSfx('click');
+      break;
+    }
+    case 'jump-rd-search': {
+      const itemName = target.dataset.item ?? '';
+      draft.rdCategory = 'all';
+      draft.rdSearch = itemName;
+      state.selectedTab = 'hq';
+      state.selectedHqSubTab = 'rd';
+      playSfx('click');
+      break;
+    }
+    case 'mark-news-read': {
+      state.notificationsRead = state.newsFeed.length;
+      playSfx('click');
+      break;
+    }
   }
 
   uiDirty = true;
@@ -383,7 +672,7 @@ document.addEventListener('change', (e) => {
   const el = e.target as HTMLInputElement | HTMLSelectElement | null;
   if (!el) return;
   if (el.dataset.action === 'select-market-quality') {
-    state.selectedMarketQuality = Number(el.value);
+    state.selectedMarketQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
     renderAll(true);
     return;
   }
@@ -391,15 +680,19 @@ document.addEventListener('change', (e) => {
   if (!key) return;
   switch (key) {
     case 'prodBatches':
-      draft.prodBatches = Math.max(1, Math.min(20, Number(el.value) || 1));
+      draft.prodBatches = Math.max(1, Math.min(48, Number(el.value) || 1));
+      break;
+    case 'prodInputMode':
+      draft.prodInputMode = el.value === 'hours' ? 'hours' : 'qty';
       break;
     case 'prodQuality':
-      draft.prodQuality = Number(el.value) || 0;
+      draft.prodQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
       break;
     case 'retailItemKey': {
       draft.retailItemKey = el.value;
       const [itemId, qStr] = el.value.split(':');
-      draft.retailPrice = Math.round(getSpotPrice(state, itemId as ResourceId, Number(qStr || 0)) * 1.18 * 100) / 100;
+      draft.retailPrice =
+        Math.round(getSpotPrice(state, itemId as ResourceId, Number(qStr || 0)) * 1.18 * 100) / 100;
       break;
     }
     case 'retailQty':
@@ -407,6 +700,12 @@ document.addEventListener('change', (e) => {
       break;
     case 'retailPrice':
       draft.retailPrice = Math.max(0.1, Number(el.value) || 1);
+      break;
+    case 'whSellQty':
+      draft.whSellQty = Math.max(1, Number(el.value) || 1);
+      break;
+    case 'whSellPrice':
+      draft.whSellPrice = Math.max(0.01, Number(el.value) || 0.01);
       break;
     case 'marketQty':
       draft.marketQty = Math.max(1, Number(el.value) || 1);
@@ -419,12 +718,16 @@ document.addEventListener('change', (e) => {
       break;
     case 'contractItem': {
       draft.contractItem = el.value as ResourceId;
-      draft.contractPrice = Math.round(getSpotPrice(state, draft.contractItem, draft.contractQuality) * 1.04 * 100) / 100;
+      draft.contractPrice =
+        Math.round(getSpotPrice(state, draft.contractItem, draft.contractQuality) * 1.04 * 100) /
+        100;
       break;
     }
     case 'contractQuality': {
-      draft.contractQuality = Number(el.value) || 0;
-      draft.contractPrice = Math.round(getSpotPrice(state, draft.contractItem, draft.contractQuality) * 1.04 * 100) / 100;
+      draft.contractQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
+      draft.contractPrice =
+        Math.round(getSpotPrice(state, draft.contractItem, draft.contractQuality) * 1.04 * 100) /
+        100;
       break;
     }
     case 'contractQty':
@@ -433,6 +736,12 @@ document.addEventListener('change', (e) => {
     case 'contractPrice':
       draft.contractPrice = Math.max(0.05, Number(el.value) || 0.05);
       break;
+    case 'renameValue':
+      draft.renameValue = el.value;
+      return;
+    case 'companyNameDraft':
+      draft.companyNameDraft = el.value;
+      return;
   }
   renderAll(true);
 });
@@ -446,11 +755,27 @@ document.addEventListener('input', (e) => {
     renderAll(true);
     return;
   }
-  if (key === 'buildSearch' || key === 'marketSearch' || key === 'rdSearch') {
+  if (key === 'renameValue') {
+    draft.renameValue = el.value;
+    return;
+  }
+  if (key === 'companyNameDraft') {
+    draft.companyNameDraft = el.value;
+    return;
+  }
+  if (
+    key === 'buildSearch' ||
+    key === 'whSearch' ||
+    key === 'marketSearch' ||
+    key === 'rdSearch' ||
+    key === 'encSearch'
+  ) {
     const selStart = el.selectionStart ?? el.value.length;
     draft[key] = el.value;
     renderAll(true);
-    const restored = workspaceEl.querySelector(`input[data-draft="${key}"]`) as HTMLInputElement | null;
+    const restored = workspaceEl.querySelector(
+      `input[data-draft="${key}"]`
+    ) as HTMLInputElement | null;
     if (restored) {
       restored.focus();
       restored.setSelectionRange(selStart, selStart);
@@ -458,9 +783,15 @@ document.addEventListener('input', (e) => {
   }
 });
 
-// Keyboard shortcuts (Space = toggle pause, 1/2/3 = speed)
+// Keyboard shortcuts (Escape = close modal, Space = toggle pause, 1/2/3 = speed)
 window.addEventListener('keydown', (e) => {
-  if (state.screen !== 'playing' || isUserEditingInput()) return;
+  if (state.screen !== 'playing') return;
+  if (e.key === 'Escape' && draft.modal) {
+    draft.modal = null;
+    renderModal(modalRootEl, state, draft);
+    return;
+  }
+  if (isUserEditingInput()) return;
   if (e.code === 'Space') {
     e.preventDefault();
     state.speed = state.speed === 0 ? 1 : 0;
@@ -481,15 +812,22 @@ window.addEventListener('keydown', (e) => {
 // ---------- Main Loop & Bootstrap ----------
 
 async function boot(): Promise<void> {
+  applyTheme();
   startBackgroundCanvas(bgCanvas);
   preloadCampusAssets();
   void initAudioAssets();
 
   const saved = await loadState<GameState | null>(SAVE_KEY, null);
-  if (saved && saved.schemaVersion === 1 && Number.isFinite(saved.cash)) {
+  if (
+    saved &&
+    (saved.schemaVersion === 1 || saved.schemaVersion === 2) &&
+    Number.isFinite(saved.cash)
+  ) {
     state = hydrateState(saved);
+    draft.companyNameDraft = state.companyName;
     hasSavedRun = true;
     btnContinue.style.display = 'inline-flex';
+    applyTheme();
   }
 
   registerAutoSave(() => (state.screen === 'playing' ? state : null), {

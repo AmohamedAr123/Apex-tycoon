@@ -466,7 +466,8 @@ export function createCampusMapController(
     col: number,
     row: number,
     isSelected: boolean,
-    isHovered: boolean
+    isHovered: boolean,
+    isLocked: boolean
   ): void {
     const px = col * STEP;
     const py = row * STEP;
@@ -550,23 +551,32 @@ export function createCampusMapController(
     c.stroke();
 
     const arm = badgeR * 0.45;
-    c.strokeStyle = isSelected || isHovered ? '#67e8f9' : '#94a3b8';
-    c.lineWidth = 2;
-    c.lineCap = 'round';
-    c.beginPath();
-    c.moveTo(center.x - arm, center.y - 2);
-    c.lineTo(center.x + arm, center.y - 2);
-    c.moveTo(center.x, center.y - 2 - arm);
-    c.lineTo(center.x, center.y - 2 + arm);
-    c.stroke();
+    if (isLocked) {
+      c.strokeStyle = '#94a3b8';
+      c.lineWidth = 1.6;
+      c.strokeRect(center.x - 5, center.y - 2, 10, 8);
+      c.beginPath();
+      c.arc(center.x, center.y - 2, 3.5, Math.PI, 0);
+      c.stroke();
+    } else {
+      c.strokeStyle = isSelected || isHovered ? '#67e8f9' : '#94a3b8';
+      c.lineWidth = 2;
+      c.lineCap = 'round';
+      c.beginPath();
+      c.moveTo(center.x - arm, center.y - 2);
+      c.lineTo(center.x + arm, center.y - 2);
+      c.moveTo(center.x, center.y - 2 - arm);
+      c.lineTo(center.x, center.y - 2 + arm);
+      c.stroke();
+    }
 
     const fontSize = Math.max(9, Math.min(12, Math.round(u * 0.15)));
-    c.font = `700 ${fontSize}px "Chakra Petch", sans-serif`;
+    c.font = `700 ${fontSize}px "Roboto Condensed", sans-serif`;
     c.textAlign = 'center';
     c.textBaseline = 'top';
-    c.fillStyle = isSelected || isHovered ? '#e2e8f0' : '#94a3b8';
+    c.fillStyle = isLocked ? '#64748b' : isSelected || isHovered ? '#e2e8f0' : '#94a3b8';
     c.fillText(
-      isSelected || isHovered ? `BUILD #${plot.index + 1}` : `#${plot.index + 1}`,
+      isLocked ? `LOCKED #${plot.index + 1}` : isSelected || isHovered ? `BUILD #${plot.index + 1}` : `#${plot.index + 1}`,
       Math.round(center.x),
       Math.round(center.y + badgeR + 1)
     );
@@ -781,16 +791,22 @@ export function createCampusMapController(
     c.fillText(lvText, bx + bw * 0.5, by + bh * 0.5 + 0.5);
     c.restore();
 
-    // Diegetic Production / Retail Progress Pill
-    if (plot.production || plot.retail) {
+    // Diegetic Construction / Production / Retail / Idle Status Pill
+    if (plot.construction || plot.production || plot.retail) {
       const topCenter = toScreen(px + 0.5, py + 0.5);
       const pillY = Math.round(drawY + drawH * 0.22 + liftY);
       let pct = 0;
       let label = '';
-      let barColor1 = '#06b6d4';
-      let barColor2 = '#10b981';
+      let barColor1 = '#337ab7';
+      let barColor2 = '#62b144';
 
-      if (plot.production) {
+      if (plot.construction) {
+        const cj = plot.construction;
+        pct = Math.min(1, cj.hoursElapsed / Math.max(0.01, cj.hoursTotal));
+        label = `${cj.kind === 'upgrading' ? `UPG Lv.${cj.targetLevel}` : 'BUILDING'} ${Math.round(pct * 100)}%`;
+        barColor1 = '#337ab7';
+        barColor2 = '#5bc0de';
+      } else if (plot.production) {
         const ord = plot.production;
         pct = Math.min(
           1,
@@ -806,21 +822,21 @@ export function createCampusMapController(
         const total = Math.max(1, ret.qtyRemaining + ret.qtySold);
         pct = Math.min(1, ret.qtySold / total);
         label = `Selling · ${ret.qtyRemaining}`;
-        barColor1 = '#d97706';
-        barColor2 = '#fbbf24';
+        barColor1 = '#c15e01';
+        barColor2 = '#f0ad4e';
       }
 
       const pFont = Math.max(9, Math.min(11, Math.round(u * 0.14)));
       c.save();
-      c.font = `700 ${pFont}px "Chakra Petch", sans-serif`;
-      const pillW = Math.round(Math.max(66, Math.min(118, c.measureText(label).width + 16)));
+      c.font = `700 ${pFont}px "Roboto Condensed", sans-serif`;
+      const pillW = Math.round(Math.max(70, Math.min(126, c.measureText(label).width + 16)));
       const pillH = Math.round(pFont + 13);
       const pillX = Math.round(topCenter.x - pillW * 0.5);
 
-      roundRect(c, pillX, pillY - pillH * 0.5, pillW, pillH, 6);
-      c.fillStyle = 'rgba(7, 13, 26, 0.9)';
+      roundRect(c, pillX, pillY - pillH * 0.5, pillW, pillH, 4);
+      c.fillStyle = 'rgba(8, 8, 8, 0.9)';
       c.fill();
-      c.strokeStyle = plot.retail ? 'rgba(245, 158, 11, 0.65)' : 'rgba(16, 185, 129, 0.65)';
+      c.strokeStyle = plot.construction ? '#5bc0de' : plot.retail ? '#f0ad4e' : '#62b144';
       c.lineWidth = 1.1;
       c.stroke();
 
@@ -836,7 +852,7 @@ export function createCampusMapController(
       const barY = Math.round(pillY + pillH * 0.5 - barH - 3.5);
 
       roundRect(c, barX, barY, barW, barH, 2);
-      c.fillStyle = 'rgba(148, 163, 184, 0.22)';
+      c.fillStyle = 'rgba(148, 163, 184, 0.25)';
       c.fill();
 
       const fillW = Math.max(3, barW * pct);
@@ -846,6 +862,20 @@ export function createCampusMapController(
       roundRect(c, barX, barY, fillW, barH, 2);
       c.fillStyle = grad;
       c.fill();
+      c.restore();
+    } else if (def.recipes.length > 0 || def.isRetail) {
+      // Subtle idle indicator badge
+      const topCenter = toScreen(px + 0.5, py + 0.5);
+      const pillY = Math.round(drawY + drawH * 0.24 + liftY);
+      c.save();
+      roundRect(c, topCenter.x - 16, pillY - 8, 32, 16, 4);
+      c.fillStyle = 'rgba(8, 8, 8, 0.68)';
+      c.fill();
+      c.font = '700 9px monospace';
+      c.fillStyle = '#b8b8b8';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText('zzz', topCenter.x, pillY + 0.5);
       c.restore();
     }
   }
@@ -1056,12 +1086,15 @@ export function createCampusMapController(
     const col = idx % COLS;
     const row = Math.floor(idx / COLS);
     const anchor = toScreen(col * STEP + 0.5, row * STEP);
+    const isLocked = idx >= s.unlockedSlots;
     const text = plot.buildingType
-      ? `${BUILDINGS[plot.buildingType]?.name ?? plot.buildingType} · Lv.${plot.level}`
-      : `Plot #${idx + 1} · Click to Construct`;
+      ? `${plot.customName ?? BUILDINGS[plot.buildingType]?.name ?? plot.buildingType} · Lv.${plot.level}${typeof plot.abundance === 'number' ? ` · ${(plot.abundance * 100).toFixed(0)}%` : ''}`
+      : isLocked
+      ? `Plot #${idx + 1} · Locked`
+      : `Plot #${idx + 1} · Click to Build`;
 
     c.save();
-    c.font = '700 12px "Chakra Petch", sans-serif';
+    c.font = '700 12px "Roboto Condensed", sans-serif';
     const tw = c.measureText(text).width;
     const padX = 10;
     const boxW = Math.round(tw + padX * 2);
@@ -1140,7 +1173,7 @@ export function createCampusMapController(
           if (item.plot.buildingType) {
             drawBuildingPlot(ctx, item.plot, item.col, item.row, isSelected, isHovered, currentState);
           } else {
-            drawEmptyPlot(ctx, item.plot, item.col, item.row, isSelected, isHovered);
+            drawEmptyPlot(ctx, item.plot, item.col, item.row, isSelected, isHovered, item.plot.index >= currentState.unlockedSlots);
           }
         }
       }

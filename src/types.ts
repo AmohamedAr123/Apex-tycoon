@@ -13,6 +13,12 @@ export type ResourceCategory =
   | 'seasonal'
   | 'research';
 
+export type EconomyPhase = 'recession' | 'normal' | 'boom';
+export type SeasonId = 'none' | 'halloween' | 'xmas' | 'spring' | 'summer';
+export type ThemeMode = 'dark' | 'light';
+export type RealmId = 0 | 1;
+export type PlotStatus = 'idle' | 'building' | 'upgrading' | 'producing' | 'selling';
+
 export interface ResourceDef {
   id: ResourceId;
   name: string;
@@ -72,6 +78,27 @@ export interface BuildingDef {
   upkeepReductionPerLevel?: number;
   execBonusPerLevel?: number;
   notes?: string;
+  hasAbundance?: boolean;
+  eligibleForRobots?: boolean;
+  salaryModifier?: number;
+  maxLevel?: number;
+}
+
+export interface ActiveModifier {
+  itemId: ResourceId;
+  itemName: string;
+  speedModifierPct: number;
+  sinceDay: number;
+  untilDay: number;
+}
+
+export interface ConstructionJob {
+  kind: 'building' | 'upgrading';
+  targetLevel: number;
+  hoursTotal: number;
+  hoursElapsed: number;
+  costUsd: number;
+  refValueLoss: number;
 }
 
 export interface ProductionOrder {
@@ -83,6 +110,7 @@ export interface ProductionOrder {
   hoursElapsed: number;
   hoursPerBatch: number;
   unitCostEstimate: number;
+  upfrontWagesPaid?: number;
 }
 
 export interface RetailOrder {
@@ -97,14 +125,18 @@ export interface RetailOrder {
 export interface PlotState {
   index: number;
   buildingType: BuildingType | null;
+  customName?: string | null;
   level: number;
+  hasRobots?: boolean;
+  abundance?: number | null; // 0.10..1.00 for Mine/Quarry/Oil Rig
+  construction?: ConstructionJob | null;
   production: ProductionOrder | null;
   retail: RetailOrder | null;
 }
 
 export interface InventoryLot {
   itemId: ResourceId;
-  quality: number; // 0..5
+  quality: number; // 0..12
   qty: number;
   avgCost: number;
 }
@@ -112,6 +144,8 @@ export interface InventoryLot {
 export interface OrderBookLevel {
   price: number;
   qty: number;
+  seller?: string;
+  quality?: number;
 }
 
 export interface MarketEntry {
@@ -169,10 +203,34 @@ export interface Executive {
   id: string;
   name: string;
   role: ExecutiveRole;
-  skill: number; // 1..5
+  skill: number; // 1..20 (management/role skill points)
   dailySalary: number;
   hireCost: number;
   bio: string;
+  xp?: number;
+  daysEmployed?: number;
+}
+
+export interface AccountingLedger {
+  retailRevenue: number;
+  exchangeRevenue: number;
+  contractRevenue: number;
+  wagesExpense: number;
+  constructionLoss: number;
+  marketFees: number;
+  transportCosts: number;
+  executiveSalaries: number;
+  upkeepAndBondInterest: number;
+  rdExpense: number;
+}
+
+export interface NewsEntry {
+  id: string;
+  day: number;
+  hour: number;
+  tag: 'TIMES' | 'ECONOMY' | 'EVENT' | 'SEASON' | 'CORP' | 'BOARD';
+  title: string;
+  body: string;
 }
 
 export interface OnboardingState {
@@ -190,20 +248,42 @@ export interface ActivityToast {
   ttl: number;
 }
 
-export type TabId = 'map' | 'warehouse' | 'market' | 'contracts' | 'rd' | 'executives';
+export type TabId =
+  | 'map'
+  | 'warehouse'
+  | 'market'
+  | 'hq'
+  | 'contracts'
+  | 'executives'
+  | 'encyclopedia'
+  | 'chat';
+
+export type HqSubTab = 'overview' | 'accounting' | 'rd' | 'economy';
 
 export interface GameState {
   schemaVersion: number;
   screen: 'title' | 'playing';
+  companyName: string;
+  realm: RealmId;
+  theme: ThemeMode;
   day: number;
   hour: number; // 0..23.99
   totalHours: number;
   speed: 0 | 1 | 2 | 4;
+  economyPhase: EconomyPhase;
+  activeSeason: SeasonId;
+  activeModifiers: ActiveModifier[];
   cash: number;
+  simBoosts: number;
+  playerLevel: number;
+  playerXp: number;
+  unlockedSlots: number;
   lifetimeRevenue: number;
   lifetimeProfit: number;
   dailyRevenue: number;
   dailyExpenses: number;
+  accounting: AccountingLedger;
+  accountingYesterday: AccountingLedger;
   plots: PlotState[];
   inventory: InventoryLot[];
   market: Record<ResourceId, MarketEntry>;
@@ -213,12 +293,16 @@ export interface GameState {
   activeResearch: ActiveResearch | null;
   executives: Record<ExecutiveRole, Executive | null>;
   candidates: Executive[];
+  newsFeed: NewsEntry[];
   onboarding: OnboardingState;
   selectedTab: TabId;
+  selectedHqSubTab: HqSubTab;
   selectedPlot: number;
   selectedMarketItem: ResourceId;
   selectedMarketQuality: number;
   nextContractSeq: number;
+  nextNewsSeq: number;
+  notificationsRead: number;
 }
 
 export interface GameHandle {
@@ -233,6 +317,9 @@ export interface GameHandle {
     hour: number;
     speed: number;
     tab: TabId;
+    economyPhase: EconomyPhase;
+    activeSeason: SeasonId;
+    playerLevel: number;
     player: { x: number; y: number };
   };
   sim(seconds: number): void;

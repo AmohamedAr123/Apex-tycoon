@@ -1,0 +1,2129 @@
+{
+  "meta": {
+    "title": "Sim Companies Clean-Room Specification — Aspects 2, 3, 4 & Complete UI/Interface",
+    "generated_date": "2026-12-25",
+    "purpose": "Single-file JSON specification for clean-room recreation in Google AI Studio Build Mode",
+    "sources": [
+      "https://www.simcompanies.com/api/v2/constants/core/",
+      "https://www.simcompanies.com/api/v2/constants/buildings/",
+      "https://www.simcompanies.com/api/v2/production-modifiers/0/",
+      "https://www.simcompanies.com/pages/faq/",
+      "https://www.simcompanies.com/pages/construction-guide/",
+      "https://www.simcompanies.com/pages/abundance/",
+      "https://www.simcompanies.com/pages/interface-tips/",
+      "https://www.simcompanies.com/pages/leveling/",
+      "https://www.simcompanies.com/pages/guide-for-beginners/",
+      "https://www.simcompanies.com/articles/time-table/",
+      "https://www.simcompanies.com/library/0/newspaper/153/",
+      "https://www.simcompanies.com/library/0/newspaper/243/",
+      "https://www.simcompanies.com/static/bundle/assets/index-CJGK8BHK.css",
+      "https://www.simcompanies.com/static/CACHE5/css/output.6ef25a7ca2d8.css"
+    ]
+  },
+  "aspect_2_game_clock_economy_and_events": {
+    "summary": "Time simulation engine controlling the Economy Phase cycle (Recession, Normal, Boom), weekly transitions, rotating temporary item speed modifiers, daily UTC tick events, and seasonal calendar windows.",
+    "verified_core_constants": {
+      "SALARY_MID": {
+        "0": 655,
+        "1": 700,
+        "2": 745
+      },
+      "PRODUCTION_SPEED_MODIFIER_DAYS": 21,
+      "PRODUCTION_SPEED_MODIFIER_RESOURCES": 3,
+      "PRODUCTION_SPEED_MODIFIER_FIRST_DAY": 0,
+      "MIN_WEATHER_SPEED_MULTIPLIER": 0.3,
+      "MAX_WEATHER_SPEED_MULTIPLIER": 1.7,
+      "TAG_EXPIRY_DAYS": 7
+    },
+    "economy_phases": {
+      "states": [
+        "recession",
+        "normal",
+        "boom"
+      ],
+      "state_ids": {
+        "0": "recession",
+        "1": "normal",
+        "2": "boom"
+      },
+      "allowed_transitions": {
+        "recession": [
+          "recession",
+          "normal"
+        ],
+        "normal": [
+          "recession",
+          "normal",
+          "boom"
+        ],
+        "boom": [
+          "normal",
+          "boom"
+        ]
+      },
+      "transition_schedule": "Weekly chance to shift on Fridays at 15:00 UTC.",
+      "effects": {
+        "recession": "Higher production speed (lower worker cost per unit), slower retail sales (lower optimal retail price).",
+        "normal": "Balanced baseline between production and retail.",
+        "boom": "Lower production speed (higher worker cost per unit), faster retail sales (higher optimal retail price)."
+      },
+      "verified_api_samples": {
+        "power_l1_units_per_hour": {
+          "recession": 2779.9987745786016,
+          "normal": 2566.9447221102296,
+          "boom": 2382.0267659152482,
+          "recession_vs_normal_pct": 8.3,
+          "boom_vs_normal_pct": -7.2
+        },
+        "apples_l1_units_per_hour": {
+          "recession": 206.25920866299035,
+          "normal": 202.18844174373334,
+          "boom": 198.44440343740476,
+          "recession_vs_normal_pct": 2.01,
+          "boom_vs_normal_pct": -1.85
+        },
+        "note": "Exact economy phase multiplier differs per product/building because input costs vs labor share vary by resource."
+      }
+    },
+    "temporary_production_modifiers": {
+      "duration_days": 21,
+      "resources_per_wave": 3,
+      "application_formula": "effective_speed = base_speed * (1 + speedModifier / 100)",
+      "snapshot_realm_0_dec_2026": [
+        {
+          "item_id": 142,
+          "item_name": "Salad",
+          "speed_modifier_pct": -29,
+          "since": "2026-12-14T00:00:00+00:00",
+          "until": "2027-01-04T00:00:00+00:00"
+        },
+        {
+          "item_id": 119,
+          "item_name": "Coffee powder",
+          "speed_modifier_pct": -23,
+          "since": "2026-12-14T00:00:00+00:00",
+          "until": "2027-01-04T00:00:00+00:00"
+        },
+        {
+          "item_id": 69,
+          "item_name": "Golden bars",
+          "speed_modifier_pct": -22,
+          "since": "2026-12-14T00:00:00+00:00",
+          "until": "2027-01-04T00:00:00+00:00"
+        },
+        {
+          "item_id": 131,
+          "item_name": "Meat balls",
+          "speed_modifier_pct": -25,
+          "since": "2026-12-21T00:00:00+00:00",
+          "until": "2027-01-11T00:00:00+00:00"
+        },
+        {
+          "item_id": 138,
+          "item_name": "Sauce",
+          "speed_modifier_pct": -20,
+          "since": "2026-12-21T00:00:00+00:00",
+          "until": "2027-01-11T00:00:00+00:00"
+        },
+        {
+          "item_id": 132,
+          "item_name": "Cocktails",
+          "speed_modifier_pct": -27,
+          "since": "2026-12-21T00:00:00+00:00",
+          "until": "2027-01-11T00:00:00+00:00"
+        },
+        {
+          "item_id": 103,
+          "item_name": "Cement",
+          "speed_modifier_pct": -24,
+          "since": "2026-12-07T00:00:00+00:00",
+          "until": "2026-12-28T00:00:00+00:00"
+        },
+        {
+          "item_id": 140,
+          "item_name": "Chocolate",
+          "speed_modifier_pct": -23,
+          "since": "2026-12-07T00:00:00+00:00",
+          "until": "2026-12-28T00:00:00+00:00"
+        },
+        {
+          "item_id": 54,
+          "item_name": "Luxury e-car",
+          "speed_modifier_pct": -22,
+          "since": "2026-12-07T00:00:00+00:00",
+          "until": "2026-12-28T00:00:00+00:00"
+        }
+      ],
+      "snapshot_realm_1_dec_2026": [
+        {
+          "item_id": 75,
+          "item_name": "Carbon fibers",
+          "speed_modifier_pct": -18,
+          "since": "2026-12-14T00:00:00+00:00",
+          "until": "2027-01-04T00:00:00+00:00"
+        },
+        {
+          "item_id": 140,
+          "item_name": "Chocolate",
+          "speed_modifier_pct": -21,
+          "since": "2026-12-14T00:00:00+00:00",
+          "until": "2027-01-04T00:00:00+00:00"
+        },
+        {
+          "item_id": 87,
+          "item_name": "Heat shield",
+          "speed_modifier_pct": 28,
+          "since": "2026-12-14T00:00:00+00:00",
+          "until": "2027-01-04T00:00:00+00:00"
+        },
+        {
+          "item_id": 112,
+          "item_name": "Bulldozer",
+          "speed_modifier_pct": -29,
+          "since": "2026-12-21T00:00:00+00:00",
+          "until": "2027-01-11T00:00:00+00:00"
+        },
+        {
+          "item_id": 100,
+          "item_name": "Aerospace research",
+          "speed_modifier_pct": -26,
+          "since": "2026-12-21T00:00:00+00:00",
+          "until": "2027-01-11T00:00:00+00:00"
+        },
+        {
+          "item_id": 145,
+          "item_name": "Recipes",
+          "speed_modifier_pct": -18,
+          "since": "2026-12-21T00:00:00+00:00",
+          "until": "2027-01-11T00:00:00+00:00"
+        },
+        {
+          "item_id": 31,
+          "item_name": "Mining research",
+          "speed_modifier_pct": -26,
+          "since": "2026-12-07T00:00:00+00:00",
+          "until": "2026-12-28T00:00:00+00:00"
+        },
+        {
+          "item_id": 57,
+          "item_name": "Truck",
+          "speed_modifier_pct": -19,
+          "since": "2026-12-07T00:00:00+00:00",
+          "until": "2026-12-28T00:00:00+00:00"
+        },
+        {
+          "item_id": 136,
+          "item_name": "Cocoa",
+          "speed_modifier_pct": -18,
+          "since": "2026-12-07T00:00:00+00:00",
+          "until": "2026-12-28T00:00:00+00:00"
+        }
+      ]
+    },
+    "seasonal_calendar": {
+      "seasons": [
+        {
+          "id": "halloween",
+          "market_building": "Halloween market",
+          "market_id": 49,
+          "items": [
+            "Pumpkin",
+            "Jack o'lantern",
+            "Witch costume"
+          ]
+        },
+        {
+          "id": "xmas",
+          "market_building": "Xmas market",
+          "market_id": 50,
+          "items": [
+            "Xmas crackers",
+            "Xmas ornament",
+            "Tree"
+          ]
+        },
+        {
+          "id": "spring",
+          "market_building": "Spring market",
+          "market_id": 54,
+          "items": [
+            "Easter Bunny",
+            "Cream egg"
+          ]
+        },
+        {
+          "id": "summer",
+          "market_building": "Pool market",
+          "market_id": 53,
+          "items": [
+            "Chocolate icecream",
+            "Apple icecream"
+          ]
+        }
+      ],
+      "note": "Ramadan sweets are also seasonal in Food processing plant; Tree quality scales with growth time in Forest nursery."
+    },
+    "daily_and_weekly_utc_ticks": [
+      {
+        "time_utc": "00:00",
+        "event": "Bond interest deductions & daily accounting overhead checks"
+      },
+      {
+        "time_utc": "04:00",
+        "event": "Executive salaries paid automatically"
+      },
+      {
+        "time_utc": "08:00",
+        "event": "Executive retirements processed"
+      },
+      {
+        "time_utc": "14:00",
+        "event": "Executive daily experience gain"
+      },
+      {
+        "time_utc": "15:00 (Fri)",
+        "event": "Economy phase shift roll (Recession <-> Normal <-> Boom)"
+      },
+      {
+        "time_utc": "16:00 (Thu)",
+        "event": "Sim Companies Times newspaper publishing"
+      }
+    ],
+    "recommended_ts_state_schema": {
+      "GameClockState": {
+        "simTimeMs": "number (epoch ms)",
+        "isPaused": "boolean",
+        "timeScale": "1 | 60 | 3600 | 86400",
+        "economyPhase": "'recession' | 'normal' | 'boom'",
+        "nextPhaseRollMs": "number",
+        "activeModifiers": "{ itemId: number; speedModifierPct: number; sinceMs: number; untilMs: number }[]",
+        "activeSeason": "'none' | 'halloween' | 'xmas' | 'spring' | 'summer'"
+      }
+    }
+  },
+  "aspect_3_company_core_map_and_warehouse": {
+    "summary": "Core player entity managing cash, map slots, building lifecycle (build, upgrade, reposition, rename, scrap), quality-indexed Warehouse inventory (Q0-Q12), and transport unit requirements.",
+    "verified_onboarding_constants": {
+      "AVERAGE_SALARY": 345,
+      "TUTORIAL_BONUS": 12000,
+      "TUTORIAL_APPLES_QUANTITY": 50,
+      "TUTORIAL_APPLES_RETAIL_PRICE": 7,
+      "ONBOARDING_REDESIGN_SEEDS_QUANTITY": 150,
+      "ONBOARDING_REDESIGN_APPLES_QUANTITY": 35,
+      "ONBOARDING_ACCELERATION": 12,
+      "PLAZA_MAP_POSITION": "P",
+      "SIMBOOST_EXTRA_BUILDING_SLOTS": [
+        50,
+        100,
+        500,
+        500
+      ]
+    },
+    "construction_and_upgrade_formulas": {
+      "materials_per_1_cost_unit": {
+        "reinforced_concrete": 4,
+        "bricks": 55,
+        "planks": 16,
+        "construction_units": 1
+      },
+      "reference_prices_q0_usd": {
+        "reinforced_concrete": 166.66,
+        "bricks": 2.16,
+        "planks": 9.08,
+        "construction_units": 2501.71
+      },
+      "l1_reference_value_formula": "3450 * costUnits (exactly 10 * AVERAGE_SALARY * costUnits)",
+      "upgrade_multiplier_formula": "if targetLevel <= 2 then 1 else (targetLevel - 1)",
+      "upgrade_materials_formula": "upgradeMultiplier * l1_materials",
+      "upgrade_duration_formula": "upgradeMultiplier * l1_build_duration_seconds",
+      "scrap_value_formula": "currentLevel * l1_reference_value_usd (returned as Q0 construction materials)",
+      "income_statement_loss_rule": "Level 1 -> 2 has 0 reference value loss. Level 3+ immediately recognizes (upgradeCost - l1_reference_value) as Construction Costs loss."
+    },
+    "warehouse_rules": {
+      "quality_tiers": "Q0 through Q12 (integer 0..12, rendered as gold stars)",
+      "cost_tracking": "Weighted average unit sourcing cost per (itemId, quality) entry",
+      "filters": [
+        "Show All (shows all game items including 0 qty)",
+        "Hide Unavailable (shows only owned qty > 0)"
+      ],
+      "transport_units": "Required per unit sold on Exchange (full) or Contracts (50%). Power, Water, and all Research require 0 transport."
+    },
+    "all_54_buildings_construction_data": [
+      {
+        "building_id": 1,
+        "name": "Automotive R&D",
+        "category": "research",
+        "cost_units": 40,
+        "l1_materials": {
+          "reinforced_concrete": 160,
+          "bricks": 2200,
+          "planks": 640,
+          "construction_units": 40
+        },
+        "l1_reference_value_usd": 138000,
+        "l1_build_duration_seconds": 21600,
+        "l1_build_duration_hours": 6.0,
+        "salary_modifier": 1.6,
+        "l1_base_wage_per_hour_usd": 552.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 2,
+        "name": "Breeding laboratory",
+        "category": "research",
+        "cost_units": 28,
+        "l1_materials": {
+          "reinforced_concrete": 112,
+          "bricks": 1540,
+          "planks": 448,
+          "construction_units": 28
+        },
+        "l1_reference_value_usd": 96600,
+        "l1_build_duration_seconds": 18000,
+        "l1_build_duration_hours": 5.0,
+        "salary_modifier": 1.2,
+        "l1_base_wage_per_hour_usd": 414.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 3,
+        "name": "Chemistry laboratory",
+        "category": "research",
+        "cost_units": 28,
+        "l1_materials": {
+          "reinforced_concrete": 112,
+          "bricks": 1540,
+          "planks": 448,
+          "construction_units": 28
+        },
+        "l1_reference_value_usd": 96600,
+        "l1_build_duration_seconds": 18000,
+        "l1_build_duration_hours": 5.0,
+        "salary_modifier": 1.2,
+        "l1_base_wage_per_hour_usd": 414.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 4,
+        "name": "Hardware store",
+        "category": "sales",
+        "cost_units": 4,
+        "l1_materials": {
+          "reinforced_concrete": 16,
+          "bricks": 220,
+          "planks": 64,
+          "construction_units": 4
+        },
+        "l1_reference_value_usd": 13800,
+        "l1_build_duration_seconds": 14400,
+        "l1_build_duration_hours": 4.0,
+        "salary_modifier": 0.5,
+        "l1_base_wage_per_hour_usd": 172.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 5,
+        "name": "Slaughterhouse",
+        "category": "production",
+        "cost_units": 6,
+        "l1_materials": {
+          "reinforced_concrete": 24,
+          "bricks": 330,
+          "planks": 96,
+          "construction_units": 6
+        },
+        "l1_reference_value_usd": 20700,
+        "l1_build_duration_seconds": 14400,
+        "l1_build_duration_hours": 4.0,
+        "salary_modifier": 1.2,
+        "l1_base_wage_per_hour_usd": 414.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 6,
+        "name": "Fashion & Design",
+        "category": "research",
+        "cost_units": 21,
+        "l1_materials": {
+          "reinforced_concrete": 84,
+          "bricks": 1155,
+          "planks": 336,
+          "construction_units": 21
+        },
+        "l1_reference_value_usd": 72450,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 1.3,
+        "l1_base_wage_per_hour_usd": 448.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 7,
+        "name": "General contractor",
+        "category": "production",
+        "cost_units": 14,
+        "l1_materials": {
+          "reinforced_concrete": 56,
+          "bricks": 770,
+          "planks": 224,
+          "construction_units": 14
+        },
+        "l1_reference_value_usd": 48300,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 1.0,
+        "l1_base_wage_per_hour_usd": 345.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 8,
+        "name": "Physics laboratory",
+        "category": "research",
+        "cost_units": 48,
+        "l1_materials": {
+          "reinforced_concrete": 192,
+          "bricks": 2640,
+          "planks": 768,
+          "construction_units": 48
+        },
+        "l1_reference_value_usd": 165600,
+        "l1_build_duration_seconds": 25200,
+        "l1_build_duration_hours": 7.0,
+        "salary_modifier": 1.7,
+        "l1_base_wage_per_hour_usd": 586.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 9,
+        "name": "Mill",
+        "category": "production",
+        "cost_units": 8,
+        "l1_materials": {
+          "reinforced_concrete": 32,
+          "bricks": 440,
+          "planks": 128,
+          "construction_units": 8
+        },
+        "l1_reference_value_usd": 27600,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 1.1,
+        "l1_base_wage_per_hour_usd": 379.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 10,
+        "name": "Bakery",
+        "category": "production",
+        "cost_units": 11,
+        "l1_materials": {
+          "reinforced_concrete": 44,
+          "bricks": 605,
+          "planks": 176,
+          "construction_units": 11
+        },
+        "l1_reference_value_usd": 37950,
+        "l1_build_duration_seconds": 18000,
+        "l1_build_duration_hours": 5.0,
+        "salary_modifier": 1.3,
+        "l1_base_wage_per_hour_usd": 448.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 11,
+        "name": "Food processing plant",
+        "category": "production",
+        "cost_units": 25,
+        "l1_materials": {
+          "reinforced_concrete": 100,
+          "bricks": 1375,
+          "planks": 400,
+          "construction_units": 25
+        },
+        "l1_reference_value_usd": 86250,
+        "l1_build_duration_seconds": 21600,
+        "l1_build_duration_hours": 6.0,
+        "salary_modifier": 1.1,
+        "l1_base_wage_per_hour_usd": 379.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 12,
+        "name": "Launch pad",
+        "category": "research",
+        "cost_units": 36,
+        "l1_materials": {
+          "reinforced_concrete": 144,
+          "bricks": 1980,
+          "planks": 576,
+          "construction_units": 36
+        },
+        "l1_reference_value_usd": 124200,
+        "l1_build_duration_seconds": 32400,
+        "l1_build_duration_hours": 9.0,
+        "salary_modifier": 1.5,
+        "l1_base_wage_per_hour_usd": 517.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 13,
+        "name": "Catering",
+        "category": "production",
+        "cost_units": 30,
+        "l1_materials": {
+          "reinforced_concrete": 120,
+          "bricks": 1650,
+          "planks": 480,
+          "construction_units": 30
+        },
+        "l1_reference_value_usd": 103500,
+        "l1_build_duration_seconds": 14400,
+        "l1_build_duration_hours": 4.0,
+        "salary_modifier": 1.9,
+        "l1_base_wage_per_hour_usd": 655.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 14,
+        "name": "Bank",
+        "category": "other",
+        "cost_units": 40,
+        "l1_materials": {
+          "reinforced_concrete": 160,
+          "bricks": 2200,
+          "planks": 640,
+          "construction_units": 40
+        },
+        "l1_reference_value_usd": 138000,
+        "l1_build_duration_seconds": 28800,
+        "l1_build_duration_hours": 8.0,
+        "salary_modifier": 0.0,
+        "l1_base_wage_per_hour_usd": 0.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          3,
+          6,
+          10,
+          20,
+          35
+        ]
+      },
+      {
+        "building_id": 15,
+        "name": "Concrete plant",
+        "category": "production",
+        "cost_units": 17,
+        "l1_materials": {
+          "reinforced_concrete": 68,
+          "bricks": 935,
+          "planks": 272,
+          "construction_units": 17
+        },
+        "l1_reference_value_usd": 58650,
+        "l1_build_duration_seconds": 18000,
+        "l1_build_duration_hours": 5.0,
+        "salary_modifier": 1.1,
+        "l1_base_wage_per_hour_usd": 379.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 16,
+        "name": "Plant research center",
+        "category": "research",
+        "cost_units": 30,
+        "l1_materials": {
+          "reinforced_concrete": 120,
+          "bricks": 1650,
+          "planks": 480,
+          "construction_units": 30
+        },
+        "l1_reference_value_usd": 103500,
+        "l1_build_duration_seconds": 18000,
+        "l1_build_duration_hours": 5.0,
+        "salary_modifier": 1.3,
+        "l1_base_wage_per_hour_usd": 448.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 17,
+        "name": "Kitchen",
+        "category": "research",
+        "cost_units": 24,
+        "l1_materials": {
+          "reinforced_concrete": 96,
+          "bricks": 1320,
+          "planks": 384,
+          "construction_units": 24
+        },
+        "l1_reference_value_usd": 82800,
+        "l1_build_duration_seconds": 14400,
+        "l1_build_duration_hours": 4.0,
+        "salary_modifier": 1.5,
+        "l1_base_wage_per_hour_usd": 517.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 18,
+        "name": "Restaurant",
+        "category": "sales",
+        "cost_units": 26,
+        "l1_materials": {
+          "reinforced_concrete": 104,
+          "bricks": 1430,
+          "planks": 416,
+          "construction_units": 26
+        },
+        "l1_reference_value_usd": 89700,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 2.0,
+        "l1_base_wage_per_hour_usd": 690.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 19,
+        "name": "Software R&D",
+        "category": "research",
+        "cost_units": 19,
+        "l1_materials": {
+          "reinforced_concrete": 76,
+          "bricks": 1045,
+          "planks": 304,
+          "construction_units": 19
+        },
+        "l1_reference_value_usd": 65550,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 1.7,
+        "l1_base_wage_per_hour_usd": 586.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 20,
+        "name": "Construction factory",
+        "category": "production",
+        "cost_units": 21,
+        "l1_materials": {
+          "reinforced_concrete": 84,
+          "bricks": 1155,
+          "planks": 336,
+          "construction_units": 21
+        },
+        "l1_reference_value_usd": 72450,
+        "l1_build_duration_seconds": 21600,
+        "l1_build_duration_hours": 6.0,
+        "salary_modifier": 1.4,
+        "l1_base_wage_per_hour_usd": 483.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 21,
+        "name": "Car factory",
+        "category": "production",
+        "cost_units": 27,
+        "l1_materials": {
+          "reinforced_concrete": 108,
+          "bricks": 1485,
+          "planks": 432,
+          "construction_units": 27
+        },
+        "l1_reference_value_usd": 93150,
+        "l1_build_duration_seconds": 21600,
+        "l1_build_duration_hours": 6.0,
+        "salary_modifier": 1.3,
+        "l1_base_wage_per_hour_usd": 448.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 22,
+        "name": "Car dealership",
+        "category": "sales",
+        "cost_units": 6,
+        "l1_materials": {
+          "reinforced_concrete": 24,
+          "bricks": 330,
+          "planks": 96,
+          "construction_units": 6
+        },
+        "l1_reference_value_usd": 20700,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 1.1,
+        "l1_base_wage_per_hour_usd": 379.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 23,
+        "name": "Temple",
+        "category": "recreation",
+        "cost_units": 40,
+        "l1_materials": {
+          "reinforced_concrete": 160,
+          "bricks": 2200,
+          "planks": 640,
+          "construction_units": 40
+        },
+        "l1_reference_value_usd": 138000,
+        "l1_build_duration_seconds": 43200,
+        "l1_build_duration_hours": 12.0,
+        "salary_modifier": 0.0,
+        "l1_base_wage_per_hour_usd": 0.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "building_id": 24,
+        "name": "Park",
+        "category": "recreation",
+        "cost_units": 40,
+        "l1_materials": {
+          "reinforced_concrete": 160,
+          "bricks": 2200,
+          "planks": 640,
+          "construction_units": 40
+        },
+        "l1_reference_value_usd": 138000,
+        "l1_build_duration_seconds": 43200,
+        "l1_build_duration_hours": 12.0,
+        "salary_modifier": 0.0,
+        "l1_base_wage_per_hour_usd": 0.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "building_id": 25,
+        "name": "Lake",
+        "category": "recreation",
+        "cost_units": 40,
+        "l1_materials": {
+          "reinforced_concrete": 160,
+          "bricks": 2200,
+          "planks": 640,
+          "construction_units": 40
+        },
+        "l1_reference_value_usd": 138000,
+        "l1_build_duration_seconds": 43200,
+        "l1_build_duration_hours": 12.0,
+        "salary_modifier": 0.0,
+        "l1_base_wage_per_hour_usd": 0.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "building_id": 26,
+        "name": "Beverage factory",
+        "category": "production",
+        "cost_units": 4,
+        "l1_materials": {
+          "reinforced_concrete": 16,
+          "bricks": 220,
+          "planks": 64,
+          "construction_units": 4
+        },
+        "l1_reference_value_usd": 13800,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 0.7,
+        "l1_base_wage_per_hour_usd": 241.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 27,
+        "name": "Aerospace factory",
+        "category": "production",
+        "cost_units": 31,
+        "l1_materials": {
+          "reinforced_concrete": 124,
+          "bricks": 1705,
+          "planks": 496,
+          "construction_units": 31
+        },
+        "l1_reference_value_usd": 106950,
+        "l1_build_duration_seconds": 21600,
+        "l1_build_duration_hours": 6.0,
+        "salary_modifier": 1.7,
+        "l1_base_wage_per_hour_usd": 586.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 28,
+        "name": "Aerospace electronics",
+        "category": "production",
+        "cost_units": 41,
+        "l1_materials": {
+          "reinforced_concrete": 164,
+          "bricks": 2255,
+          "planks": 656,
+          "construction_units": 41
+        },
+        "l1_reference_value_usd": 141450,
+        "l1_build_duration_seconds": 21600,
+        "l1_build_duration_hours": 6.0,
+        "salary_modifier": 2.1,
+        "l1_base_wage_per_hour_usd": 724.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 29,
+        "name": "Vertical integration facility",
+        "category": "production",
+        "cost_units": 33,
+        "l1_materials": {
+          "reinforced_concrete": 132,
+          "bricks": 1815,
+          "planks": 528,
+          "construction_units": 33
+        },
+        "l1_reference_value_usd": 113850,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 2.2,
+        "l1_base_wage_per_hour_usd": 759.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 30,
+        "name": "Hangar",
+        "category": "production",
+        "cost_units": 29,
+        "l1_materials": {
+          "reinforced_concrete": 116,
+          "bricks": 1595,
+          "planks": 464,
+          "construction_units": 29
+        },
+        "l1_reference_value_usd": 100050,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 2.2,
+        "l1_base_wage_per_hour_usd": 759.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 31,
+        "name": "Gas station",
+        "category": "sales",
+        "cost_units": 7,
+        "l1_materials": {
+          "reinforced_concrete": 28,
+          "bricks": 385,
+          "planks": 112,
+          "construction_units": 7
+        },
+        "l1_reference_value_usd": 24150,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 1.0,
+        "l1_base_wage_per_hour_usd": 345.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 32,
+        "name": "Sales offices",
+        "category": "sales",
+        "cost_units": 18,
+        "l1_materials": {
+          "reinforced_concrete": 72,
+          "bricks": 990,
+          "planks": 288,
+          "construction_units": 18
+        },
+        "l1_reference_value_usd": 62100,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 1.7,
+        "l1_base_wage_per_hour_usd": 586.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 33,
+        "name": "Electronics store",
+        "category": "sales",
+        "cost_units": 5,
+        "l1_materials": {
+          "reinforced_concrete": 20,
+          "bricks": 275,
+          "planks": 80,
+          "construction_units": 5
+        },
+        "l1_reference_value_usd": 17250,
+        "l1_build_duration_seconds": 3600,
+        "l1_build_duration_hours": 1.0,
+        "salary_modifier": 0.5,
+        "l1_base_wage_per_hour_usd": 172.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 34,
+        "name": "Propulsion factory",
+        "category": "production",
+        "cost_units": 30,
+        "l1_materials": {
+          "reinforced_concrete": 120,
+          "bricks": 1650,
+          "planks": 480,
+          "construction_units": 30
+        },
+        "l1_reference_value_usd": 103500,
+        "l1_build_duration_seconds": 25200,
+        "l1_build_duration_hours": 7.0,
+        "salary_modifier": 1.8,
+        "l1_base_wage_per_hour_usd": 621.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 35,
+        "name": "Power plant",
+        "category": "production",
+        "cost_units": 15,
+        "l1_materials": {
+          "reinforced_concrete": 60,
+          "bricks": 825,
+          "planks": 240,
+          "construction_units": 15
+        },
+        "l1_reference_value_usd": 51750,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 1.2,
+        "l1_base_wage_per_hour_usd": 414.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 36,
+        "name": "Ranch",
+        "category": "production",
+        "cost_units": 3,
+        "l1_materials": {
+          "reinforced_concrete": 12,
+          "bricks": 165,
+          "planks": 48,
+          "construction_units": 3
+        },
+        "l1_reference_value_usd": 10350,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 0.4,
+        "l1_base_wage_per_hour_usd": 138.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 37,
+        "name": "Grocery store",
+        "category": "sales",
+        "cost_units": 3,
+        "l1_materials": {
+          "reinforced_concrete": 12,
+          "bricks": 165,
+          "planks": 48,
+          "construction_units": 3
+        },
+        "l1_reference_value_usd": 10350,
+        "l1_build_duration_seconds": 3600,
+        "l1_build_duration_hours": 1.0,
+        "salary_modifier": 0.4,
+        "l1_base_wage_per_hour_usd": 138.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 38,
+        "name": "Fashion store",
+        "category": "sales",
+        "cost_units": 5,
+        "l1_materials": {
+          "reinforced_concrete": 20,
+          "bricks": 275,
+          "planks": 80,
+          "construction_units": 5
+        },
+        "l1_reference_value_usd": 17250,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 0.9,
+        "l1_base_wage_per_hour_usd": 310.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 39,
+        "name": "Electronics factory",
+        "category": "production",
+        "cost_units": 24,
+        "l1_materials": {
+          "reinforced_concrete": 96,
+          "bricks": 1320,
+          "planks": 384,
+          "construction_units": 24
+        },
+        "l1_reference_value_usd": 82800,
+        "l1_build_duration_seconds": 18000,
+        "l1_build_duration_hours": 5.0,
+        "salary_modifier": 1.1,
+        "l1_base_wage_per_hour_usd": 379.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 40,
+        "name": "Mine",
+        "category": "production",
+        "cost_units": 7,
+        "l1_materials": {
+          "reinforced_concrete": 28,
+          "bricks": 385,
+          "planks": 112,
+          "construction_units": 7
+        },
+        "l1_reference_value_usd": 24150,
+        "l1_build_duration_seconds": 14400,
+        "l1_build_duration_hours": 4.0,
+        "salary_modifier": 0.8,
+        "l1_base_wage_per_hour_usd": 276.0,
+        "has_abundance": true,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 41,
+        "name": "Fashion factory",
+        "category": "production",
+        "cost_units": 4,
+        "l1_materials": {
+          "reinforced_concrete": 16,
+          "bricks": 220,
+          "planks": 64,
+          "construction_units": 4
+        },
+        "l1_reference_value_usd": 13800,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 0.4,
+        "l1_base_wage_per_hour_usd": 138.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 42,
+        "name": "Oil rig",
+        "category": "production",
+        "cost_units": 20,
+        "l1_materials": {
+          "reinforced_concrete": 80,
+          "bricks": 1100,
+          "planks": 320,
+          "construction_units": 20
+        },
+        "l1_reference_value_usd": 69000,
+        "l1_build_duration_seconds": 14400,
+        "l1_build_duration_hours": 4.0,
+        "salary_modifier": 1.5,
+        "l1_base_wage_per_hour_usd": 517.5,
+        "has_abundance": true,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 43,
+        "name": "Farm",
+        "category": "production",
+        "cost_units": 2,
+        "l1_materials": {
+          "reinforced_concrete": 8,
+          "bricks": 110,
+          "planks": 32,
+          "construction_units": 2
+        },
+        "l1_reference_value_usd": 6900,
+        "l1_build_duration_seconds": 3600,
+        "l1_build_duration_hours": 1.0,
+        "salary_modifier": 0.3,
+        "l1_base_wage_per_hour_usd": 103.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 44,
+        "name": "Quarry",
+        "category": "production",
+        "cost_units": 7,
+        "l1_materials": {
+          "reinforced_concrete": 28,
+          "bricks": 385,
+          "planks": 112,
+          "construction_units": 7
+        },
+        "l1_reference_value_usd": 24150,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 0.8,
+        "l1_base_wage_per_hour_usd": 276.0,
+        "has_abundance": true,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 45,
+        "name": "Refinery",
+        "category": "production",
+        "cost_units": 20,
+        "l1_materials": {
+          "reinforced_concrete": 80,
+          "bricks": 1100,
+          "planks": 320,
+          "construction_units": 20
+        },
+        "l1_reference_value_usd": 69000,
+        "l1_build_duration_seconds": 14400,
+        "l1_build_duration_hours": 4.0,
+        "salary_modifier": 1.4,
+        "l1_base_wage_per_hour_usd": 483.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 46,
+        "name": "Shipping depot",
+        "category": "production",
+        "cost_units": 15,
+        "l1_materials": {
+          "reinforced_concrete": 60,
+          "bricks": 825,
+          "planks": 240,
+          "construction_units": 15
+        },
+        "l1_reference_value_usd": 51750,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 0.9,
+        "l1_base_wage_per_hour_usd": 310.5,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 47,
+        "name": "Water reservoir",
+        "category": "production",
+        "cost_units": 6,
+        "l1_materials": {
+          "reinforced_concrete": 24,
+          "bricks": 330,
+          "planks": 96,
+          "construction_units": 6
+        },
+        "l1_reference_value_usd": 20700,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 1.0,
+        "l1_base_wage_per_hour_usd": 345.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 48,
+        "name": "Factory",
+        "category": "production",
+        "cost_units": 14,
+        "l1_materials": {
+          "reinforced_concrete": 56,
+          "bricks": 770,
+          "planks": 224,
+          "construction_units": 14
+        },
+        "l1_reference_value_usd": 48300,
+        "l1_build_duration_seconds": 10800,
+        "l1_build_duration_hours": 3.0,
+        "salary_modifier": 1.2,
+        "l1_base_wage_per_hour_usd": 414.0,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6,
+          10,
+          15
+        ]
+      },
+      {
+        "building_id": 49,
+        "name": "Halloween market",
+        "category": "seasonal",
+        "cost_units": 4,
+        "l1_materials": {
+          "reinforced_concrete": 16,
+          "bricks": 220,
+          "planks": 64,
+          "construction_units": 4
+        },
+        "l1_reference_value_usd": 13800,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 0.6,
+        "l1_base_wage_per_hour_usd": 207.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "building_id": 50,
+        "name": "Xmas market",
+        "category": "seasonal",
+        "cost_units": 5,
+        "l1_materials": {
+          "reinforced_concrete": 20,
+          "bricks": 275,
+          "planks": 80,
+          "construction_units": 5
+        },
+        "l1_reference_value_usd": 17250,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 0.7,
+        "l1_base_wage_per_hour_usd": 241.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "building_id": 51,
+        "name": "Forest nursery",
+        "category": "production",
+        "cost_units": 5,
+        "l1_materials": {
+          "reinforced_concrete": 20,
+          "bricks": 275,
+          "planks": 80,
+          "construction_units": 5
+        },
+        "l1_reference_value_usd": 17250,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 0.23,
+        "l1_base_wage_per_hour_usd": 79.35,
+        "has_abundance": false,
+        "eligible_for_robots": true,
+        "level_image_tiers": [
+          1,
+          2,
+          3,
+          6
+        ]
+      },
+      {
+        "building_id": 52,
+        "name": "Academy",
+        "category": "other",
+        "cost_units": 19,
+        "l1_materials": {
+          "reinforced_concrete": 76,
+          "bricks": 1045,
+          "planks": 304,
+          "construction_units": 19
+        },
+        "l1_reference_value_usd": 65550,
+        "l1_build_duration_seconds": 28800,
+        "l1_build_duration_hours": 8.0,
+        "salary_modifier": 0.0,
+        "l1_base_wage_per_hour_usd": 0.0,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          5,
+          10,
+          15,
+          20
+        ]
+      },
+      {
+        "building_id": 53,
+        "name": "Pool market",
+        "category": "seasonal",
+        "cost_units": 3,
+        "l1_materials": {
+          "reinforced_concrete": 12,
+          "bricks": 165,
+          "planks": 48,
+          "construction_units": 3
+        },
+        "l1_reference_value_usd": 10350,
+        "l1_build_duration_seconds": 7200,
+        "l1_build_duration_hours": 2.0,
+        "salary_modifier": 0.7,
+        "l1_base_wage_per_hour_usd": 241.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "building_id": 54,
+        "name": "Spring market",
+        "category": "seasonal",
+        "cost_units": 2,
+        "l1_materials": {
+          "reinforced_concrete": 8,
+          "bricks": 110,
+          "planks": 32,
+          "construction_units": 2
+        },
+        "l1_reference_value_usd": 6900,
+        "l1_build_duration_seconds": 3600,
+        "l1_build_duration_hours": 1.0,
+        "salary_modifier": 0.7,
+        "l1_base_wage_per_hour_usd": 241.5,
+        "has_abundance": false,
+        "eligible_for_robots": false,
+        "level_image_tiers": [
+          1,
+          2,
+          3
+        ]
+      }
+    ],
+    "recommended_ts_state_schema": {
+      "CompanyState": {
+        "name": "string",
+        "cash": "number",
+        "level": "number (1..60)",
+        "xp": "number",
+        "productionSpeedBonusPct": "number",
+        "salesSpeedBonusPct": "number",
+        "unlockedSlots": "number",
+        "buildings": "BuildingInstance[]",
+        "warehouse": "Record<string, { itemId: number; quality: number; quantity: number; avgUnitCost: number }>"
+      },
+      "BuildingInstance": {
+        "instanceId": "string",
+        "customName": "string | null",
+        "slotIndex": "number",
+        "buildingId": "number (1..54)",
+        "level": "number (1..100)",
+        "status": "'idle' | 'building' | 'upgrading' | 'producing' | 'selling'",
+        "hasRobots": "boolean",
+        "abundance": "number | null (0.10..1.00 per resource for Mine/Quarry/Oil Rig)",
+        "activeJob": "ActiveJob | null"
+      }
+    }
+  },
+  "aspect_4_production_engine_abundance_and_robots": {
+    "summary": "Core timed production loop calculating hourly output, upfront wages, Administration Overhead (AO), queue duration limits, abundance prospecting/decay, and robot automation.",
+    "formulas": {
+      "base_ao_pct": "((totalBuildingLevels - 1) / 170) * 100",
+      "effective_ao_pct": "baseAO * (1 - effectiveManagementSkill / 100)  // Note: diminishing returns apply above 60 and 80 skill points",
+      "base_hourly_wage_usd": "AVERAGE_SALARY (345) * building.salaryModifier",
+      "effective_hourly_wage_usd": "baseHourlyWage * level * (1 + effectiveAO / 100) * (hasRobots ? 0.97 : 1.0)",
+      "effective_units_per_hour": "l1_normal_rate * level * economyPhaseMult * (1 + productionSpeedBonusPct / 100) * (1 + itemEventModPct / 100) * (abundanceMult ?? 1.0)",
+      "job_duration_seconds": "(quantity / effectiveUnitsPerHour) * 3600",
+      "whole_unit_rounding_rule": "When calculating by building time, game produces the maximum integer units consuming whole integer amounts of every ingredient and shortens run time accordingly.",
+      "upfront_payment_rule": "Input ingredients AND worker wages are deducted immediately when starting a production run.",
+      "queue_limit": "Scales with player level up to a maximum of 48 hours combined queued + in-progress at player level 15+."
+    },
+    "abundance_mechanics": {
+      "applies_to_buildings": [
+        {
+          "building_id": 40,
+          "name": "Mine",
+          "prospecting_hours": 4,
+          "prospecting_xp": 146,
+          "normal_xp": 48
+        },
+        {
+          "building_id": 42,
+          "name": "Oil rig",
+          "prospecting_hours": 4,
+          "prospecting_xp": 146,
+          "normal_xp": 48
+        },
+        {
+          "building_id": 44,
+          "name": "Quarry",
+          "prospecting_hours": 3,
+          "prospecting_xp": 110,
+          "normal_xp": 36
+        }
+      ],
+      "initial_roll_distribution": "min(1.0, max(0.1, gauss(mu=0.60, sigma=0.15)))",
+      "daily_decay_pct": 0.032,
+      "approx_monthly_decay_pct": 1.0,
+      "decay_applies_when_idle": true,
+      "prospecting_strategy_note": "Players commonly scrap & rebuild L1 buildings until rolling >= 90%-95% abundance (since L1/L2 scrap returns 100% of Q0 materials)."
+    },
+    "robot_automation_mechanics": {
+      "base_robot_cost_constant": 940,
+      "eligible_buildings": "All production buildings except research buildings.",
+      "effect": "Reduces building worker wages (classic Times #153 model: ~3% reduction in base wage cost factor when robots are installed).",
+      "upgrade_interaction": "Players must account for robot installation requirements scaling with building level."
+    },
+    "special_building_rules": {
+      "forest_nursery": "ID 51 — Tree quality grows continuously with production duration without needing research patents; quality research boosts speed by +4% per level.",
+      "general_contractor": "ID 7 — Construction units require 0.125x Bulldozer per unit, so producing in multiples of 8 avoids wasting a fractional Bulldozer.",
+      "launch_pad": "ID 12 — Max level 10; requires launching a rocket (consumed on queue start) and pays wages upfront; max queue 48h and 30 rockets."
+    },
+    "recommended_ts_state_schema": {
+      "ActiveJob": {
+        "jobId": "string",
+        "type": "'production' | 'construction' | 'upgrade' | 'retail'",
+        "itemId": "number",
+        "quality": "number (0..12)",
+        "quantity": "number",
+        "startedAtMs": "number",
+        "endsAtMs": "number",
+        "upfrontWagesPaid": "number",
+        "inputsConsumed": "{ itemId: number; quality: number; quantity: number }[]"
+      }
+    }
+  },
+  "aspect_ui_and_interface_extreme_detail": {
+    "overall_visual_identity": {
+      "style_archetype": "Hybrid isometric tycoon map + dense Bootstrap-3-inspired business dashboard (clean flat cards, subtle 1px borders, crisp tabular numbers, high information density).",
+      "theme_modes": {
+        "dark_mode_meta_theme_color": "#1c1c1c",
+        "light_mode_meta_theme_color": "#ffffff",
+        "default_feel": "Dark top-chrome & canvas framing with crisp white/light panels in light mode, or charcoal #1c1c1c / #212121 surfaces in dark mode."
+      },
+      "fonts": {
+        "primary_ui": "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif",
+        "google_fonts_loaded": [
+          "Roboto (400, 700)",
+          "Roboto Condensed (400, 700)",
+          "Montserrat (400, 700)",
+          "Anton (400)"
+        ],
+        "condensed_headings": "'Roboto Condensed', 'Arial Narrow', sans-serif-condensed, sans-serif",
+        "monospace_numbers": "Menlo, Monaco, Consolas, 'Courier New', monospace",
+        "icon_font": "Glyphicons Halflings (or Lucide icons in clean-room clone)"
+      }
+    },
+    "exact_color_palette_from_live_css": {
+      "brand_and_accents": {
+        "primary_blue": "#337ab7",
+        "primary_blue_hover": "#286090",
+        "primary_blue_border": "#2e6da4",
+        "primary_blue_active_border": "#204d74",
+        "primary_blue_focus_border": "#122b40",
+        "simco_steel_blue": "#3c8cb6",
+        "simco_rush_navy": "#023f66",
+        "simco_signature_green": "#62b144",
+        "simco_warm_amber": "#c15e01",
+        "simco_teal_meta": "#5bbad5"
+      },
+      "semantic_buttons_and_states": {
+        "success_bg": "#5cb85c",
+        "success_border": "#4cae4c",
+        "success_soft_bg": "#dff0d8",
+        "success_soft_text": "#3c763d",
+        "success_soft_border": "#d6e9c6",
+        "info_bg": "#5bc0de",
+        "info_border": "#46b8da",
+        "info_soft_bg": "#d9edf7",
+        "info_soft_text": "#31708f",
+        "info_soft_border": "#bce8f1",
+        "warning_bg": "#f0ad4e",
+        "warning_border": "#eea236",
+        "warning_soft_bg": "#fcf8e3",
+        "warning_soft_text": "#8a6d3b",
+        "warning_soft_border": "#faebcc",
+        "danger_bg": "#d9534f",
+        "danger_hover": "#c9302c",
+        "danger_border": "#d43f3a",
+        "danger_soft_bg": "#f2dede",
+        "danger_soft_text": "#a94442",
+        "danger_soft_border": "#ebccd1",
+        "disabled_opacity": 0.65
+      },
+      "neutrals_light": {
+        "surface_white": "#ffffff",
+        "surface_off_white": "#fcfcfc",
+        "surface_well": "#f5f5f5",
+        "surface_hover": "#e6e6e6",
+        "border_subtle": "#e7e7e7",
+        "border_default": "#e5e5e5",
+        "border_strong": "#d7d7d7",
+        "border_input": "#cccccc",
+        "text_muted": "#9d9d9d",
+        "text_secondary": "#707070",
+        "text_primary": "#333333"
+      },
+      "neutrals_dark": {
+        "deep_chrome_bar": "#080808",
+        "app_background": "#1c1c1c",
+        "panel_surface": "#212121",
+        "muted_text": "#b8b8b8",
+        "border_divider": "#333333"
+      },
+      "special_tints": {
+        "sage_tint": "#d7e0d7",
+        "promo_pink_tint": "#f9d1f9",
+        "quality_star_gold": "#f0ad4e"
+      }
+    },
+    "spacing_radii_and_breakpoints": {
+      "border_radii_px": {
+        "xs_badges_and_small_btns": 3,
+        "default_buttons_cards_inputs": 4,
+        "medium_elements": 5,
+        "large_buttons_and_modals": 6,
+        "navbar_logo_pill": 7,
+        "pills_and_chips": 12,
+        "avatars_and_round_indicators": "50%"
+      },
+      "responsive_breakpoints_px": {
+        "small_mobile": 550,
+        "mobile_max": 767,
+        "tablet_min": 768,
+        "desktop_min": 992,
+        "large_desktop_min": 1200,
+        "xl_desktop_min": 1400
+      },
+      "container_max_widths_px": {
+        "sm_tablet": 750,
+        "md_desktop": 970,
+        "lg_desktop": 1170
+      }
+    },
+    "exact_button_specifications": {
+      "default_md": {
+        "class": ".btn",
+        "padding": "6px 12px",
+        "font_size_px": 14,
+        "line_height": 1.4286,
+        "border_radius_px": 4,
+        "font_weight": 400,
+        "height_approx_px": 34
+      },
+      "large_lg": {
+        "class": ".btn-lg",
+        "padding": "10px 16px",
+        "font_size_px": 18,
+        "line_height": 1.3333,
+        "border_radius_px": 6,
+        "height_approx_px": 46
+      },
+      "small_sm": {
+        "class": ".btn-sm",
+        "padding": "5px 10px",
+        "font_size_px": 12,
+        "line_height": 1.5,
+        "border_radius_px": 3,
+        "height_approx_px": 30
+      },
+      "extra_small_xs": {
+        "class": ".btn-xs",
+        "padding": "1px 5px",
+        "font_size_px": 12,
+        "line_height": 1.5,
+        "border_radius_px": 3,
+        "height_approx_px": 22
+      },
+      "warehouse_market_btn": {
+        "height_px": 34,
+        "align": "inline inside .input-group"
+      },
+      "rush_finish_overlay_btn": {
+        "width": "73% centered wrapper",
+        "height_px": 33,
+        "border_bottom": "3px solid #d7d7d7",
+        "text_color": "#023f66",
+        "text_transform": "uppercase",
+        "font_weight": 700,
+        "text_shadow": "0 0 4px #ffffff"
+      },
+      "active_shadow": "inset 0 3px 5px rgba(0,0,0,0.125)"
+    },
+    "global_navigation_shell": {
+      "top_bar": {
+        "position": "fixed top across full viewport width",
+        "height_px": 50,
+        "left_section": "App logo inside white rounded pill (.navbar-logo: height 44px, padding 3px, border-radius 7px, margin-top 2px) + active Economy Phase indicator pill (Recession / Normal / Boom) + Sim Clock / Speed controls",
+        "center_section": "Company Cash balance (clickable -> HQ Accounting tab, green #62b144 bold text), Sim Boosts / Gems counter, Player Level + XP progress bar",
+        "right_section": "Notifications/Bell icon, Company Avatar + Name dropdown (Profile, Account Settings, Preferences, Realms, About/Leaderboards, Light/Dark toggle)"
+      },
+      "primary_navigation_rail": {
+        "desktop_layout": "Slim fixed left icon/label rail (56-72px collapsed, ~180px expanded) OR clean vertical sidebar",
+        "mobile_layout": "Off-canvas drawer / compact bottom bar (<768px)",
+        "items_in_order": [
+          {
+            "label": "Map / Buildings",
+            "icon": "map",
+            "route": "/map"
+          },
+          {
+            "label": "Warehouse",
+            "icon": "package",
+            "route": "/warehouse"
+          },
+          {
+            "label": "Exchange / Market",
+            "icon": "arrow-left-right",
+            "route": "/market"
+          },
+          {
+            "label": "Headquarters (HQ)",
+            "icon": "building-2",
+            "route": "/hq"
+          },
+          {
+            "label": "Contracts",
+            "icon": "file-signature",
+            "route": "/contracts"
+          },
+          {
+            "label": "Executives / Board",
+            "icon": "users",
+            "route": "/executives"
+          },
+          {
+            "label": "Encyclopedia",
+            "icon": "book-open",
+            "route": "/encyclopedia"
+          },
+          {
+            "label": "Chat / News",
+            "icon": "message-square",
+            "route": "/chat"
+          }
+        ]
+      }
+    },
+    "detailed_screen_layouts": {
+      "1_company_map_screen": {
+        "canvas": "Scrollable isometric/grid landscape showing terrain tiles, roads, central Plaza tile ('P'), HQ building, and numbered buildable construction slots.",
+        "building_tile_states": {
+          "empty_locked": "Faded padlock outline showing unlock requirement (player level or Sim Boost cost: 50, 100, 500, 500).",
+          "empty_unlocked": "Dashed/outlined empty lot with '+' hover cue; clicking opens 'Place Building' modal.",
+          "building_or_upgrading": "Construction crane sprite overlay, circular/linear progress bar, countdown timer, and 'Rush' button.",
+          "producing_or_selling": "Animated building sprite + small floating item icon + live timer badge + completion ring.",
+          "idle": "Static building sprite + subtle pulsing/dim 'zzz' or idle indicator badge."
+        },
+        "building_click_action": "Opens the Building Detail Modal / View for that instance."
+      },
+      "2_building_detail_and_production_screen": {
+        "header_card": "Matches .panel-building (height ~150px): left 120x120px building illustration (margin-right 15px), building title + custom rename pencil button, level badge (e.g. 'Lv 3'), status pill, quick action row (Upgrade, Reposition, Scrap, Robots toggle).",
+        "production_item_cards": {
+          "layout": "Matches .well-production: stacked cards with subtle border (#d7d7d7) and 4px radius. Left block (.description, ~300px wide): item icon, item name, recipe ingredient strip (icon + required qty; black text if owned, red #d9534f if insufficient), base L1 rate & worker cost. Right block (.action-button, ~195px wide): quality star selector (- / gold stars Q0-Q12 / +), input for Quantity OR Duration (hours / end time), quick preset buttons ('Max', '24h', '48h'), and primary 'Produce' button (#337ab7 / #5cb85c)."
+        },
+        "active_job_bar": "Shows live progress bar, remaining HH:MM:SS, output preview, 'Cancel' button (#d9534f), and uppercase 'RUSH FINISH' action (#023f66 with white glow shadow)."
+      },
+      "3_warehouse_screen": {
+        "toolbar": "Search input + category filter tabs (All, Agriculture, Food, Construction, Fashion, Energy, Electronics, Automotive, Aerospace, Resources, Research, Seasonal) + toggle button 'Show All' / 'Hide Unavailable'.",
+        "item_grid": "Responsive square/compact cards (radius 4px, 1px #e5e5e5 border). Each card shows item icon, absolute-positioned top-left gold quality stars (.quality-indicator / .quality-star), quantity badge, average sourcing cost ($/u), and quick actions: 'Exchange' blue arrows icon -> jumps to Market tab, 'Encyclopedia' link.",
+        "inline_market_widget": "Matches .warehouse-market: expandable sell/order form with .input-group height 34px buttons for Quantity, Price, Transport cost preview, 3% Fee readout, and 'Sell on Exchange' / 'Send Contract' buttons."
+      },
+      "4_exchange_market_screen": {
+        "layout": "Split desktop view (left category/resource list, right order book & trade panel).",
+        "resource_header": "Item icon, name, Encyclopedia button, current best ask/bid, quality star filter selector (Q0-Q7+).",
+        "order_book_table": "Dense compact rows (.market-order) showing: Quality Stars (.quality-indicator at top 1px / left 7px), Available Quantity, Seller Company Name, Unit Price, Buy button (or Total Price calculation).",
+        "retail_preview_strip": "When viewing retailable items, displays: Demand/Saturation label, Average Retail Price, and Revenue minus Wages per unit."
+      },
+      "5_modals_and_construction_dialog": {
+        "sizing": "Centered .modal-dialog (width 600px on desktop, margin-top 90px; full-width minus 10px margin on mobile), border-radius 6px.",
+        "construction_material_list": "4 required rows (Reinforced concrete, Bricks, Planks, Construction units). Owned/sufficient rows render in dark text (#333333); missing/shortfall rows render in red (#d9534f) with instant Exchange buyout estimate.",
+        "cost_summary": "Shows Approximate Market Cost, Reference Value ($3,450 × costUnits), Build Time, Worker Wages/hr, and Cost Inflation/Savings delta (green if under reference, red if over)."
+      }
+    }
+  }
+}

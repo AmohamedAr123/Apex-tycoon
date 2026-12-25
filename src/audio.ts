@@ -1,6 +1,7 @@
 type SfxKey = 'click' | 'cash' | 'build' | 'contract' | 'research' | 'error';
 
 const MUTE_STORAGE_KEY = 'apex_supply_muted';
+const MUSIC_MUTE_STORAGE_KEY = 'apex_supply_music_muted';
 const BGM_VOLUME = 0.22;
 const SFX_VOLUME = 0.52;
 const SFX_MIN_GAP_MS = 45;
@@ -18,10 +19,13 @@ const AUDIO_PATHS: Record<'bgm' | SfxKey, string> = {
 let loaded = false;
 let bgmStarted = false;
 let muted = false;
+let musicMuted = false;
 try {
   muted = window.localStorage.getItem(MUTE_STORAGE_KEY) === '1';
+  musicMuted = window.localStorage.getItem(MUSIC_MUTE_STORAGE_KEY) === '1';
 } catch {
   muted = false;
+  musicMuted = false;
 }
 
 let bgmAudio: HTMLAudioElement | null = null;
@@ -40,21 +44,26 @@ function ensureAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
+function isBgmSilenced(): boolean {
+  return muted || musicMuted;
+}
+
 function applyBgmMuteState(): void {
   if (!bgmAudio) return;
-  bgmAudio.muted = muted;
-  bgmAudio.volume = muted ? 0 : BGM_VOLUME;
+  const silent = isBgmSilenced();
+  bgmAudio.muted = silent;
+  bgmAudio.volume = silent ? 0 : BGM_VOLUME;
 }
 
 function fadeInBgm(audio: HTMLAudioElement, targetVol: number, fadeMs: number): void {
-  if (muted) {
+  if (isBgmSilenced()) {
     audio.volume = 0;
     return;
   }
   audio.volume = 0;
   const start = performance.now();
   const step = () => {
-    if (muted || !bgmAudio) {
+    if (isBgmSilenced() || !bgmAudio) {
       if (bgmAudio) bgmAudio.volume = 0;
       return;
     }
@@ -168,4 +177,19 @@ export function toggleMute(): boolean {
 
 export function isMuted(): boolean {
   return muted;
+}
+
+export function toggleMusicMute(): boolean {
+  musicMuted = !musicMuted;
+  try {
+    window.localStorage.setItem(MUSIC_MUTE_STORAGE_KEY, musicMuted ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+  applyBgmMuteState();
+  return musicMuted;
+}
+
+export function isMusicMuted(): boolean {
+  return musicMuted;
 }

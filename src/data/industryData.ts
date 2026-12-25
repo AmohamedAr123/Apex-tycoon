@@ -2454,6 +2454,7 @@ export function buildCatalogData(): {
   }
 
   // Build BUILDINGS dictionary
+  const abundanceBuildingIds = new Set(['mine', 'oil_rig', 'quarry']);
   const buildings: Record<string, BuildingDef> = {};
   for (const b of RAW_BUILDINGS) {
     const cu = Math.max(2, b.constructionUnits);
@@ -2461,6 +2462,10 @@ export function buildCatalogData(): {
     const upgradeBaseCost = Math.round((buildCost * 0.75) / 500) * 500;
     const dailyUpkeep = b.wagePerHr > 0 ? Math.round(b.wagePerHr * 1.15) : Math.round(cu * 18);
     const isRetail = b.category === 'Sales' || b.category === 'Seasonal';
+    const hasAbundance = abundanceBuildingIds.has(b.id);
+    const eligibleForRobots = b.category === 'Production';
+    const salaryModifier = b.wagePerHr > 0 ? Math.round((b.wagePerHr / 345) * 100) / 100 : 0;
+    const maxLevel = b.id === 'launch_pad' ? 10 : b.category === 'Recreation' ? 3 : 100;
     buildings[b.id] = {
       type: b.id,
       name: b.name,
@@ -2482,6 +2487,10 @@ export function buildCatalogData(): {
       upkeepReductionPerLevel: b.upkeepReductionPerLevel,
       execBonusPerLevel: b.execBonusPerLevel,
       notes: b.notes,
+      hasAbundance,
+      eligibleForRobots,
+      salaryModifier,
+      maxLevel,
     };
   }
 
