@@ -39,6 +39,7 @@ import {
   RESOURCE_LIST,
   RESOURCES,
   RESTAURANT_MENU_CATEGORIES,
+  SALARY_MID,
   SALES_OFFICE_PRODUCTS,
   SEASONAL_CALENDAR,
   SIMBOOST_EXTRA_BUILDING_SLOTS,
@@ -53,6 +54,12 @@ import {
 } from '../data/catalog';
 import { ACHIEVEMENT_DEFS } from '../data/libraryGuides';
 import type {
+  AiCompanyState,
+  AiDecisionLogEntry,
+  AiSettings,
+  AiTriggerEvent,
+} from '../ai/types';
+import type {
   AccountingLedger,
   ActiveModifier,
   B2BContract,
@@ -62,6 +69,7 @@ import type {
   CertificateEntry,
   CollectibleEntry,
   ContractDirection,
+  ContractTemplate,
   CreditRating,
   DailyStatementSnapshot,
   EconomyPhase,
@@ -74,10 +82,12 @@ import type {
   MarketEntry,
   NewsEntry,
   NewspaperIssue,
+  OfflineSummary,
   OrderBookLevel,
   PartnerMessage,
   PlayerChatMessage,
   PlotState,
+  QualityOrderBook,
   RealmId,
   ResourceId,
   SeasonId,
@@ -87,6 +97,23 @@ import type {
 export interface SimCallbacks {
   onToast?: (text: string, tone: 'info' | 'good' | 'warn' | 'bad') => void;
   onSfx?: (sfx: 'click' | 'cash' | 'build' | 'contract' | 'research' | 'error') => void;
+  onAiTrigger?: (companyId: string, event: AiTriggerEvent, context?: { contractId?: string; dmText?: string; plotIndex?: number }) => void;
+}
+
+// Temporary counters used while catching up offline wall-clock time
+let activeOfflineAccum: {
+  productionFinished: number;
+  retailUnitsSold: number;
+  contractsCompleted: number;
+  contractsExpired: number;
+  taxesAndInterestPaid: number;
+  aiActionsTaken: number;
+} | null = null;
+
+// Reference baseline wage (SALARY_MID explicitly wired into economy baseline calculations)
+export function getSalaryReferenceMidpoint(buildingType?: BuildingType): number {
+  const mod = buildingType ? (BUILDINGS[buildingType]?.salaryModifier ?? 1) : 1;
+  return round2(SALARY_MID * mod);
 }
 
 // 1 real second = 1 game second (1 hour = 3600 seconds)
@@ -553,6 +580,11 @@ export function createInitialState(): GameState {
     nextAuctionSeq: 1,
     nextMsgSeq: 4,
     nextNewspaperSeq: 2,
+    aiCompanies: createDefaultAiCompanies(),
+    aiSettings: createDefaultAiSettings(),
+    contractTemplates: [],
+    pendingOfflineSummary: null,
+    execCompetingOffer: null,
   };
   generateBondMarketListings(initialState);
   generateDailyAuctions(initialState);
@@ -702,6 +734,11 @@ export function hydrateState(raw: unknown): GameState {
     nextAuctionSeq: Number.isFinite(r.nextAuctionSeq) ? (r.nextAuctionSeq as number) : base.nextAuctionSeq,
     nextMsgSeq: Number.isFinite(r.nextMsgSeq) ? (r.nextMsgSeq as number) : base.nextMsgSeq,
     nextNewspaperSeq: Number.isFinite(r.nextNewspaperSeq) ? (r.nextNewspaperSeq as number) : base.nextNewspaperSeq,
+    aiCompanies: hydrateAiCompanies(r.aiCompanies),
+    aiSettings: hydrateAiSettings(r.aiSettings),
+    contractTemplates: Array.isArray(r.contractTemplates) ? r.contractTemplates : [],
+    pendingOfflineSummary: r.pendingOfflineSummary && typeof r.pendingOfflineSummary === 'object' ? (r.pendingOfflineSummary as OfflineSummary) : null,
+    execCompetingOffer: r.execCompetingOffer && typeof r.execCompetingOffer === 'object' ? (r.execCompetingOffer as GameState['execCompetingOffer']) : null,
   };
   if (hydrated.bondMarketListings.length === 0) generateBondMarketListings(hydrated);
   if (hydrated.auctions.length === 0) generateDailyAuctions(hydrated);
@@ -1125,11 +1162,48 @@ export function getCreditRating(s: GameState): {
 
 // ---------- Valuation ----------
 
+export function getQualityOrderBook(s: GameState, itemId: ResourceId, quality = 0): QualityOrderBook {
+  const q = Math.max(0, Math.min(12, Math.floor(quality)));
+  const entry = s.market[itemId];
+  const basePrice = entry ? entry.price : RESOURCES[itemId]?.basePrice ?? 1;
+  const qCurve = q === 0 ? 1 : 1 + Math.log1p(q * 0.45) * 0.22 + q * 0.03;
+  const derivedPrice = round2(basePrice * qCurve);
+  if (!entry) {
+    return { bids: [], asks: [], lastPrice: derivedPrice };
+  }
+  if (!entry.ordersByQuality) entry.ordersByQuality = {};
+  if (!entry.ordersByQuality[q]) {
+    if (q === 0) {
+      entry.ordersByQuality[0] = {
+        bids: entry.bids.map((b) => ({ ...b, quality: 0 })),
+        asks: entry.asks.map((a) => ({ ...a, quality: 0 })),
+        lastPrice: entry.price,
+      };
+    } else {
+      const baseDepth = Math.max(6, Math.round(500 / Math.sqrt(Math.max(0.25, RESOURCES[itemId]?.basePrice ?? 1)) / (1 + q * 0.35)));
+      const book = buildOrderBook(derivedPrice, baseDepth);
+      entry.ordersByQuality[q] = {
+        bids: book.bids.map((b) => ({ ...b, quality: q })),
+        asks: book.asks.map((a) => ({ ...a, quality: q })),
+        lastPrice: derivedPrice,
+      };
+    }
+  }
+  return entry.ordersByQuality[q];
+}
+
 export function getSpotPrice(s: GameState, itemId: ResourceId, quality = 0): number {
   const entry = s.market[itemId];
+  const q = Math.max(0, Math.min(12, Math.floor(quality)));
+  if (q === 0) {
+    const base = entry ? entry.price : RESOURCES[itemId]?.basePrice ?? 1;
+    return round2(base);
+  }
+  const qBook = entry?.ordersByQuality?.[q];
+  if (qBook && Number.isFinite(qBook.lastPrice) && qBook.lastPrice > 0) {
+    return round2(qBook.lastPrice);
+  }
   const base = entry ? entry.price : RESOURCES[itemId]?.basePrice ?? 1;
-  const q = Math.max(0, Math.min(12, quality));
-  if (q === 0) return round2(base);
   // Non-linear diminishing/demand quality curve per RD-02 (no fixed linear +18%/star)
   const qCurve = 1 + Math.log1p(q * 0.45) * 0.22 + q * 0.03;
   return round2(base * qCurve);
@@ -1522,12 +1596,6 @@ export function upgradeBuilding(
     cb?.onToast?.('Cancel or finish active production/retail before upgrading this facility.', 'warn');
     return false;
   }
-  const def = BUILDINGS[plot.buildingType];
-  const maxLvl = def?.maxLevel ?? 100;
-  if (plot.level >= maxLvl) {
-    cb?.onToast?.(`Facility is already at maximum Level ${maxLvl}.`, 'warn');
-    return false;
-  }
   const targetLvl = plot.level + 1;
   const bd = getConstructionBreakdown(s, plot.buildingType, targetLvl);
   if (bd.missingCostUsd > 0) {
@@ -1566,6 +1634,7 @@ export function upgradeBuilding(
     costUsd: bd.marketCostUsd,
     refValueLoss: bd.incomeStatementLoss,
   };
+  const def = BUILDINGS[plot.buildingType];
   cb?.onSfx?.('build');
   cb?.onToast?.(`Upgrading ${def.shortName} to Lv.${targetLvl} (${bd.buildDurationHours}h)...`, 'info');
   return true;
@@ -1659,8 +1728,31 @@ export function cancelProduction(s: GameState, plotIndex: number, cb?: SimCallba
   } else {
     cb?.onToast?.('Production cancelled.', 'warn');
   }
-  plot.production = null;
+  if (Array.isArray(plot.productionQueue) && plot.productionQueue.length > 0) {
+    plot.production = plot.productionQueue.shift() ?? null;
+    if (plot.production) {
+      cb?.onToast?.(`Auto-started next queued batch: ${RESOURCES[plot.production.outputId]?.name ?? plot.production.outputId} (Q${plot.production.quality}).`, 'info');
+    }
+  } else {
+    plot.production = null;
+  }
   cb?.onSfx?.('click');
+}
+
+export function cancelQueuedProduction(s: GameState, plotIndex: number, queueIndex: number, cb?: SimCallbacks): boolean {
+  const plot = s.plots[plotIndex];
+  if (!plot || !Array.isArray(plot.productionQueue)) return false;
+  if (queueIndex < 0 || queueIndex >= plot.productionQueue.length) return false;
+  const [ord] = plot.productionQueue.splice(queueIndex, 1);
+  if (!ord) return false;
+  const refund = ord.upfrontWagesPaid ? Math.round(ord.upfrontWagesPaid * 0.5) : 0;
+  if (refund > 0) s.cash = round2(s.cash + refund);
+  cb?.onSfx?.('click');
+  cb?.onToast?.(
+    `Removed queued ${RESOURCES[ord.outputId]?.name ?? ord.outputId}${refund > 0 ? ` (+$${refund.toLocaleString()} wage refund)` : ''}.`,
+    'warn'
+  );
+  return true;
 }
 
 function completeConstruction(s: GameState, plot: PlotState, cb?: SimCallbacks): void {
@@ -1777,6 +1869,23 @@ export function toggleRobots(s: GameState, plotIndex: number, cb?: SimCallbacks)
   return true;
 }
 
+export function getPlotQueuedHours(s: GameState, plot: PlotState): number {
+  let hrs = 0;
+  if (plot.production) {
+    const eff = Math.max(0.2, getEffectiveProductionSpeed(s, plot, plot.production.outputId));
+    const remBatches = Math.max(0, plot.production.batchesTotal - plot.production.batchesDone);
+    const remBase = Math.max(0, remBatches * plot.production.hoursPerBatch - plot.production.hoursElapsed);
+    hrs += remBase / eff;
+  }
+  if (Array.isArray(plot.productionQueue)) {
+    for (const qOrd of plot.productionQueue) {
+      const eff = Math.max(0.2, getEffectiveProductionSpeed(s, plot, qOrd.outputId));
+      hrs += (qOrd.batchesTotal * qOrd.hoursPerBatch) / eff;
+    }
+  }
+  return hrs;
+}
+
 export function startProduction(
   s: GameState,
   plotIndex: number,
@@ -1787,10 +1896,16 @@ export function startProduction(
   targetUnitsOverride?: number
 ): boolean {
   const plot = s.plots[plotIndex];
-  if (!plot || !plot.buildingType || plot.production || plot.construction) return false;
+  if (!plot || !plot.buildingType || plot.construction) return false;
   const def = BUILDINGS[plot.buildingType];
   const recipe = def?.recipes.find((r) => r.id === recipeId);
   if (!recipe) return false;
+  const isQueueing = Boolean(plot.production);
+  if (isQueueing && (plot.productionQueue?.length ?? 0) >= 8) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Maximum 8 queued jobs per building reached.', 'warn');
+    return false;
+  }
 
   const isForestNursery = plot.buildingType === 'forest_nursery';
   const unlockedQ = isForestNursery ? 12 : (s.qualityUnlocks[recipe.outputId] ?? 0);
@@ -1835,11 +1950,17 @@ export function startProduction(
   }
 
   const maxQueueHrs = getMaxQueueHours(s.playerLevel);
+  const existingQueuedHrs = getPlotQueuedHours(s, plot);
   const totalBaseHours = levelBatchHrs * batchRatio;
   const estDurationHrs = totalBaseHours / Math.max(0.2, getEffectiveProductionSpeed(s, plot, recipe.outputId));
-  if (estDurationHrs > maxQueueHrs + 0.05) {
+  if (existingQueuedHrs + estDurationHrs > maxQueueHrs + 0.05) {
     cb?.onSfx?.('error');
-    cb?.onToast?.(`Queue limit is ${maxQueueHrs}h at Level ${s.playerLevel}. Reduce quantity.`, 'warn');
+    cb?.onToast?.(
+      isQueueing
+        ? `Combined queue (${(existingQueuedHrs + estDurationHrs).toFixed(1)}h) exceeds ${maxQueueHrs}h limit.`
+        : `Queue limit is ${maxQueueHrs}h at Level ${s.playerLevel}. Reduce quantity.`,
+      'warn'
+    );
     return false;
   }
 
@@ -1880,7 +2001,7 @@ export function startProduction(
   s.dailyExpenses = round2(s.dailyExpenses + totalWage);
   s.accounting.wagesExpense = round2(s.accounting.wagesExpense + totalWage);
 
-  plot.production = {
+  const newOrder = {
     recipeId: recipe.id,
     outputId: recipe.outputId,
     quality: q,
@@ -1894,12 +2015,22 @@ export function startProduction(
     targetUnits: exactTargetUnits,
     isUnitScaled: true,
   };
-
-  cb?.onSfx?.('click');
-  cb?.onToast?.(
-    `Queued ${totalUnits} ${RESOURCES[recipe.outputId].name} (Q${q}) on ${plot.customName ?? def.shortName}.`,
-    'info'
-  );
+  if (isQueueing) {
+    if (!Array.isArray(plot.productionQueue)) plot.productionQueue = [];
+    plot.productionQueue.push(newOrder);
+    cb?.onSfx?.('click');
+    cb?.onToast?.(
+      `Queued #${plot.productionQueue.length}: ${totalUnits} ${RESOURCES[recipe.outputId].name} (Q${q}) on ${plot.customName ?? def.shortName}.`,
+      'info'
+    );
+  } else {
+    plot.production = newOrder;
+    cb?.onSfx?.('click');
+    cb?.onToast?.(
+      `Started ${totalUnits} ${RESOURCES[recipe.outputId].name} (Q${q}) on ${plot.customName ?? def.shortName}.`,
+      'info'
+    );
+  }
   checkOnboarding(s, 'startedProduction', cb);
   return true;
 }
@@ -2064,12 +2195,32 @@ export function marketBuy(
       );
       entry.asks = fresh.asks;
     }
+    const qBook = getQualityOrderBook(s, itemId, quality);
+    let qRem = count;
+    for (const ask of qBook.asks) {
+      if (qRem <= 0) break;
+      const take = Math.min(ask.qty, qRem);
+      ask.qty -= take;
+      qRem -= take;
+    }
+    qBook.asks = qBook.asks.filter((a) => a.qty > 0);
+    if (qBook.asks.length === 0) {
+      const freshQ = buildOrderBook(
+        qBook.lastPrice,
+        Math.max(8, Math.round(500 / Math.sqrt(Math.max(0.25, RESOURCES[itemId].basePrice)) / (1 + quality * 0.35)))
+      );
+      qBook.asks = freshQ.asks.map((a) => ({ ...a, quality }));
+    }
     // ECON-02: Value-scaled price impact instead of raw unit count
     const liquidityUsd = Math.max(25000, RESOURCES[itemId].basePrice * 18000);
     const impact = Math.min(0.03, totalCost / liquidityUsd);
-    entry.price = round2(
-      Math.min(RESOURCES[itemId].basePrice * 1.65, entry.price * (1 + impact))
-    );
+    if (quality === 0) {
+      entry.price = round2(Math.min(RESOURCES[itemId].basePrice * 1.65, entry.price * (1 + impact)));
+      qBook.lastPrice = entry.price;
+    } else {
+      const baseQ = getSpotPrice(s, itemId, 0) * (1 + Math.log1p(quality * 0.45) * 0.22 + quality * 0.03);
+      qBook.lastPrice = round2(Math.min(baseQ * 1.45, qBook.lastPrice * (1 + impact * 1.25)));
+    }
   }
 
   recordTransaction(s, 'trade', `Bought ${count} ${RESOURCES[itemId].name} Q${quality}`, -totalCost, itemId, count);
@@ -2144,11 +2295,21 @@ export function marketSell(
   const entry = s.market[itemId];
   if (entry) {
     entry.volume24h += count;
+    const qBook = getQualityOrderBook(s, itemId, quality);
     const liquidityUsd = Math.max(25000, RESOURCES[itemId].basePrice * 18000);
     const impact = Math.min(0.03, gross / liquidityUsd);
-    entry.price = round2(
-      Math.max(RESOURCES[itemId].basePrice * 0.55, entry.price * (1 - impact))
-    );
+    if (quality === 0) {
+      entry.price = round2(
+        Math.max(RESOURCES[itemId].basePrice * 0.55, entry.price * (1 - impact))
+      );
+      qBook.lastPrice = entry.price;
+    } else {
+      const baseQ = getSpotPrice(s, itemId, 0) * (1 + Math.log1p(quality * 0.45) * 0.22 + quality * 0.03);
+      qBook.lastPrice = round2(Math.max(baseQ * 0.6, qBook.lastPrice * (1 - impact * 1.25)));
+    }
+    qBook.asks.unshift({ price: unitPrice, qty: count, seller: s.companyName, quality });
+    qBook.asks.sort((a, b) => a.price - b.price);
+    if (qBook.asks.length > 10) qBook.asks.length = 10;
   }
 
   recordTransaction(s, 'trade', `Sold ${count} ${RESOURCES[itemId].name} Q${quality}`, proceeds, itemId, count);
@@ -2988,6 +3149,28 @@ function tickMarketHour(s: GameState): void {
     );
     entry.bids = book.bids;
     entry.asks = book.asks;
+    if (entry.ordersByQuality) {
+      entry.ordersByQuality[0] = {
+        bids: book.bids.map((b) => ({ ...b, quality: 0 })),
+        asks: book.asks.map((a) => ({ ...a, quality: 0 })),
+        lastPrice: entry.price,
+      };
+      for (const qKey of Object.keys(entry.ordersByQuality)) {
+        const q = Number(qKey);
+        if (!Number.isInteger(q) || q <= 0) continue;
+        const qb = entry.ordersByQuality[q];
+        const anchor = round2(entry.price * (1 + Math.log1p(q * 0.45) * 0.22 + q * 0.03));
+        const rev = (anchor - qb.lastPrice) * 0.12;
+        const shk = (Math.random() * 2 - 1) * r.volatility * anchor * 0.25;
+        qb.lastPrice = round2(Math.max(anchor * 0.65, Math.min(anchor * 1.45, qb.lastPrice + rev + shk)));
+        const freshQ = buildOrderBook(
+          qb.lastPrice,
+          Math.max(6, Math.round(500 / Math.sqrt(Math.max(0.25, r.basePrice)) / (1 + q * 0.35)))
+        );
+        qb.bids = freshQ.bids.map((b) => ({ ...b, quality: q }));
+        qb.asks = freshQ.asks.map((a) => ({ ...a, quality: q }));
+      }
+    }
   }
 }
 
@@ -3194,11 +3377,16 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
         }
         const abSpec = ABUNDANCE_SPECS[plot.buildingType];
         grantPlayerXp(s, abSpec ? abSpec.normalXp : Math.max(5, Math.round(order.batchesTotal * order.hoursPerBatch * 2)), cb);
+        if (activeOfflineAccum) activeOfflineAccum.productionFinished += 1;
         cb?.onToast?.(
           `${plot.customName ?? def.shortName} finished ${RESOURCES[order.outputId].name} (Q${order.quality}).`,
           'good'
         );
-        plot.production = null;
+        if (Array.isArray(plot.productionQueue) && plot.productionQueue.length > 0) {
+          plot.production = plot.productionQueue.shift() ?? null;
+        } else {
+          plot.production = null;
+        }
         checkAchievements(s, cb);
         checkCertificates(s, cb);
         break;
@@ -3234,6 +3422,7 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
       s.accounting.retailRevenue = round2(s.accounting.retailRevenue + rev);
       s.accounting.cogs = round2(s.accounting.cogs + soldCogs);
       s.totalRetailUnitsSold = (s.totalRetailUnitsSold ?? 0) + wholeSold;
+      if (activeOfflineAccum) activeOfflineAccum.retailUnitsSold += wholeSold;
       if (r.qtyRemaining <= 0) {
         recordTransaction(s, 'revenue', `Retail sold out: ${r.qtySold} ${RESOURCES[r.itemId].name}`, round2(r.qtySold * r.unitPrice), r.itemId, r.qtySold);
         grantPlayerXp(s, Math.max(6, Math.round(r.qtySold * 0.25)), cb);
@@ -3397,6 +3586,7 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
       if (s.contractHistory.length > 25) s.contractHistory.pop();
     } else if (c.status === 'incoming' && c.expiresInHours <= 0) {
       c.status = 'expired';
+      if (activeOfflineAccum) activeOfflineAccum.contractsExpired += 1;
       s.contractHistory.unshift(c);
       if (s.contractHistory.length > 25) s.contractHistory.pop();
     } else {
@@ -3405,7 +3595,7 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
   }
   s.contracts = remainingContracts;
 
-  // 6. Hourly Market & UTC Scheduled Events
+  // 6. Hourly Market, AI Company Timers & UTC Scheduled Events
   const newHourFloor = Math.floor(s.totalHours);
   if (newHourFloor > prevHourFloor) {
     const hoursPassed = Math.min(24, newHourFloor - prevHourFloor);
@@ -3414,8 +3604,18 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
       if (Math.random() < 0.22) spawnIncomingContract(s);
       const hr = (prevHourFloor + i) % 24;
       tickUtcEventsForHour(s, hr, cb);
+      tickPlayerAuctionRivalBids(s, cb);
+      if (hr === 0) {
+        cb?.onAiTrigger?.('__ALL__', 'DAILY_STRATEGIC_REVIEW');
+      }
+      if (hr === 15 && (s.day - 1) % 7 === 4) {
+        cb?.onAiTrigger?.('__ALL__', 'ECONOMY_PHASE_SHIFT');
+      }
     }
   }
+
+  // 6b. Advance persistent AI company timers (production/construction/contracts)
+  tickAiCompaniesProgress(s, dtHours, cb);
 
   // 7. Settle expired building auctions & government orders
   settleExpiredAuctionsAndGovOrders(s, cb);
@@ -3429,6 +3629,21 @@ export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
   s.lastRealTimestampMs = nowMs;
   if (s.screen !== 'playing' || elapsedSec < 1) return 0;
 
+  const cashBefore = s.cash;
+  const contractsCompletedBefore = s.totalContractsCompleted ?? 0;
+  const prevTaxes = s.lastAccountingOverheadPaid ?? 0;
+  const captureReport = elapsedSec >= 300;
+  if (captureReport) {
+    activeOfflineAccum = {
+      productionFinished: 0,
+      retailUnitsSold: 0,
+      contractsCompleted: 0,
+      contractsExpired: 0,
+      taxesAndInterestPaid: 0,
+      aiActionsTaken: 0,
+    };
+  }
+
   let remaining = elapsedSec;
   const chunkSec = 300; // 5-minute steps ensure hourly & UTC events fire in exact order
   while (remaining > 0) {
@@ -3436,6 +3651,26 @@ export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
     stepSimulation(s, step, elapsedSec > 3600 ? undefined : cb);
     remaining -= step;
   }
+
+  if (captureReport && activeOfflineAccum) {
+    const taxesDelta = Math.max(0, (s.lastAccountingOverheadPaid ?? 0) - prevTaxes);
+    s.pendingOfflineSummary = {
+      elapsedSeconds: Math.round(elapsedSec),
+      elapsedHours: round2(elapsedSec / 3600),
+      cashDelta: round2(s.cash - cashBefore),
+      productionFinished: activeOfflineAccum.productionFinished,
+      retailUnitsSold: activeOfflineAccum.retailUnitsSold,
+      contractsCompleted: Math.max(0, (s.totalContractsCompleted ?? 0) - contractsCompletedBefore),
+      contractsExpired: activeOfflineAccum.contractsExpired,
+      taxesAndInterestPaid: round2(taxesDelta + activeOfflineAccum.taxesAndInterestPaid),
+      aiActionsTaken: activeOfflineAccum.aiActionsTaken,
+      recordedAtMs: nowMs,
+    };
+    activeOfflineAccum = null;
+  } else {
+    activeOfflineAccum = null;
+  }
+
   if (elapsedSec >= 60) {
     const mins = Math.round(elapsedSec / 60);
     cb?.onToast?.(
@@ -3764,10 +3999,17 @@ export function dismissApprentice(s: GameState, appId: string, cb?: SimCallbacks
 
 // ---------- FIX-05: Executive Strike Resolution ----------
 
-export function resolveExecutiveStrike(s: GameState, role: ExecutiveRole, cb?: SimCallbacks): boolean {
+export function resolveExecutiveStrike(
+  s: GameState,
+  role: ExecutiveRole,
+  cbOrRaisePct?: SimCallbacks | number,
+  maybeCb?: SimCallbacks
+): boolean {
+  const raisePct = typeof cbOrRaisePct === 'number' ? Math.max(0, Math.min(50, cbOrRaisePct)) : 5;
+  const cb = typeof cbOrRaisePct === 'number' ? maybeCb : cbOrRaisePct;
   const ex = s.executives[role];
   if (!ex || !ex.onStrike) return false;
-  const settleCost = Math.round(ex.dailySalary * 1.5);
+  const settleCost = Math.round(ex.dailySalary * (raisePct >= 10 ? 1.0 : 1.5));
   if (!hasEnoughCash(s, settleCost)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${settleCost.toLocaleString()} to settle back pay & end strike.`, 'bad');
@@ -3777,10 +4019,10 @@ export function resolveExecutiveStrike(s: GameState, role: ExecutiveRole, cb?: S
   s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + settleCost);
   ex.onStrike = false;
   ex.strikeDays = 0;
-  ex.dailySalary = Math.round(ex.dailySalary * 1.05);
-  recordTransaction(s, 'exec', `Settled ${ex.name} (${role}) strike`, -settleCost);
+  ex.dailySalary = Math.round(ex.dailySalary * (1 + raisePct / 100));
+  recordTransaction(s, 'exec', `Settled ${ex.name} (${role}) strike (+${raisePct}%)`, -settleCost);
   cb?.onSfx?.('cash');
-  cb?.onToast?.(`${ex.name} (${role}) ended strike and resumed duties (+5% salary).`, 'good');
+  cb?.onToast?.(`${ex.name} (${role}) ended strike and resumed duties (+${raisePct}% salary).`, 'good');
   return true;
 }
 
@@ -4019,7 +4261,32 @@ function settleExpiredAuctionsAndGovOrders(s: GameState, cb?: SimCallbacks): voi
   const remAuc: BuildingAuction[] = [];
   for (const auc of s.auctions) {
     if (s.totalHours >= auc.endsTotalHours) {
-      if (auc.playerIsHighest && hasEnoughCash(s, auc.currentBidUsd)) {
+      if (auc.isPlayerListing) {
+        const plotIdx = auc.playerPlotIndex ?? -1;
+        const plot = s.plots[plotIdx];
+        if (auc.highestBidder && auc.highestBidder !== s.companyName && auc.currentBidUsd > 0) {
+          s.cash = round2(s.cash + auc.currentBidUsd);
+          s.dailyRevenue = round2(s.dailyRevenue + auc.currentBidUsd);
+          s.lifetimeRevenue = round2(s.lifetimeRevenue + auc.currentBidUsd);
+          recordTransaction(s, 'trade', `Auction sold Lv.${auc.level} ${BUILDINGS[auc.buildingType]?.shortName ?? auc.buildingType}`, auc.currentBidUsd);
+          if (plot && plot.buildingType === auc.buildingType) {
+            plot.buildingType = null;
+            plot.customName = null;
+            plot.level = 0;
+            plot.hasRobots = false;
+            plot.robotsInstalled = false;
+            plot.abundance = null;
+            plot.construction = null;
+            plot.production = null;
+            plot.productionQueue = [];
+            plot.retail = null;
+          }
+          cb?.onSfx?.('cash');
+          cb?.onToast?.(`Auction closed! ${auc.highestBidder} bought your Lv.${auc.level} ${BUILDINGS[auc.buildingType]?.name ?? auc.buildingType} for $${auc.currentBidUsd.toLocaleString()}.`, 'good');
+        } else {
+          cb?.onToast?.(`Your auction ${auc.id} ended with no winning bids.`, 'info');
+        }
+      } else if (auc.playerIsHighest && hasEnoughCash(s, auc.currentBidUsd)) {
         deductCash(s, auc.currentBidUsd);
         awardAuctionPlot(s, auc, auc.currentBidUsd, cb);
       } else if (auc.playerIsHighest) {
@@ -4104,6 +4371,12 @@ export function sendPartnerDm(
     day: s.day,
     hour: Math.floor(s.hour),
   });
+  const isAiLive = Boolean(s.aiSettings?.enabled && s.aiCompanies?.[partnerId]?.enabled);
+  if (isAiLive && cb?.onAiTrigger) {
+    cb.onAiTrigger(partnerId, 'PLAYER_DM_RECEIVED', { dmText: text });
+    cb?.onSfx?.('click');
+    return true;
+  }
   const replyPool = [
     `Thanks for reaching out from ${s.companyName}! We are actively sourcing ${RESOURCES[partner.preferredItems[0]]?.name ?? 'goods'}.`,
     `Appreciated — send an outgoing contract at fair market value and our team will review it quickly.`,
@@ -4314,7 +4587,7 @@ export function computeWikiProfitPerHour(
   if (!details || !details.producerBuilding || !details.producerRecipe) return null;
   const b = details.producerBuilding;
   const r = details.producerRecipe;
-  const lv = Math.max(1, Math.min(100, level));
+  const lv = Math.max(1, level);
   const q = Math.max(0, Math.min(12, quality));
   const reqInQ = Math.max(0, q - 1);
 
@@ -4367,7 +4640,7 @@ export function getWikiBuildingDetails(s: GameState, buildingType: BuildingType)
   const def = BUILDINGS[buildingType];
   if (!def) return null;
   const ownedPlots = s.plots.filter((p) => p.buildingType === buildingType);
-  const maxLevel = def.maxLevel ?? (buildingType === 'launch_pad' ? 10 : RECREATION_BUILDINGS.has(buildingType) ? 3 : buildingType === 'bank' ? 1 : 100);
+  const maxLevel = def.maxLevel ?? Infinity;
   const baseWageL1 = AVERAGE_SALARY * (def.salaryModifier ?? 1);
   return {
     def,
@@ -4375,6 +4648,548 @@ export function getWikiBuildingDetails(s: GameState, buildingType: BuildingType)
     baseWageL1: round2(baseWageL1),
     ownedPlots,
     aoPct: getEffectiveAoPct(s),
-    tiers: [1, 2, 3, 6, 10, 15].filter((t) => t <= Math.max(15, maxLevel)),
+    tiers: [1, 2, 3, 6, 10, 15, 25, 50],
   };
 }
+
+// =========================================================================
+// v4: Persistent AI Rival Companies, Auctions, Poaching, Templates, Offline
+// =========================================================================
+
+const AI_PERSONALITIES: Record<string, string> = {
+  verdant: 'Steady agri-commodities producer; values reliable long-term contracts and low debt.',
+  ironclad: 'Aggressive industrial expansionist; hoards raw ores, builds high-level mines, prices firmly.',
+  novatech: 'Quality perfectionist; pushes R&D patents aggressively and targets high-margin electronics.',
+  orbital: 'High-risk aerospace pioneer; invests heavily in rockets, bonds, and elite executives.',
+  meridian: 'Fast-turnover food processor; prefers balanced cash flow and frequent spot trades.',
+  vanguard: 'Vertically integrated automaker; protects supply chains with strong trust-based partnerships.',
+  crestline: 'Conservative cash-hoarder; buys dips on the Exchange and avoids risky leverage.',
+  atelier: 'Luxury retail strategist; seeks Q4+ fashion goods and high-margin storefront sales.',
+  solaris: 'Utility scale operator; maximizes volume output on power and water infrastructure.',
+  clearstream: 'Analytical logistics optimizer; minimizes transport costs and trades opportunistically.',
+};
+
+const DEFAULT_ENABLED_AI_IDS = new Set(['verdant', 'ironclad', 'novatech', 'orbital']);
+
+function todayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function createDefaultAiSettings(): AiSettings {
+  return {
+    enabled: true,
+    dailyBudget: 120,
+    callsToday: 0,
+    callsDayKey: todayKey(),
+  };
+}
+
+export function hydrateAiSettings(raw: unknown): AiSettings {
+  const base = createDefaultAiSettings();
+  if (!raw || typeof raw !== 'object') return base;
+  const r = raw as Partial<AiSettings>;
+  const dayKey = todayKey();
+  const sameDay = r.callsDayKey === dayKey;
+  return {
+    enabled: typeof r.enabled === 'boolean' ? r.enabled : base.enabled,
+    dailyBudget: Number.isFinite(r.dailyBudget) ? Math.max(10, Math.min(2000, Math.round(r.dailyBudget!))) : base.dailyBudget,
+    callsToday: sameDay && Number.isFinite(r.callsToday) ? Math.max(0, Math.round(r.callsToday!)) : 0,
+    callsDayKey: dayKey,
+  };
+}
+
+function createInitialAiPlots(partner: (typeof PARTNERS)[number]): PlotState[] {
+  const plots: PlotState[] = Array.from({ length: 10 }, (_, idx) => {
+    const bp = partner.builtPlots?.[idx];
+    if (!bp || !BUILDINGS[bp.buildingType]) {
+      return {
+        index: idx,
+        buildingType: null,
+        level: 0,
+        production: null,
+        productionQueue: [],
+        retail: null,
+      };
+    }
+    const def = BUILDINGS[bp.buildingType];
+    return {
+      index: idx,
+      buildingType: bp.buildingType,
+      level: Math.max(1, bp.level),
+      hasRobots: bp.level >= 4 && Boolean(def.eligibleForRobots),
+      robotsInstalled: bp.level >= 4 && Boolean(def.eligibleForRobots),
+      abundance: typeof bp.abundancePct === 'number' ? Math.max(0.1, Math.min(1, bp.abundancePct / 100)) : def.hasAbundance ? 0.8 : null,
+      construction: null,
+      production: null,
+      productionQueue: [],
+      retail: null,
+    };
+  });
+  return plots;
+}
+
+export function createDefaultAiCompanies(): Record<string, AiCompanyState> {
+  const map: Record<string, AiCompanyState> = {};
+  for (const p of PARTNERS) {
+    const baseCv = p.cv ?? 120_000;
+    const inv = p.preferredItems.slice(0, 3).map((itemId) => ({
+      itemId,
+      quality: 0,
+      qty: Math.max(15, Math.round(350 / Math.sqrt(Math.max(0.25, RESOURCES[itemId]?.basePrice ?? 1)))),
+      avgCost: RESOURCES[itemId]?.basePrice ?? 1,
+    }));
+    const nameBase = Math.abs(p.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0));
+    const executives: Record<ExecutiveRole, Executive | null> = {
+      COO: createExecutiveCandidate(`ai_${p.id}_coo`, 'COO', Math.max(2, Math.round(baseCv / 180_000)), nameBase),
+      CFO: baseCv > 180_000 ? createExecutiveCandidate(`ai_${p.id}_cfo`, 'CFO', 3, nameBase + 7) : null,
+      CMO: null,
+      CTO: p.id === 'novatech' || p.id === 'orbital' ? createExecutiveCandidate(`ai_${p.id}_cto`, 'CTO', 4, nameBase + 13) : null,
+    };
+    map[p.id] = {
+      id: p.id,
+      name: p.name,
+      personality: AI_PERSONALITIES[p.id] ?? 'Balanced industrial competitor.',
+      specialty: p.specialty,
+      preferredItems: [...p.preferredItems],
+      enabled: DEFAULT_ENABLED_AI_IDS.has(p.id),
+      cash: Math.round(Math.max(45_000, baseCv * 0.22)),
+      playerLevel: Math.max(3, Math.min(25, Math.round(baseCv / 80_000))),
+      plots: createInitialAiPlots(p),
+      inventory: inv,
+      qualityUnlocks: {},
+      itemPatents: {},
+      executives,
+      bondsIssued: [],
+      memory: {
+        currentGoal: `Grow ${p.specialty} output and trade ${RESOURCES[p.preferredItems[0]]?.name ?? 'goods'} profitably.`,
+        planSteps: ['Keep core plots producing', 'Sell surplus at fair margin', 'Build trust with strong B2B partners'],
+        playerTrust: Math.round((p.reliability - 70) * 0.8),
+        notesToSelf: 'Monitor Exchange prices and player contract offers.',
+        lastDecisions: [],
+      },
+      decisionLog: [],
+      cvHistory: [{ day: 1, value: Math.round(baseCv) }],
+      lastDecisionAtMs: 0,
+      cooldownUntilMs: 0,
+      lastStatus: DEFAULT_ENABLED_AI_IDS.has(p.id) ? 'live' : 'heuristic',
+    };
+  }
+  return map;
+}
+
+export function hydrateAiCompanies(raw: unknown): Record<string, AiCompanyState> {
+  const base = createDefaultAiCompanies();
+  if (!raw || typeof raw !== 'object') return base;
+  const r = raw as Record<string, Partial<AiCompanyState>>;
+  for (const id of Object.keys(base)) {
+    const incoming = r[id];
+    if (!incoming || typeof incoming !== 'object') continue;
+    base[id] = {
+      ...base[id],
+      ...incoming,
+      id,
+      name: typeof incoming.name === 'string' && incoming.name ? incoming.name : base[id].name,
+      enabled: typeof incoming.enabled === 'boolean' ? incoming.enabled : base[id].enabled,
+      cash: Number.isFinite(incoming.cash) ? Math.max(0, incoming.cash!) : base[id].cash,
+      plots: Array.isArray(incoming.plots) && incoming.plots.length > 0 ? incoming.plots : base[id].plots,
+      inventory: Array.isArray(incoming.inventory) ? incoming.inventory : base[id].inventory,
+      qualityUnlocks: incoming.qualityUnlocks && typeof incoming.qualityUnlocks === 'object' ? { ...incoming.qualityUnlocks } : {},
+      itemPatents: incoming.itemPatents && typeof incoming.itemPatents === 'object' ? { ...incoming.itemPatents } : {},
+      executives: incoming.executives && typeof incoming.executives === 'object'
+        ? { ...base[id].executives, ...incoming.executives }
+        : base[id].executives,
+      bondsIssued: Array.isArray(incoming.bondsIssued) ? incoming.bondsIssued : [],
+      memory: incoming.memory && typeof incoming.memory === 'object'
+        ? {
+            currentGoal: typeof incoming.memory.currentGoal === 'string' ? incoming.memory.currentGoal : base[id].memory.currentGoal,
+            planSteps: Array.isArray(incoming.memory.planSteps) ? incoming.memory.planSteps.slice(0, 6) : base[id].memory.planSteps,
+            playerTrust: Number.isFinite(incoming.memory.playerTrust) ? Math.max(-100, Math.min(100, incoming.memory.playerTrust)) : base[id].memory.playerTrust,
+            notesToSelf: typeof incoming.memory.notesToSelf === 'string' ? incoming.memory.notesToSelf : base[id].memory.notesToSelf,
+            lastDecisions: Array.isArray(incoming.memory.lastDecisions) ? incoming.memory.lastDecisions.slice(0, 8) : [],
+          }
+        : base[id].memory,
+      decisionLog: Array.isArray(incoming.decisionLog) ? incoming.decisionLog.slice(0, 30) : [],
+      cvHistory: Array.isArray(incoming.cvHistory) && incoming.cvHistory.length > 0 ? incoming.cvHistory.slice(-30) : base[id].cvHistory,
+      lastDecisionAtMs: Number.isFinite(incoming.lastDecisionAtMs) ? incoming.lastDecisionAtMs! : 0,
+      cooldownUntilMs: Number.isFinite(incoming.cooldownUntilMs) ? incoming.cooldownUntilMs! : 0,
+    };
+  }
+  return base;
+}
+
+export function getAiCompanyValue(s: GameState, company: AiCompanyState): number {
+  let bv = 0;
+  for (const p of company.plots) {
+    if (!p.buildingType) continue;
+    const def = BUILDINGS[p.buildingType];
+    if (!def) continue;
+    bv += Math.max(1, p.level) * 3450 * Math.max(1, def.constructionUnits ?? 4);
+  }
+  let inv = 0;
+  for (const lot of company.inventory) {
+    inv += lot.qty * getSpotPrice(s, lot.itemId, lot.quality);
+  }
+  const debt = company.bondsIssued.reduce((acc, b) => acc + b.principal, 0);
+  return Math.max(0, Math.round(company.cash + bv + inv - debt));
+}
+
+export function appendAiDecisionLog(
+  s: GameState,
+  company: AiCompanyState,
+  entry: Omit<AiDecisionLogEntry, 'id' | 'day' | 'hour' | 'timestampMs'>
+): void {
+  const full: AiDecisionLogEntry = {
+    id: `AILOG-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
+    day: s.day,
+    hour: Math.floor(s.hour),
+    timestampMs: Date.now(),
+    ...entry,
+  };
+  company.decisionLog.unshift(full);
+  if (company.decisionLog.length > 30) company.decisionLog.length = 30;
+  company.memory.lastDecisions.unshift(`${entry.action}: ${entry.rationale}`.slice(0, 140));
+  if (company.memory.lastDecisions.length > 8) company.memory.lastDecisions.length = 8;
+  company.lastDecisionAtMs = full.timestampMs;
+}
+
+export function toggleAiMaster(s: GameState, enabled?: boolean): boolean {
+  if (!s.aiSettings) s.aiSettings = createDefaultAiSettings();
+  s.aiSettings.enabled = typeof enabled === 'boolean' ? enabled : !s.aiSettings.enabled;
+  return s.aiSettings.enabled;
+}
+
+export function toggleAiRival(s: GameState, rivalId: string, enabled?: boolean): boolean {
+  if (!s.aiCompanies) s.aiCompanies = createDefaultAiCompanies();
+  const c = s.aiCompanies[rivalId];
+  if (!c) return false;
+  c.enabled = typeof enabled === 'boolean' ? enabled : !c.enabled;
+  c.lastStatus = c.enabled ? 'live' : 'heuristic';
+  return c.enabled;
+}
+
+export function setAiDailyBudget(s: GameState, budget: number): void {
+  if (!s.aiSettings) s.aiSettings = createDefaultAiSettings();
+  s.aiSettings.dailyBudget = Math.max(10, Math.min(2000, Math.round(budget || 120)));
+}
+
+export function tickAiCompaniesProgress(s: GameState, dtHours: number, cb?: SimCallbacks): void {
+  if (!s.aiCompanies) return;
+  for (const company of Object.values(s.aiCompanies)) {
+    for (const plot of company.plots) {
+      if (!plot.buildingType) continue;
+      if (plot.construction) {
+        plot.construction.hoursElapsed += dtHours;
+        if (plot.construction.hoursElapsed >= plot.construction.hoursTotal) {
+          const wasUpgrade = plot.construction.kind === 'upgrading';
+          plot.level = plot.construction.targetLevel;
+          plot.construction = null;
+          cb?.onAiTrigger?.(company.id, wasUpgrade ? 'UPGRADE_FINISHED' : 'BUILDING_FINISHED', { plotIndex: plot.index });
+        }
+      }
+      if (plot.production) {
+        const ord = plot.production;
+        const def = BUILDINGS[plot.buildingType];
+        const rec = def?.recipes.find((r) => r.id === ord.recipeId);
+        if (!rec) {
+          plot.production = null;
+          continue;
+        }
+        const abMult = def?.hasAbundance && typeof plot.abundance === 'number' ? Math.max(0.25, plot.abundance) : 1;
+        ord.hoursElapsed += dtHours * abMult;
+        while (ord.hoursElapsed >= ord.hoursPerBatch && ord.batchesDone < ord.batchesTotal) {
+          ord.hoursElapsed -= ord.hoursPerBatch;
+          ord.batchesDone += 1;
+          const qty = ord.targetUnits ?? Math.max(1, Math.round(rec.outputQty));
+          const existing = company.inventory.find((l) => l.itemId === ord.outputId && l.quality === ord.quality);
+          if (existing) {
+            const total = existing.qty + qty;
+            existing.avgCost = round2((existing.avgCost * existing.qty + ord.unitCostEstimate * qty) / Math.max(1, total));
+            existing.qty = total;
+          } else {
+            company.inventory.push({ itemId: ord.outputId, quality: ord.quality, qty, avgCost: ord.unitCostEstimate });
+          }
+          if (ord.batchesDone >= ord.batchesTotal) {
+            plot.production = plot.productionQueue?.shift() ?? null;
+            cb?.onAiTrigger?.(company.id, 'PRODUCTION_FINISHED', { plotIndex: plot.index });
+            break;
+          }
+        }
+      }
+      if (plot.retail) {
+        const r = plot.retail;
+        const unitsPerHr = Math.max(0.2, estimateRetailUnitsPerHour(s, plot.level, r.itemId, r.quality, r.unitPrice) * 0.7);
+        r.progress += unitsPerHr * dtHours;
+        const sold = Math.min(r.qtyRemaining, Math.floor(r.progress));
+        if (sold > 0) {
+          r.progress -= sold;
+          r.qtyRemaining -= sold;
+          r.qtySold += sold;
+          company.cash = round2(company.cash + sold * r.unitPrice);
+          if (r.qtyRemaining <= 0) {
+            plot.retail = null;
+            cb?.onAiTrigger?.(company.id, 'RETAIL_SOLD_OUT', { plotIndex: plot.index });
+          }
+        }
+      }
+    }
+    // Lightweight CV tracking once per day boundary
+    const cvHist = company.cvHistory ?? (company.cvHistory = []);
+    const lastDay = cvHist.length > 0 ? cvHist[cvHist.length - 1].day : -1;
+    if (lastDay !== s.day) {
+      cvHist.push({ day: s.day, value: getAiCompanyValue(s, company) });
+      if (cvHist.length > 30) cvHist.shift();
+    }
+  }
+}
+
+export function dismissOfflineSummary(s: GameState): void {
+  s.pendingOfflineSummary = null;
+}
+
+export function incrementOfflineAiActionCount(): void {
+  if (activeOfflineAccum) activeOfflineAccum.aiActionsTaken += 1;
+}
+
+// ---------- MISS-03: List Player's Own Building for Auction ----------
+
+export function listBuildingForAuction(
+  s: GameState,
+  plotIndex: number,
+  startingBidUsd: number,
+  durationHours = 12,
+  cb?: SimCallbacks
+): boolean {
+  const plot = s.plots[plotIndex];
+  if (!plot || !plot.buildingType) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Select an occupied plot to auction.', 'warn');
+    return false;
+  }
+  if (plot.construction || plot.production || plot.retail || (plot.productionQueue?.length ?? 0) > 0) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Building must be completely idle (no construction, queue, or retail) before auctioning.', 'warn');
+    return false;
+  }
+  if (s.auctions.some((a) => a.isPlayerListing && a.playerPlotIndex === plotIndex)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('This building is already listed for auction.', 'warn');
+    return false;
+  }
+  const def = BUILDINGS[plot.buildingType];
+  if (!def) return false;
+  const minBid = Math.max(1000, Math.round(startingBidUsd || 1000));
+  const dur = Math.max(1, Math.min(72, Math.round(durationHours || 12)));
+  const bv = plot.level * 3450 * Math.max(1, def.constructionUnits ?? 4);
+  const abBonus = typeof plot.abundance === 'number' ? 1 + Math.max(0, plot.abundance - 0.5) * 1.4 : 1;
+  const estMarket = Math.round(bv * abBonus);
+
+  s.auctions.unshift({
+    id: `AUC-P-${s.nextAuctionSeq++}`,
+    buildingType: plot.buildingType,
+    level: plot.level,
+    abundance: plot.abundance ?? null,
+    currentBidUsd: minBid,
+    buyNowUsd: Math.max(minBid, Math.round(estMarket * 1.45)),
+    highestBidder: s.companyName,
+    playerIsHighest: false,
+    endsTotalHours: s.totalHours + dur,
+    sellerName: s.companyName,
+    notes: `Player listing (Plot #${plotIndex + 1}) · Est. BV ${fmtShort(estMarket)}`,
+    isPlayerListing: true,
+    playerPlotIndex: plotIndex,
+    startingBidUsd: minBid,
+  });
+  cb?.onSfx?.('build');
+  cb?.onToast?.(`Listed Lv.${plot.level} ${def.name} for ${dur}h auction (start $${minBid.toLocaleString()}).`, 'good');
+  return true;
+}
+
+function tickPlayerAuctionRivalBids(s: GameState, cb?: SimCallbacks): void {
+  for (const auc of s.auctions) {
+    if (!auc.isPlayerListing) continue;
+    const def = BUILDINGS[auc.buildingType];
+    if (!def) continue;
+    const bv = auc.level * 3450 * Math.max(1, def.constructionUnits ?? 4);
+    const ab = typeof auc.abundance === 'number' ? auc.abundance : 0;
+    const abBonus = ab >= 0.7 ? 1 + (ab - 0.55) * 1.65 : ab > 0 ? 0.92 + ab * 0.25 : 1;
+    const maxWilling = Math.round(bv * abBonus * (0.95 + Math.random() * 0.28));
+    if (auc.currentBidUsd >= maxWilling) continue;
+    const bidChance = auc.endsTotalHours - s.totalHours <= 2 ? 0.55 : 0.28;
+    if (Math.random() < bidChance) {
+      const bidder = PARTNERS[Math.floor(Math.random() * PARTNERS.length)];
+      const nextBid = Math.min(maxWilling, Math.round(auc.currentBidUsd * (1.05 + Math.random() * 0.08)));
+      if (nextBid > auc.currentBidUsd) {
+        auc.currentBidUsd = nextBid;
+        auc.highestBidder = bidder.name;
+        cb?.onToast?.(`${bidder.name} bid $${nextBid.toLocaleString()} on your ${def.shortName} auction!`, 'info');
+      }
+    }
+  }
+}
+
+// ---------- MISS-04: Executive Poaching & Competing Offers ----------
+
+export function poachExecutive(
+  s: GameState,
+  rivalCompanyId: string,
+  role: ExecutiveRole,
+  offerSalary: number,
+  cb?: SimCallbacks
+): boolean {
+  if (!s.aiCompanies) s.aiCompanies = createDefaultAiCompanies();
+  const rival = s.aiCompanies[rivalCompanyId];
+  if (!rival) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Rival company not found.', 'bad');
+    return false;
+  }
+  const target = rival.executives[role];
+  if (!target) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`${rival.name} has no ${role} to poach.`, 'warn');
+    return false;
+  }
+  if (s.executives[role]) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Dismiss your current ${role} before poaching a replacement.`, 'warn');
+    return false;
+  }
+  const salary = Math.max(target.dailySalary, Math.round(offerSalary || target.dailySalary * 1.25));
+  const signingFee = Math.round(salary * 5);
+  if (!hasEnoughCash(s, signingFee)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need $${signingFee.toLocaleString()} signing bonus to poach ${target.name}.`, 'bad');
+    return false;
+  }
+  // Trust penalty & DM reaction regardless of outcome
+  rival.memory.playerTrust = Math.max(-100, rival.memory.playerTrust - 18);
+  const ratio = salary / Math.max(100, target.dailySalary);
+  const successChance = Math.min(0.92, Math.max(0.18, (ratio - 0.95) * 1.25));
+
+  if (Math.random() < successChance) {
+    deductCash(s, signingFee);
+    s.accounting.recruitingFees = round2(s.accounting.recruitingFees + signingFee);
+    rival.executives[role] = null;
+    s.executives[role] = {
+      ...target,
+      dailySalary: salary,
+      daysEmployed: 0,
+      onStrike: false,
+      strikeDays: 0,
+    };
+    recordTransaction(s, 'exec', `Poached ${role} ${target.name} from ${rival.name}`, -signingFee);
+    s.partnerMessages.push({
+      id: `MSG-${s.nextMsgSeq++}`,
+      partnerId: rival.id,
+      sender: 'partner',
+      text: `Poaching our ${role} ${target.name} was a low move. Don't expect favorable terms from us anytime soon.`,
+      day: s.day,
+      hour: Math.floor(s.hour),
+    });
+    appendAiDecisionLog(s, rival, {
+      brain: 'heuristic',
+      event: 'PLAYER_DM_RECEIVED',
+      action: 'poach_reaction',
+      rationale: `Lost ${role} ${target.name} to player (-18 trust).`,
+      ok: true,
+    });
+    cb?.onSfx?.('cash');
+    cb?.onToast?.(`Poached ${target.name} (${role}, Skill ${target.skill}) from ${rival.name}!`, 'good');
+    return true;
+  }
+
+  s.partnerMessages.push({
+    id: `MSG-${s.nextMsgSeq++}`,
+    partnerId: rival.id,
+    sender: 'partner',
+    text: `Nice try recruiting ${target.name}, but they turned down $${salary.toLocaleString()}/day and stayed loyal to us.`,
+    day: s.day,
+    hour: Math.floor(s.hour),
+  });
+  cb?.onSfx?.('error');
+  cb?.onToast?.(`${target.name} declined your $${salary.toLocaleString()}/day poaching offer (-18 trust with ${rival.name}).`, 'warn');
+  return false;
+}
+
+export function respondToCompetingOffer(
+  s: GameState,
+  role: ExecutiveRole,
+  action: 'match' | 'raise10' | 'let_go',
+  cb?: SimCallbacks
+): boolean {
+  const offer = s.execCompetingOffer;
+  if (!offer || offer.role !== role) return false;
+  const ex = s.executives[role];
+  if (!ex) {
+    s.execCompetingOffer = null;
+    return false;
+  }
+  if (action === 'let_go') {
+    s.executives[role] = null;
+    s.execCompetingOffer = null;
+    cb?.onToast?.(`${ex.name} (${role}) departed to join ${offer.rivalName}.`, 'warn');
+    cb?.onSfx?.('click');
+    return true;
+  }
+  const newSalary = action === 'match' ? offer.offerSalary : Math.round(ex.dailySalary * 1.1);
+  const bonus = Math.round(newSalary * 1.5);
+  if (!hasEnoughCash(s, bonus)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need $${bonus.toLocaleString()} retention bonus to keep ${ex.name}.`, 'bad');
+    return false;
+  }
+  deductCash(s, bonus);
+  ex.dailySalary = newSalary;
+  s.execCompetingOffer = null;
+  recordTransaction(s, 'exec', `Retention counter-offer for ${ex.name} (${role})`, -bonus);
+  cb?.onSfx?.('cash');
+  cb?.onToast?.(`${ex.name} (${role}) accepted your counter-offer ($${newSalary.toLocaleString()}/day)!`, 'good');
+  return true;
+}
+
+// ---------- MISS-05: Recurring / Favorite Contract Templates ----------
+
+export function saveContractTemplate(
+  s: GameState,
+  contract: Pick<B2BContract, 'partnerId' | 'direction' | 'itemId' | 'quality' | 'qty' | 'unitPrice'>,
+  customName?: string,
+  cb?: SimCallbacks
+): ContractTemplate | null {
+  if (!Array.isArray(s.contractTemplates)) s.contractTemplates = [];
+  const itemName = RESOURCES[contract.itemId]?.name ?? contract.itemId;
+  const partnerName = PARTNERS.find((p) => p.id === contract.partnerId)?.name ?? contract.partnerId;
+  const tpl: ContractTemplate = {
+    id: `TPL-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+    name: (customName || `${contract.direction === 'buy_from_player' ? 'Sell' : 'Buy'} ${contract.qty} ${itemName} Q${contract.quality} ↔ ${partnerName}`).slice(0, 60),
+    partnerId: contract.partnerId,
+    direction: contract.direction,
+    itemId: contract.itemId,
+    quality: contract.quality,
+    qty: contract.qty,
+    unitPrice: contract.unitPrice,
+    createdDay: s.day,
+  };
+  s.contractTemplates.unshift(tpl);
+  if (s.contractTemplates.length > 20) s.contractTemplates.length = 20;
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Saved contract template: ${tpl.name}`, 'good');
+  return tpl;
+}
+
+export function deleteContractTemplate(s: GameState, templateId: string): boolean {
+  if (!Array.isArray(s.contractTemplates)) return false;
+  const before = s.contractTemplates.length;
+  s.contractTemplates = s.contractTemplates.filter((t) => t.id !== templateId);
+  return s.contractTemplates.length < before;
+}
+
+export function resendContractTemplate(s: GameState, templateId: string, cb?: SimCallbacks): boolean {
+  const tpl = s.contractTemplates?.find((t) => t.id === templateId);
+  if (!tpl) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Template not found.', 'bad');
+    return false;
+  }
+  return sendOutgoingContract(s, tpl.partnerId, tpl.direction, tpl.itemId, tpl.quality, tpl.qty, tpl.unitPrice, cb);
+}
+

@@ -1,4 +1,5 @@
 import { BUILDING_ARTWORK_URL, getItemArtworkUrl } from '../config';
+import { loadSlotRegistry } from '../platform';
 import {
   ABUNDANCE_SPECS,
   ACCOUNTING_OVERHEAD_TIERS,
@@ -50,6 +51,7 @@ import {
   getAcademyApprenticeSlots,
   getAcademyExecBonus,
   getAccountingOverheadBreakdown,
+  getAiCompanyValue,
   getBankUpkeepReduction,
   getBaseAoPct,
   getBondsPurchasedTotal,
@@ -78,7 +80,9 @@ import {
   getPartnerLastContractPrice,
   getPatentCompanyValue,
   getPatentProbability,
+  getPlotQueuedHours,
   getProductionSpeedMult,
+  getQualityOrderBook,
   getRdCostMult,
   getRdSpeedMult,
   getRecreationSpeedBonus,
@@ -109,7 +113,7 @@ import type {
 } from '../types';
 
 export interface ActiveModal {
-  kind: 'construction' | 'rename' | 'company' | 'companies';
+  kind: 'construction' | 'rename' | 'company' | 'companies' | 'saves' | 'auction_list' | 'offline_summary' | 'confirm_reset';
   plotIndex: number;
   buildingType?: string;
   targetLevel?: number;
@@ -184,6 +188,12 @@ export interface UiDraft {
   profileBioDraft: string;
   chatDraft: string;
   dmDraft: string;
+  // v4 drafts
+  auctionStartBid: number;
+  auctionDurationHrs: number;
+  aiServerConfigured: boolean;
+  showAiLogInProfile: boolean;
+  showQueueFormWhileBusy: boolean;
 }
 
 export function createInitialDraft(): UiDraft {
@@ -253,6 +263,11 @@ export function createInitialDraft(): UiDraft {
     profileBioDraft: '',
     chatDraft: '',
     dmDraft: '',
+    auctionStartBid: 10000,
+    auctionDurationHrs: 12,
+    aiServerConfigured: false,
+    showAiLogInProfile: true,
+    showQueueFormWhileBusy: false,
   };
 }
 
@@ -697,7 +712,9 @@ export function renderDrawer(el: HTMLElement, s: GameState, draft: UiDraft, mute
       <button class="simco-drawer-item ${s.selectedTab === 'auctions' ? 'active' : ''}" data-action="drawer-nav" data-tab="auctions"><span>Auctions &amp; Gov</span><span>›</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'profile' ? 'active' : ''}" data-action="drawer-nav" data-tab="profile"><span>Company Profile</span><span>›</span></button>
 
-      <div class="simco-drawer-sec" style="margin-top:8px;">ACCOUNT &amp; DEV TOOLS</div>
+      <div class="simco-drawer-sec" style="margin-top:8px;">SAVES &amp; ACCOUNT</div>
+      <button class="simco-drawer-item" data-action="open-saves-modal"><span>Saves &amp; New Start</span><span class="q-badge">${loadSlotRegistry().slots.length}</span></button>
+      <button class="simco-drawer-item" data-action="export-save"><span>Export Save (.json)</span><span>↓</span></button>
       <button class="simco-drawer-item" data-action="toggle-dev-mode">
         <span>Dev Mode (∞ Cash &amp; Boosts)</span>
         <span class="q-badge" style="${s.devMode ? 'background:#16a34a;color:#fff;border-color:#4ade80;' : ''}">${s.devMode ? 'ON ∞' : 'OFF'}</span>
@@ -800,7 +817,7 @@ function computeInspectorKey(s: GameState, plotIndex: number, draft: UiDraft): s
   }
   const def = BUILDINGS[plot.buildingType];
   if (plot.production) {
-    return `prod:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${plot.production.recipeId}:${plot.production.quality}:${plot.production.batchesTotal}:${devFlag}:${draft.showBuildingMore ? 1 : 0}`;
+    return `prod:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${plot.production.recipeId}:${plot.production.quality}:${plot.production.batchesTotal}:${(plot.productionQueue ?? []).length}:${draft.showQueueFormWhileBusy ? 1 : 0}:${draft.prodSmartInput}:${draft.selectedRecipeId ?? ''}:${devFlag}:${draft.showBuildingMore ? 1 : 0}`;
   }
   if (plot.retail) {
     return `retail:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.retail.itemId}:${plot.retail.quality}:${plot.retail.unitPrice}:${draft.showBuildingMore ? 1 : 0}`;
@@ -1010,7 +1027,6 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
   // Occupied building -> Sim Companies Card Header + Expandable More Menu (Screenshots 1 & 3)
   const def = BUILDINGS[plot.buildingType];
   const displayName = plot.customName ?? def.name;
-  const maxLvl = def.maxLevel ?? 100;
   const hourlyWage = getEffectiveHourlyWage(s, plot);
   const workerCount = Math.max(10, Math.round((def.wagePerHr ?? 104) * plot.level));
   const status: string = plot.construction
@@ -1152,6 +1168,22 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
     const remBatches = Math.max(0, ord.batchesTotal - ord.batchesDone);
     const remHrs = Math.max(0, (remBatches * ord.hoursPerBatch - ord.hoursElapsed) / Math.max(0.1, effSpeed));
     const boostCost = Math.max(1, Math.ceil(remHrs * 1.5));
+    const qList = plot.productionQueue ?? [];
+    const totalQueuedHrs = getPlotQueuedHours(s, plot);
+    const maxQueueHrs = getMaxQueueHours(s.playerLevel);
+    const remainingQueueCapHrs = Math.max(0, maxQueueHrs - totalQueuedHrs);
+    const activeRecipeId = def.recipes.some((r) => r.id === draft.selectedRecipeId) ? draft.selectedRecipeId! : def.recipes[0]?.id ?? '';
+    const activeRecipeObj = def.recipes.find((r) => r.id === activeRecipeId) ?? def.recipes[0];
+    const qRate = activeRecipeObj
+      ? (activeRecipeObj.outputQty / Math.max(0.05, activeRecipeObj.hoursPerBatch)) * Math.max(1, plot.level) * getEffectiveProductionSpeed(s, plot, activeRecipeObj.outputId)
+      : 10;
+    const qParsed = parseSmartProductionInput(draft.prodSmartInput, qRate, Math.max(0.1, remainingQueueCapHrs));
+    const queueRows = qList.map((qo, qi) => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--border);border-radius:5px;font-size:12px;">
+        <span>#${qi + 1} · <b>${qo.targetUnits ?? qo.batchesTotal}</b>× ${RESOURCES[qo.outputId]?.name ?? qo.outputId} <span class="q-badge q${qo.quality}">Q${qo.quality}</span></span>
+        <button class="btn btn-xs btn-danger" data-action="cancel-queued-prod" data-plot="${plotIndex}" data-qidx="${qi}">✕</button>
+      </div>
+    `).join('');
     bodyHtml = `
       <div class="sub-card highlight">
         <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -1167,12 +1199,26 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
           <span>ETA: <strong class="mono" id="insp-prod-eta">${fmtRemainingHrs(remHrs)}</strong></span>
           <span>Cost/u: <strong class="mono">${fmtMoney(ord.unitCostEstimate)}</strong></span>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
+        <div style="display:flex;gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap;">
           <button class="btn-rush" ${hasEnoughBoosts(s, boostCost) ? '' : 'disabled'} data-action="rush-job" data-plot="${plotIndex}">
             RUSH FINISH (${s.devMode ? 'DEV ∞' : `◆ ${boostCost}`})
           </button>
           <button class="btn btn-danger btn-sm" data-action="cancel-prod" data-plot="${plotIndex}">Cancel</button>
+          <button class="btn btn-sm" data-action="toggle-queue-form">${draft.showQueueFormWhileBusy ? 'Hide Queue Form' : '+ Queue Next'}</button>
         </div>
+        ${qList.length > 0 ? `<div style="margin-top:8px;display:flex;flex-direction:column;gap:4px;"><div class="tiny muted" style="font-weight:700;">QUEUED (${qList.length}/8 · ${totalQueuedHrs.toFixed(1)}/${maxQueueHrs}h)</div>${queueRows}</div>` : ''}
+        ${draft.showQueueFormWhileBusy && activeRecipeObj ? `
+          <div style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+              ${def.recipes.map((r) => `<button class="btn btn-xs ${r.id === activeRecipeId ? 'btn-primary' : ''}" data-action="select-recipe" data-recipe="${r.id}">${RESOURCES[r.outputId]?.name ?? r.outputId}</button>`).join('')}
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input id="smart-prod-input" type="text" class="smart-prod-input" placeholder="e.g. 200 or 2hr or 30m" value="${(draft.prodSmartInput ?? '').replace(/"/g, '&quot;')}" data-draft-input="prodSmartInput" data-plot="${plotIndex}" data-recipe="${activeRecipeId}" autocomplete="off" />
+              <button class="btn btn-success btn-sm" data-action="smart-prod-go" data-plot="${plotIndex}" data-recipe="${activeRecipeId}" data-quality="${draft.prodQuality}" data-units="${qParsed.units}" ${qParsed.valid && remainingQueueCapHrs >= 0.05 ? '' : 'disabled'}>Queue</button>
+            </div>
+            <div class="tiny muted" style="margin-top:3px;">${remainingQueueCapHrs.toFixed(1)}h remaining in cap · ${qParsed.summary}</div>
+          </div>
+        ` : ''}
       </div>
     `;
   } else {
@@ -1183,7 +1229,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
       : plot.buildingType === 'general_contractor'
       ? `<div class="sub-card warn-card" style="font-size:11px;margin-bottom:6px;">General Contractor rule: Construction units consume 0.125× Bulldozer per unit — multiples of 8 avoid fractional waste.</div>`
       : plot.buildingType === 'launch_pad'
-      ? `<div class="sub-card warn-card" style="font-size:11px;margin-bottom:6px;">Launch Pad rule: Max level 10, max queue 48h.</div>`
+      ? `<div class="sub-card warn-card" style="font-size:11px;margin-bottom:6px;">Launch Pad rule: No max level cap, max 30 rockets per batch &amp; max queue 48h.</div>`
       : '';
 
     const levelScale = Math.max(1, plot.level);
@@ -1353,7 +1399,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         <div style="flex:1;min-width:0;">
           <div class="simco-sq-toolbar">
             <button class="simco-sq-btn" data-action="toggle-building-more" title="More Building Actions">•••</button>
-            <button class="simco-sq-btn" ${isBusy || plot.level >= maxLvl ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}" title="Upgrade Building">↑</button>
+            <button class="simco-sq-btn" ${isBusy ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}" title="Upgrade Building">↑</button>
             <button class="simco-sq-btn" data-action="open-rename-modal" data-plot="${plotIndex}" title="Rename Building">✎</button>
             <button class="simco-sq-btn" ${isBusy ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="Scrap Building">🗑</button>
           </div>
@@ -1369,7 +1415,8 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
               <button class="simco-more-row" data-action="toggle-building-more"><span>⚙</span><span>Control / Production</span></button>
               ${def.eligibleForRobots ? `<button class="simco-more-row" data-action="toggle-robots" data-plot="${plotIndex}"><span>🤖</span><span>${plot.hasRobots ? 'Robots ON (-3% wages)' : plot.robotsInstalled ? 'Enable Robots' : `Install Robots (${fmtMoney(robotCost)})`}</span></button>` : ''}
               <button class="simco-more-row" data-action="open-rename-modal" data-plot="${plotIndex}"><span>✎</span><span>Rename</span></button>
-              <button class="simco-more-row" ${isBusy || plot.level >= maxLvl ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}"><span>↑</span><span>${plot.level >= maxLvl ? 'Max Level' : `Upgrade to Level ${plot.level + 1}`}</span></button>
+              <button class="simco-more-row" ${isBusy ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}"><span>↑</span><span>Upgrade to Level ${plot.level + 1}</span></button>
+              <button class="simco-more-row" ${isBusy || (plot.productionQueue?.length ?? 0) > 0 ? 'disabled' : ''} data-action="open-auction-list-modal" data-plot="${plotIndex}"><span>🔨</span><span>List for Auction</span></button>
               <button class="simco-more-row" data-action="enc-open-building" data-building="${def.type}"><span>?</span><span>Open Encyclopedia</span></button>
               <button class="simco-more-row danger" ${isBusy ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}"><span>🗑</span><span>Scrap Building</span></button>
             </div>`
@@ -1695,7 +1742,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           })
           .join('');
 
-  const qScale = unitPrice / Math.max(0.01, selEntry.price);
+  const qBook = getQualityOrderBook(s, selId, selQ);
   const renderSellerCell = (name?: string, fallback?: string) => {
     const label = name ?? fallback ?? 'Trader';
     const partner = resolvePartnerByName(name);
@@ -1705,26 +1752,26 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
     return `<span class="muted">${label}</span>`;
   };
 
-  const bidsHtml = selEntry.bids
+  const bidsHtml = qBook.bids
     .map(
       (b, idx) =>
         `<div class="market-order">
           <span class="q-badge q${selQ}">${qualityStars(selQ)}</span>
           <span class="mono">${b.qty}</span>
           ${renderSellerCell(b.seller, `Buyer #${idx + 1}`)}
-          <span class="mono pos"><strong>${fmtMoney(b.price * qScale)}</strong></span>
+          <span class="mono pos"><strong>${fmtMoney(b.price)}</strong></span>
         </div>`
     )
     .join('');
 
-  const asksHtml = selEntry.asks
+  const asksHtml = qBook.asks
     .map(
       (a, idx) =>
         `<div class="market-order">
           <span class="q-badge q${selQ}">${qualityStars(selQ)}</span>
           <span class="mono">${a.qty}</span>
           ${renderSellerCell(a.seller, `Seller #${idx + 1}`)}
-          <span class="mono neg"><strong>${fmtMoney(a.price * qScale)}</strong></span>
+          <span class="mono neg"><strong>${fmtMoney(a.price)}</strong></span>
         </div>`
     )
     .join('');
@@ -2253,6 +2300,13 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
                 <div style="display:flex;justify-content:space-between;align-items:center;">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     <button class="wiki-link" data-action="view-company" data-partner="${partner.id}">${partner.logoIcon ?? '🏢'} ${partner.name}</button>
+                    ${(() => {
+                      const aiC = s.aiCompanies?.[partner.id];
+                      const isLive = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
+                      const status = aiC?.lastStatus === 'thinking' ? 'Thinking...' : isLive ? 'AI Live' : 'Heuristic';
+                      const cls = aiC?.lastStatus === 'thinking' ? 'warn' : isLive ? 'good' : '';
+                      return `<span class="tag ${cls}" style="font-size:10px;">${status}</span>`;
+                    })()}
                     <span class="muted" style="font-size:11px;">${partner.reliability}% Rel.</span>
                     <button class="btn btn-xs" data-action="view-company" data-partner="${partner.id}">Built</button>
                   </div>
@@ -2326,7 +2380,23 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
           <div style="display:flex;justify-content:space-between;font-size:12px;"><span>Total: <strong class="mono">${fmtMoney(totalOfferVal)}</strong></span><span>Odds: <strong class="mono ${acceptChance >= 70 ? 'pos' : acceptChance >= 40 ? 'warn' : 'neg'}">${acceptChance}%</strong></span></div>
           <button class="btn btn-primary" ${canSend ? '' : 'disabled'} data-action="send-contract">Send Contract Offer</button>
         </div>
-        ${s.contractHistory.length > 0 ? `<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>ID</th><th>Item</th><th>Terms</th><th>Status</th></tr></thead><tbody>${s.contractHistory.slice(0, 6).map((c) => `<tr><td class="mono">${c.id}</td><td>${RESOURCES[c.itemId]?.name ?? c.itemId} Q${c.quality}</td><td class="mono">${c.qty} @ ${fmtMoney(c.unitPrice)}</td><td><span class="q-badge">${c.status}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+        ${(s.contractTemplates ?? []).length > 0 ? `
+          <div style="margin-top:10px;">
+            <div style="font-weight:700;font-size:12px;margin-bottom:4px;">SAVED TEMPLATES (${(s.contractTemplates ?? []).length})</div>
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              ${(s.contractTemplates ?? []).map((t) => `
+                <div class="sub-card" style="flex-direction:row;justify-content:space-between;align-items:center;gap:6px;font-size:11px;">
+                  <span><b>${t.name}</b> · <span class="mono">${fmtMoney(t.unitPrice)}/u</span></span>
+                  <div style="display:flex;gap:4px;">
+                    <button class="btn btn-xs btn-success" data-action="resend-template" data-id="${t.id}">Resend</button>
+                    <button class="btn btn-xs btn-danger" data-action="delete-template" data-id="${t.id}">✕</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+        ${s.contractHistory.length > 0 ? `<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>ID</th><th>Item</th><th>Terms</th><th>Status</th><th></th></tr></thead><tbody>${s.contractHistory.slice(0, 6).map((c) => `<tr><td class="mono">${c.id}</td><td>${RESOURCES[c.itemId]?.name ?? c.itemId} Q${c.quality}</td><td class="mono">${c.qty} @ ${fmtMoney(c.unitPrice)}</td><td><span class="q-badge">${c.status}</span></td><td><button class="btn btn-xs" data-action="save-contract-template" data-id="${c.id}" title="Save as reusable template">★ Save</button></td></tr>`).join('')}</tbody></table></div>` : ''}
       </aside>
     </div>
   `;
@@ -2366,7 +2436,7 @@ function renderExecutivesTab(s: GameState, draft: UiDraft): string {
           <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px;">
             <span class="mono warn" style="font-size:11px;">${fmtMoney(ex.dailySalary)}/d</span>
             <div style="display:flex;gap:4px;">
-              ${ex.onStrike ? `<button class="btn btn-xs btn-amber" data-action="resolve-exec-strike" data-role="${role}">Resolve Strike</button>` : ''}
+              ${ex.onStrike ? `<button class="btn btn-xs btn-amber" data-action="resolve-exec-strike" data-role="${role}" data-raise="5">Settle +5%</button><button class="btn btn-xs btn-success" data-action="resolve-exec-strike" data-role="${role}" data-raise="15">Raise +15%</button>` : ''}
               <button class="btn btn-xs btn-danger" data-action="dismiss-exec" data-role="${role}">Dismiss</button>
             </div>
           </div>
@@ -2433,6 +2503,16 @@ function renderExecutivesTab(s: GameState, draft: UiDraft): string {
         ${nextStaffCost ? `<button class="btn btn-sm" ${hasEnoughBoosts(s, nextStaffCost) ? '' : 'disabled'} data-action="unlock-staff-slot">+Staff Slot (${s.devMode ? 'DEV ∞' : `◆ ${nextStaffCost}`})</button>` : ''}
       </div>
       <div class="grid-cards">${slotsHtml}</div>
+      ${s.execCompetingOffer ? `
+        <div class="sub-card warn-card" style="margin-top:8px;flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div><strong>Competing Offer!</strong> ${s.execCompetingOffer.rivalName} offered your <b>${s.execCompetingOffer.role}</b> <span class="mono">${fmtMoney(s.execCompetingOffer.offerSalary)}/day</span>.</div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-xs btn-success" data-action="respond-offer" data-role="${s.execCompetingOffer.role}" data-choice="match">Match Offer</button>
+            <button class="btn btn-xs btn-primary" data-action="respond-offer" data-role="${s.execCompetingOffer.role}" data-choice="raise10">Raise +10%</button>
+            <button class="btn btn-xs btn-danger" data-action="respond-offer" data-role="${s.execCompetingOffer.role}" data-choice="let_go">Let Go</button>
+          </div>
+        </div>
+      ` : ''}
     </section>
     <section class="panel">
       <div class="panel-header">
@@ -2473,11 +2553,125 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
     return;
   }
 
-  const key = `${m.kind}:${m.plotIndex}:${m.buildingType ?? ''}:${m.targetLevel ?? ''}:${m.partnerId ?? ''}:${Math.floor(s.cash)}:${Math.floor(getStockQty(s, 'reinforced_concrete'))}:${Math.floor(getStockQty(s, 'bricks'))}:${Math.floor(getStockQty(s, 'planks'))}:${Math.floor(getStockQty(s, 'construction_units'))}`;
+  const key = `${m.kind}:${m.plotIndex}:${m.buildingType ?? ''}:${m.targetLevel ?? ''}:${m.partnerId ?? ''}:${draft.showAiLogInProfile ? 1 : 0}:${draft.auctionStartBid}:${draft.auctionDurationHrs}:${draft.aiServerConfigured ? 1 : 0}:${loadSlotRegistry().slots.length}:${Math.floor(s.cash)}:${Math.floor(getStockQty(s, 'reinforced_concrete'))}:${Math.floor(getStockQty(s, 'bricks'))}:${Math.floor(getStockQty(s, 'planks'))}:${Math.floor(getStockQty(s, 'construction_units'))}`;
   if (key === lastModalKey) return;
   lastModalKey = key;
 
   el.classList.remove('hidden');
+
+  if (m.kind === 'saves') {
+    const reg = loadSlotRegistry();
+    const rows = reg.slots.map((slot) => {
+      const isActive = slot.id === reg.activeSlotId;
+      const dt = new Date(slot.updatedAtMs).toLocaleString();
+      return `
+        <div class="sub-card ${isActive ? 'highlight' : ''}" style="flex-direction:row;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <div style="font-weight:700;">${slot.companyName} ${isActive ? '<span class="tag good">ACTIVE</span>' : ''}</div>
+            <div class="tiny muted">${slot.label} · Day ${slot.day} · Cash <b class="mono">${fmtMoney(slot.cash)}</b> · ${dt}</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            ${isActive ? '' : `<button class="btn btn-xs btn-primary" data-action="load-save-slot" data-slot="${slot.id}">Load</button>`}
+            ${reg.slots.length > 1 ? `<button class="btn btn-xs btn-danger" data-action="delete-save-slot" data-slot="${slot.id}">Delete</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+    el.innerHTML = `
+      <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:560px;width:95%;">
+        <div class="modal-header">
+          <strong>Save Slots &amp; New Start</strong>
+          <button class="btn btn-xs" data-action="close-modal">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:8px;max-height:66vh;overflow-y:auto;">
+          ${rows}
+          <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-success btn-sm" data-action="new-save-slot">+ New Start (Create Fresh Save)</button>
+            <button class="btn btn-sm" data-action="export-save">Export Active (.json)</button>
+            <button class="btn btn-sm" data-action="import-save-trigger">Import Backup (.json)</button>
+            <button class="btn btn-danger btn-sm" data-action="open-confirm-reset">Reset Active Company</button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" data-action="close-modal">Close</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.kind === 'confirm_reset') {
+    el.innerHTML = `
+      <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:440px;">
+        <div class="modal-header">
+          <strong>Confirm Reset Company</strong>
+          <button class="btn btn-xs" data-action="close-modal">✕</button>
+        </div>
+        <div class="modal-body">
+          <p style="font-size:13px;">This permanently resets <b>${s.companyName}</b> in the current save slot back to Day 1. Other save slots stay untouched.</p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" data-action="open-saves-modal">Cancel</button>
+          <button class="btn btn-danger" data-action="confirm-reset-company">Yes, Reset Slot</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.kind === 'auction_list') {
+    const plot = s.plots[m.plotIndex];
+    const def = plot?.buildingType ? BUILDINGS[plot.buildingType] : undefined;
+    if (!plot || !def) { el.classList.add('hidden'); return; }
+    const bv = plot.level * 3450 * Math.max(1, def.constructionUnits ?? 4);
+    el.innerHTML = `
+      <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:440px;">
+        <div class="modal-header">
+          <strong>List ${def.name} Lv.${plot.level} for Auction</strong>
+          <button class="btn btn-xs" data-action="close-modal">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="tiny muted">Estimated Building Value: <b class="mono">${fmtMoney(bv)}</b>${typeof plot.abundance === 'number' ? ` · Abundance <b>${(plot.abundance * 100).toFixed(1)}%</b> (attracts premium bids!)` : ''}</div>
+          <div class="field"><label>Starting Bid ($)</label><input type="number" min="1000" step="500" value="${draft.auctionStartBid}" data-draft="auctionStartBid" /></div>
+          <div class="field"><label>Duration (hours, 1–72)</label><input type="number" min="1" max="72" value="${draft.auctionDurationHrs}" data-draft="auctionDurationHrs" /></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" data-action="close-modal">Cancel</button>
+          <button class="btn btn-primary" data-action="confirm-auction-list" data-plot="${m.plotIndex}">List Building</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.kind === 'offline_summary') {
+    const rep = s.pendingOfflineSummary;
+    if (!rep) { el.classList.add('hidden'); return; }
+    const mins = Math.round(rep.elapsedSeconds / 60);
+    const span = mins >= 60 ? `${(mins / 60).toFixed(1)}h` : `${mins}m`;
+    el.innerHTML = `
+      <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:480px;">
+        <div class="modal-header">
+          <strong>While You Were Away (${span})</strong>
+          <button class="btn btn-xs" data-action="dismiss-offline-summary">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);gap:8px;">
+            <div class="kpi-tile"><span class="k">Cash Delta</span><span class="v mono ${rep.cashDelta >= 0 ? 'pos' : 'neg'}">${fmtMoney(rep.cashDelta)}</span></div>
+            <div class="kpi-tile"><span class="k">Production Finished</span><span class="v mono">${rep.productionFinished}</span></div>
+            <div class="kpi-tile"><span class="k">Retail Units Sold</span><span class="v mono">${rep.retailUnitsSold.toLocaleString()}</span></div>
+            <div class="kpi-tile"><span class="k">Contracts Done / Exp</span><span class="v mono">${rep.contractsCompleted} / ${rep.contractsExpired}</span></div>
+            <div class="kpi-tile"><span class="k">Taxes &amp; Interest</span><span class="v mono neg">${fmtMoney(rep.taxesAndInterestPaid)}</span></div>
+            <div class="kpi-tile"><span class="k">AI Rival Actions</span><span class="v mono">${rep.aiActionsTaken}</span></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary" data-action="dismiss-offline-summary">Back to Business</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
 
   if (m.kind === 'companies') {
     const cards = PARTNERS.map((p) => {
@@ -2621,6 +2815,39 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
               <div style="display:flex;gap:5px;flex-wrap:wrap;">${makeDealBtns(needs, 'buy_from_player')}</div>
             </div>
           </div>
+
+          ${(() => {
+            const aiC = s.aiCompanies?.[p.id];
+            if (!aiC) return '';
+            const isLive = Boolean(s.aiSettings?.enabled && aiC.enabled && draft.aiServerConfigured);
+            const execRows = (['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]).map((role) => {
+              const ex = aiC.executives[role];
+              if (!ex) return '';
+              const offer = Math.round(ex.dailySalary * 1.25);
+              return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:4px 0;border-bottom:1px solid var(--border);">
+                <span><b>${role}</b> · ${ex.name} (Lv.${ex.skill}, ${fmtMoney(ex.dailySalary)}/d)</span>
+                <button class="btn btn-xs btn-amber" ${s.executives[role] ? 'disabled title="Dismiss your current executive first"' : ''} data-action="poach-exec" data-partner="${p.id}" data-role="${role}" data-salary="${offer}">Poach ${fmtMoney(offer)}/d</button>
+              </div>`;
+            }).join('');
+            const logRows = aiC.decisionLog.slice(0, 8).map((l) => `
+              <div style="font-size:11px;padding:4px 6px;border-left:3px solid ${l.ok ? 'var(--simco-green)' : 'var(--danger-bg)'};background:var(--card-bg);margin-bottom:4px;">
+                <div style="display:flex;justify-content:space-between;"><b>${l.action}</b><span class="mono muted">${l.brain} · D${l.day} ${String(l.hour).padStart(2, '0')}h</span></div>
+                <div class="muted">${l.rationale}</div>
+              </div>
+            `).join('');
+            return `
+              <div class="wiki-section" style="margin:0;">
+                <div class="wiki-section-title">
+                  <span>AI Executive Intelligence <span class="tag ${isLive ? 'good' : ''}">${aiC.lastStatus === 'thinking' ? 'Thinking...' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
+                  <span class="tiny mono">Trust: <b>${aiC.memory.playerTrust}</b> · AI CV: <b>${fmtMoney(getAiCompanyValue(s, aiC))}</b></span>
+                </div>
+                <div class="tiny" style="margin-bottom:6px;"><b>Current Goal:</b> ${aiC.memory.currentGoal}</div>
+                ${execRows ? `<div style="margin-bottom:8px;">${execRows}</div>` : ''}
+                <button class="btn btn-xs" data-action="toggle-ai-log" style="margin-bottom:6px;">${draft.showAiLogInProfile ? 'Hide' : 'Show'} AI Decision Log (${aiC.decisionLog.length})</button>
+                ${draft.showAiLogInProfile ? (logRows || '<div class="tiny muted">No AI decisions logged yet.</div>') : ''}
+              </div>
+            `;
+          })()}
         </div>
         <div class="modal-footer">
           <button class="btn" data-action="open-partner-dm" data-partner="${p.id}">Send Message</button>
@@ -2747,9 +2974,9 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
       return `hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${Math.floor(s.cash / 50)}:${s.day}`;
     }
     case 'contracts':
-      return `ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
+      return `ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${(s.contractTemplates ?? []).length}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
     case 'executives':
-      return `exec:${devFlag}:${s.extraStaffSlots}:${s.apprentices.map((a) => `${a.id}:${a.skill}:${a.trainingsUsed ?? 0}`).join(',')}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
+      return `exec:${devFlag}:${s.execCompetingOffer ? s.execCompetingOffer.role : 'none'}:${s.extraStaffSlots}:${s.apprentices.map((a) => `${a.id}:${a.skill}:${a.trainingsUsed ?? 0}`).join(',')}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'encyclopedia':
       return `enc:${draft.encMode}:${draft.encCategory}:${draft.encSearch}:${draft.encSelectedType ?? ''}:${draft.encSelectedId ?? ''}:${draft.encHistoryIdx}:${draft.encCalcLevel}:${draft.encCalcQuality}:${draft.encCalcRobots ? 1 : 0}:${draft.encCalcSourceMode}:${draft.encCalcChannel}:${draft.encCalcSpeedBonusPct ?? 'auto'}:${draft.encCalcAoPct ?? 'auto'}:${draft.encShowPriceChart ? 1 : 0}:${s.inventory.length}:${Math.floor(s.cash / 100)}`;
     case 'library':
@@ -2757,9 +2984,9 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
     case 'auctions':
       return `auc:${(s.auctions ?? []).map((a) => `${a.id}:${a.currentBidUsd}:${a.playerIsHighest ? 1 : 0}`).join(',')}:${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}`).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'profile':
-      return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${Math.floor(getCompanyValue(s) / 500)}`;
+      return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${s.aiSettings?.enabled ? 1 : 0}:${s.aiSettings?.callsToday ?? 0}:${s.aiSettings?.dailyBudget ?? 120}:${draft.aiServerConfigured ? 1 : 0}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.enabled ? 1 : 0}`).join(',')}:${Math.floor(getCompanyValue(s) / 500)}`;
     case 'chat':
-      return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}`;
+      return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}`).join(',')}`;
     default:
       return '';
   }

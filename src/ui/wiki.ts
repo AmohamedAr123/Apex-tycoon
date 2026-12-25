@@ -163,7 +163,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
   if (!det) return `<div class="panel-body">Item not found.</div>`;
   const { item, entry, producerBuilding, producerRecipe, usedIn, soldAtBuildings, activeMod, ownedPlot } = det;
 
-  const lv = Math.max(1, Math.min(100, draft.encCalcLevel ?? 1));
+  const lv = Math.max(1, draft.encCalcLevel ?? 1);
   const q = Math.max(0, Math.min(12, draft.encCalcQuality ?? 0));
   const withRobots = Boolean(draft.encCalcRobots);
   const liveSpeedBonusPct = Math.round((getProductionSpeedMult(s) - 1) * 100);
@@ -530,7 +530,7 @@ function renderBuildingDetail(s: GameState, draft: UiDraft, buildingType: string
   const det = getWikiBuildingDetails(s, buildingType);
   if (!det) return `<div class="panel-body">Building not found.</div>`;
   const { def, maxLevel, baseWageL1, ownedPlots, aoPct } = det;
-  const targetLv = Math.max(1, Math.min(maxLevel, draft.encCalcLevel ?? 1));
+  const targetLv = Math.max(1, draft.encCalcLevel ?? 1);
   const withRobots = Boolean(draft.encCalcRobots);
   const rules = getSpecialRulesText(buildingType);
   const effWageTarget = baseWageL1 * targetLv * (1 + aoPct / 100) * (withRobots && def.eligibleForRobots ? 0.97 : 1);
@@ -546,7 +546,7 @@ function renderBuildingDetail(s: GameState, draft: UiDraft, buildingType: string
     scrapCu * REF_PRICES_Q0.construction_units;
 
   const upgradeRows: string[] = [];
-  const capShow = Math.min(maxLevel, Math.max(10, targetLv));
+  const capShow = Math.max(10, Math.min(targetLv + 2, Number.isFinite(maxLevel) ? maxLevel : targetLv + 2));
   for (let lv = 2; lv <= capShow; lv++) {
     const bd = getConstructionBreakdown(s, buildingType, lv);
     upgradeRows.push(`
@@ -569,7 +569,7 @@ function renderBuildingDetail(s: GameState, draft: UiDraft, buildingType: string
         <div class="tiny muted" style="max-width:480px;text-align:center;">${esc(def.description)}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
           <span class="tag">${esc(def.category)}</span>
-          <span class="tag">Max Lv.${maxLevel}</span>
+          <span class="tag">${Number.isFinite(maxLevel) ? `Max Lv.${maxLevel}` : 'No Max Level'}</span>
           ${def.eligibleForRobots ? `<span class="tag good">Robots Eligible</span>` : ''}
           ${def.hasAbundance ? `<span class="tag warn">Abundance</span>` : ''}
           ${def.isRetail ? `<span class="tag blue">Retail Storefront</span>` : ''}

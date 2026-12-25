@@ -2465,7 +2465,6 @@ export function buildCatalogData(): {
     const hasAbundance = abundanceBuildingIds.has(b.id);
     const eligibleForRobots = b.category === 'Production';
     const salaryModifier = b.wagePerHr > 0 ? Math.round((b.wagePerHr / 345) * 100) / 100 : 0;
-    const maxLevel = b.id === 'launch_pad' ? 10 : b.category === 'Recreation' ? 3 : 100;
     buildings[b.id] = {
       type: b.id,
       name: b.name,
@@ -2490,7 +2489,6 @@ export function buildCatalogData(): {
       hasAbundance,
       eligibleForRobots,
       salaryModifier,
-      maxLevel,
     };
   }
 

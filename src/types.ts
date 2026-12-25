@@ -182,6 +182,7 @@ export interface PlotState {
   abundance?: number | null; // 0.10..1.00 for Mine/Quarry/Oil Rig
   construction?: ConstructionJob | null;
   production: ProductionOrder | null;
+  productionQueue?: ProductionOrder[];
   retail: RetailOrder | null;
   salesOffice?: SalesOfficeState | null;
   restaurant?: RestaurantState | null;
@@ -206,6 +207,12 @@ export interface OrderBookLevel {
   quality?: number;
 }
 
+export interface QualityOrderBook {
+  bids: OrderBookLevel[];
+  asks: OrderBookLevel[];
+  lastPrice: number;
+}
+
 export interface MarketEntry {
   itemId: ResourceId;
   price: number;
@@ -214,6 +221,7 @@ export interface MarketEntry {
   volume24h: number;
   bids: OrderBookLevel[];
   asks: OrderBookLevel[];
+  ordersByQuality?: Record<number, QualityOrderBook>;
 }
 
 export interface PartnerBuiltPlot {
@@ -434,6 +442,42 @@ export interface BuildingAuction {
   endsTotalHours: number;
   sellerName: string;
   notes?: string;
+  isPlayerListing?: boolean;
+  playerPlotIndex?: number;
+  startingBidUsd?: number;
+}
+
+export interface ContractTemplate {
+  id: string;
+  name: string;
+  partnerId: string;
+  direction: ContractDirection;
+  itemId: ResourceId;
+  quality: number;
+  qty: number;
+  unitPrice: number;
+  createdDay: number;
+}
+
+export interface OfflineSummary {
+  elapsedSeconds: number;
+  elapsedHours: number;
+  cashDelta: number;
+  productionFinished: number;
+  retailUnitsSold: number;
+  contractsCompleted: number;
+  contractsExpired: number;
+  taxesAndInterestPaid: number;
+  aiActionsTaken: number;
+  recordedAtMs: number;
+}
+
+export interface ExecCompetingOffer {
+  role: ExecutiveRole;
+  rivalId: string;
+  rivalName: string;
+  offerSalary: number;
+  expiresInHours: number;
 }
 
 export interface GovernmentOrder {
@@ -637,6 +681,12 @@ export interface GameState {
   nextAuctionSeq: number;
   nextMsgSeq: number;
   nextNewspaperSeq: number;
+  // v4 Autonomous AI Rivals & Final Parity fields (all optional-safe on hydrate)
+  aiCompanies?: Record<string, import('./ai/types').AiCompanyState>;
+  aiSettings?: import('./ai/types').AiSettings;
+  contractTemplates?: ContractTemplate[];
+  pendingOfflineSummary?: OfflineSummary | null;
+  execCompetingOffer?: ExecCompetingOffer | null;
 }
 
 export interface GameHandle {

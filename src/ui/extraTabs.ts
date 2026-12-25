@@ -312,7 +312,8 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
     <div class="panel">
       <div class="panel-head">
         <span>Company Profile &amp; Realm Rankings</span>
-        <div style="display:flex;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button class="btn tiny" data-action="open-saves-modal">Saves &amp; New Start</button>
           <button class="btn tiny primary" data-action="browse-companies">Browse Companies (${PARTNERS.length})</button>
           <span class="tiny muted">Realm ${s.realm} · Level ${s.playerLevel}</span>
         </div>
@@ -399,6 +400,35 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
         </div>
 
         <div class="wiki-section">
+          <div class="wiki-section-title">
+            <span>AI Competitors (Hybrid Multi-Agent)</span>
+            <span class="tag ${draft.aiServerConfigured && s.aiSettings?.enabled ? 'good' : ''}">
+              ${!draft.aiServerConfigured ? 'Offline Heuristic (No Server Key)' : s.aiSettings?.enabled ? 'AI Live Ready' : 'AI Paused'}
+            </span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+            <button class="btn tiny ${s.aiSettings?.enabled ? 'primary' : ''}" data-action="toggle-ai-master">
+              Hybrid AI: ${s.aiSettings?.enabled ? 'ON' : 'OFF'}
+            </button>
+            <span class="tiny mono">Daily Calls: <b>${s.aiSettings?.callsToday ?? 0} / ${s.aiSettings?.dailyBudget ?? 120}</b></span>
+            <span class="tiny muted">Fast: <code>gemini-decision-2</code> · Planner: <code>gemini-3.5-flash-lite</code></span>
+          </div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+            ${PARTNERS.map((p) => {
+              const aiC = s.aiCompanies?.[p.id];
+              const on = Boolean(aiC?.enabled);
+              return `<button class="btn tiny ${on ? 'primary' : ''}" data-action="toggle-ai-rival" data-partner="${esc(p.id)}">${on ? '●' : '○'} ${esc(p.name)}</button>`;
+            }).join('')}
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:8px;">
+            <button class="btn tiny" data-action="open-saves-modal">Manage Save Slots</button>
+            <button class="btn tiny" data-action="export-save">Export Save (.json)</button>
+            <button class="btn tiny" data-action="import-save-trigger">Import Backup (.json)</button>
+            <button class="btn tiny" style="color:#c9302c;" data-action="open-confirm-reset">Reset Company</button>
+          </div>
+        </div>
+
+        <div class="wiki-section">
           <div class="wiki-section-title">Realm ${s.realm} Rankings / Leaderboard</div>
           <div style="overflow-x:auto;">
             <table class="wiki-table">
@@ -411,7 +441,12 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
                     <td class="mono">#${e.rank}</td>
                     <td>${
                       e.partnerId
-                        ? `<button class="wiki-link" data-action="view-company" data-partner="${esc(e.partnerId)}">${esc(e.name)}</button>`
+                        ? (() => {
+                            const aiC = s.aiCompanies?.[e.partnerId];
+                            const live = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
+                            const badge = aiC?.lastStatus === 'thinking' ? 'Thinking...' : live ? 'AI Live' : 'Heuristic';
+                            return `<button class="wiki-link" data-action="view-company" data-partner="${esc(e.partnerId)}">${esc(e.name)}</button> <span class="tag ${live ? 'good' : ''}" style="font-size:10px;">${badge}</span>`;
+                          })()
                         : `${esc(e.name)}${e.isPlayer ? ' <span class="tag good">YOU</span>' : ''}`
                     }</td>
                     <td class="tiny muted">${esc(e.specialty)}</td>
@@ -478,8 +513,12 @@ export function renderAuctionsTab(s: GameState): string {
                           })()}</span>
                         </div>
                         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                          <button class="btn tiny primary" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}">Bid ${money(nextMinBid)}</button>
-                          <button class="btn tiny" data-action="buyout-auction" data-auction="${esc(auc.id)}">Buy Now ${money(auc.buyNowUsd)}</button>
+                          ${
+                            auc.isPlayerListing
+                              ? `<span class="tag blue">YOUR LISTING · Highest: ${esc(auc.highestBidder)}</span>`
+                              : `<button class="btn tiny primary" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}">Bid ${money(nextMinBid)}</button>
+                                 <button class="btn tiny" data-action="buyout-auction" data-auction="${esc(auc.id)}">Buy Now ${money(auc.buyNowUsd)}</button>`
+                          }
                         </div>
                       </div>`;
                     })
@@ -598,7 +637,12 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                   <div>
                     <div class="wiki-section" style="margin-top:0;">
                       <div class="wiki-section-title">
-                        <span>${esc(activePartner.name)}</span>
+                        <span>${esc(activePartner.name)} ${(() => {
+                          const aiC = s.aiCompanies?.[activePartner.id];
+                          const live = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
+                          const badge = aiC?.lastStatus === 'thinking' ? 'Thinking...' : live ? 'AI Live' : 'Heuristic';
+                          return `<span class="tag ${live ? 'good' : ''}" style="font-size:10px;">${badge}</span>`;
+                        })()}</span>
                         <span class="tag good">${activePartner.reliability}% Reliable</span>
                       </div>
                       <div class="tiny muted" style="margin-bottom:6px;">${esc(activePartner.specialty)}</div>

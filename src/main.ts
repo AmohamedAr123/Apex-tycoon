@@ -1,4 +1,17 @@
-import { loadState, registerAutoSave, saveState } from './platform';
+import {
+  createNewSlotId,
+  exportSaveJson,
+  getSlotStorageKey,
+  loadSlotRegistry,
+  loadState,
+  parseImportedSaveJson,
+  registerAutoSave,
+  removeSlot,
+  saveState,
+  setActiveSlot,
+  upsertSlotMeta,
+} from './platform';
+import { AiRivalController } from './ai/controller';
 import {
   initAudioAssets,
   isMusicMuted,
@@ -18,14 +31,17 @@ import {
   cancelExchangeOrder,
   cancelOutgoingContract,
   cancelProduction,
+  cancelQueuedProduction,
   cancelRetail,
   constructBuilding,
   createInitialState,
   declineContract,
+  deleteContractTemplate,
   deliverSalesOfficeOrder,
   demolishBuilding,
   dismissApprentice,
   dismissExecutive,
+  dismissOfflineSummary,
   fulfillGovOrder,
   getCompanyValue,
   getEffectiveAoPct,
@@ -37,19 +53,24 @@ import {
   hireExecutive,
   hydrateState,
   issueBond,
+  listBuildingForAuction,
   marketBuy,
   marketSell,
   placeAuctionBid,
   placeExchangeBuyOrder,
+  poachExecutive,
   postChatMessage,
   promoteApprenticeToExec,
   reconstructRestaurantStyle,
   refreshCandidates,
   rejectSalesOfficeOrder,
   renameBuilding,
+  resendContractTemplate,
   resolveExecutiveStrike,
+  respondToCompetingOffer,
   rollPatents,
   rushPlotJob,
+  saveContractTemplate,
   sellHeldBond,
   sendOutgoingContract,
   sendPartnerDm,
@@ -61,6 +82,8 @@ import {
   stepSimulation,
   switchRealm,
   syncRealTimeClock,
+  toggleAiMaster,
+  toggleAiRival,
   toggleInventoryLock,
   toggleDevMode,
   toggleLotBlocked,
@@ -103,7 +126,8 @@ import {
 import { createCampusMapController, preloadCampusAssets } from './ui/campusMap';
 import { openEncBuildingInDraft, openEncItemInDraft } from './ui/wiki';
 
-const SAVE_KEY = 'apex_supply_tycoon_v1';
+let activeSlotId = loadSlotRegistry().activeSlotId;
+const SAVE_KEY = () => getSlotStorageKey(activeSlotId);
 
 let state: GameState = createInitialState();
 let hasSavedRun = false;
@@ -112,6 +136,32 @@ let toasts: ActivityToast[] = [];
 let toastSeq = 1;
 let uiDirty = true;
 let lastUiRender = 0;
+
+function persistActiveSave(): void {
+  const reg = loadSlotRegistry();
+  const existing = reg.slots.find((sl) => sl.id === activeSlotId);
+  upsertSlotMeta({
+    id: activeSlotId,
+    label: existing?.label ?? activeSlotId,
+    companyName: state.companyName,
+    day: state.day,
+    cash: Math.round(state.cash),
+    netWorth: Math.round(getNetWorth(state)),
+    updatedAtMs: Date.now(),
+  });
+  void saveState(SAVE_KEY(), state);
+}
+
+const aiController = new AiRivalController(
+  () => state,
+  () => {
+    draft.aiServerConfigured = aiController.serverStatus.configured;
+    uiDirty = true;
+    renderAll(true);
+    persistActiveSave();
+  },
+  (text, tone) => pushToast(text, tone)
+);
 
 const bgCanvas = document.getElementById('bg-canvas') as HTMLCanvasElement;
 const titleScreen = document.getElementById('title-screen') as HTMLElement;
@@ -162,6 +212,7 @@ function renderToasts(): void {
 const simCallbacks: SimCallbacks = {
   onToast: (text, tone) => pushToast(text, tone),
   onSfx: (sfx) => playSfx(sfx),
+  onAiTrigger: (companyId, event, context) => aiController.enqueue(companyId, event, context),
 };
 
 function syncWindowGame(): void {
@@ -259,6 +310,9 @@ function enterGame(resumeExisting: boolean): void {
   state.speed = 1;
   if (resumeExisting) {
     syncRealTimeClock(state, simCallbacks);
+    if (state.pendingOfflineSummary) {
+      draft.modal = { kind: 'offline_summary', plotIndex: state.selectedPlot };
+    }
   } else {
     state.lastRealTimestampMs = Date.now();
   }
@@ -270,7 +324,7 @@ function enterGame(resumeExisting: boolean): void {
   uiDirty = true;
   renderAll(true);
   syncWindowGame();
-  void saveState(SAVE_KEY, state);
+  persistActiveSave();
 }
 
 // ---------- Event Delegation ----------
@@ -302,7 +356,7 @@ document.addEventListener('click', (e) => {
         const nowLocked = toggleInventoryLock(state, item, q);
         playSfx('click');
         pushToast(nowLocked ? `Locked ${item} (Q${q}) against sale.` : `Unlocked ${item} (Q${q}).`, 'info');
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -319,12 +373,12 @@ document.addEventListener('click', (e) => {
       state.theme = state.theme === 'dark' ? 'light' : 'dark';
       applyTheme();
       playSfx('click');
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'toggle-dev-mode': {
       toggleDevMode(state, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'toggle-drawer': {
@@ -398,7 +452,7 @@ document.addEventListener('click', (e) => {
         draft.companyNameDraft = clean;
         pushToast(`Company renamed to "${clean}".`, 'good');
         playSfx('click');
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       } else {
         playSfx('error');
         pushToast('Company name cannot be empty.', 'warn');
@@ -408,7 +462,7 @@ document.addEventListener('click', (e) => {
     case 'switch-realm': {
       const realm = Number(target.dataset.realm) === 1 ? 1 : 0;
       switchRealm(state, realm as RealmId, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'select-plot': {
@@ -420,7 +474,7 @@ document.addEventListener('click', (e) => {
     }
     case 'unlock-slot': {
       if (unlockPlotWithBoosts(state, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -476,7 +530,7 @@ document.addEventListener('click', (e) => {
         draft.modal = null;
         playSfx('click');
         pushToast('Building name updated.', 'good');
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -494,7 +548,7 @@ document.addEventListener('click', (e) => {
             );
         if (ok) {
           draft.modal = null;
-          void saveState(SAVE_KEY, state);
+          persistActiveSave();
         }
       }
       break;
@@ -502,27 +556,27 @@ document.addEventListener('click', (e) => {
     case 'toggle-robots': {
       const plot = Number(target.dataset.plot);
       if (toggleRobots(state, plot, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'rush-job': {
       const plot = Number(target.dataset.plot);
       if (rushPlotJob(state, plot, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'cancel-prod': {
       const plot = Number(target.dataset.plot);
       cancelProduction(state, plot, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'demolish': {
       const plot = Number(target.dataset.plot);
       demolishBuilding(state, plot, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'step-prod-q': {
@@ -661,7 +715,7 @@ document.addEventListener('click', (e) => {
       const q = Number(target.dataset.quality ?? 0);
       const customPrice = draft.whSellPrice > 0 ? draft.whSellPrice : undefined;
       if (marketSell(state, item, q, draft.whSellQty, customPrice, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -750,7 +804,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'send-contract': {
-      sendOutgoingContract(
+      const ok = sendOutgoingContract(
         state,
         draft.contractPartner,
         draft.contractDirection,
@@ -760,6 +814,245 @@ document.addEventListener('click', (e) => {
         draft.contractPrice,
         simCallbacks
       );
+      if (ok) {
+        const latest = state.contracts[0];
+        aiController.enqueue(draft.contractPartner, 'CONTRACT_RECEIVED', { contractId: latest?.id });
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'save-contract-template': {
+      const cid = target.dataset.id ?? '';
+      const ctr = state.contractHistory.find((c) => c.id === cid) ?? state.contracts.find((c) => c.id === cid);
+      if (ctr && saveContractTemplate(state, ctr, undefined, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'resend-template': {
+      const tid = target.dataset.id ?? '';
+      if (resendContractTemplate(state, tid, simCallbacks)) {
+        const latest = state.contracts[0];
+        if (latest) aiController.enqueue(latest.partnerId, 'CONTRACT_RECEIVED', { contractId: latest.id });
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'delete-template': {
+      const tid = target.dataset.id ?? '';
+      if (deleteContractTemplate(state, tid)) {
+        playSfx('click');
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'toggle-queue-form': {
+      draft.showQueueFormWhileBusy = !draft.showQueueFormWhileBusy;
+      playSfx('click');
+      break;
+    }
+    case 'cancel-queued-prod': {
+      const plot = Number(target.dataset.plot);
+      const qidx = Number(target.dataset.qidx);
+      if (cancelQueuedProduction(state, plot, qidx, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'open-saves-modal': {
+      draft.drawerOpen = false;
+      draft.modal = { kind: 'saves', plotIndex: state.selectedPlot };
+      playSfx('click');
+      break;
+    }
+    case 'new-save-slot': {
+      persistActiveSave();
+      const reg = loadSlotRegistry();
+      const { id, label } = createNewSlotId(reg);
+      activeSlotId = id;
+      const fresh = createInitialState();
+      fresh.screen = 'playing';
+      fresh.companyName = `New Corp (${label})`;
+      fresh.lastRealTimestampMs = Date.now();
+      state = fresh;
+      upsertSlotMeta({
+        id,
+        label,
+        companyName: state.companyName,
+        day: state.day,
+        cash: Math.round(state.cash),
+        netWorth: Math.round(getNetWorth(state)),
+        updatedAtMs: Date.now(),
+      });
+      void saveState(SAVE_KEY(), state);
+      draft.companyNameDraft = state.companyName;
+      draft.modal = null;
+      resetRenderCaches();
+      pushToast(`Started fresh game in ${label}!`, 'good');
+      playSfx('build');
+      break;
+    }
+    case 'load-save-slot': {
+      const slotId = target.dataset.slot ?? '';
+      if (!slotId || slotId === activeSlotId) break;
+      persistActiveSave();
+      setActiveSlot(slotId);
+      activeSlotId = slotId;
+      void loadState<GameState | null>(SAVE_KEY(), null).then((loaded) => {
+        if (loaded) {
+          state = hydrateState(loaded);
+          state.screen = 'playing';
+          syncRealTimeClock(state, simCallbacks);
+          draft.companyNameDraft = state.companyName;
+          draft.modal = state.pendingOfflineSummary ? { kind: 'offline_summary', plotIndex: state.selectedPlot } : null;
+          applyTheme();
+          resetRenderCaches();
+          uiDirty = true;
+          renderAll(true);
+          pushToast(`Loaded ${state.companyName}.`, 'info');
+        }
+      });
+      break;
+    }
+    case 'delete-save-slot': {
+      const slotId = target.dataset.slot ?? '';
+      if (!slotId) break;
+      const reg = removeSlot(slotId);
+      if (slotId === activeSlotId) {
+        activeSlotId = reg.activeSlotId;
+        void loadState<GameState | null>(SAVE_KEY(), null).then((loaded) => {
+          state = loaded ? hydrateState(loaded) : createInitialState();
+          state.screen = 'playing';
+          resetRenderCaches();
+          uiDirty = true;
+          renderAll(true);
+        });
+      }
+      playSfx('click');
+      pushToast('Deleted save slot.', 'warn');
+      break;
+    }
+    case 'export-save': {
+      const ok = exportSaveJson(state, state.companyName);
+      pushToast(ok ? 'Exported save backup (.json).' : 'Failed to export save.', ok ? 'good' : 'bad');
+      playSfx('click');
+      break;
+    }
+    case 'import-save-trigger': {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.onchange = () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const parsed = parseImportedSaveJson(String(reader.result ?? ''));
+          if (!parsed.ok) {
+            pushToast(`Import failed: ${parsed.error}`, 'bad');
+            return;
+          }
+          state = hydrateState(parsed.rawState);
+          state.screen = 'playing';
+          draft.companyNameDraft = state.companyName;
+          draft.modal = null;
+          applyTheme();
+          resetRenderCaches();
+          persistActiveSave();
+          uiDirty = true;
+          renderAll(true);
+          pushToast(`Imported backup for ${state.companyName}!`, 'good');
+          playSfx('build');
+        };
+        reader.readAsText(file);
+      };
+      input.click();
+      break;
+    }
+    case 'open-confirm-reset': {
+      draft.modal = { kind: 'confirm_reset', plotIndex: state.selectedPlot };
+      playSfx('click');
+      break;
+    }
+    case 'confirm-reset-company': {
+      const fresh = createInitialState();
+      fresh.screen = 'playing';
+      fresh.lastRealTimestampMs = Date.now();
+      state = fresh;
+      draft.companyNameDraft = state.companyName;
+      draft.modal = null;
+      resetRenderCaches();
+      persistActiveSave();
+      pushToast('Active save slot reset to Day 1.', 'warn');
+      playSfx('click');
+      break;
+    }
+    case 'open-auction-list-modal': {
+      const plotIdx = Number(target.dataset.plot);
+      const plot = state.plots[plotIdx];
+      if (plot?.buildingType) {
+        const bv = Math.max(2000, plot.level * 3450 * 3);
+        draft.auctionStartBid = Math.round(bv * 0.85);
+        draft.auctionDurationHrs = 12;
+        draft.modal = { kind: 'auction_list', plotIndex: plotIdx };
+        playSfx('click');
+      }
+      break;
+    }
+    case 'confirm-auction-list': {
+      const plotIdx = Number(target.dataset.plot);
+      if (listBuildingForAuction(state, plotIdx, draft.auctionStartBid, draft.auctionDurationHrs, simCallbacks)) {
+        draft.modal = null;
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'dismiss-offline-summary': {
+      dismissOfflineSummary(state);
+      draft.modal = null;
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'poach-exec': {
+      const partnerId = target.dataset.partner ?? '';
+      const role = target.dataset.role as ExecutiveRole;
+      const salary = Number(target.dataset.salary) || 0;
+      if (poachExecutive(state, partnerId, role, salary, simCallbacks)) {
+        persistActiveSave();
+      } else {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'respond-offer': {
+      const role = target.dataset.role as ExecutiveRole;
+      const choice = target.dataset.choice as 'match' | 'raise10' | 'let_go';
+      if (respondToCompetingOffer(state, role, choice, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'toggle-ai-master': {
+      const nowOn = toggleAiMaster(state);
+      pushToast(`Hybrid AI Rivals ${nowOn ? 'enabled' : 'paused (heuristic fallback active)'}.`, 'info');
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'toggle-ai-rival': {
+      const partnerId = target.dataset.partner ?? '';
+      if (partnerId) {
+        const nowOn = toggleAiRival(state, partnerId);
+        pushToast(`${partnerId} AI mode: ${nowOn ? 'Live AI' : 'Heuristic'}`, 'info');
+        playSfx('click');
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'toggle-ai-log': {
+      draft.showAiLogInProfile = !draft.showAiLogInProfile;
+      playSfx('click');
       break;
     }
     case 'start-research': {
@@ -771,7 +1064,7 @@ document.addEventListener('click', (e) => {
       const item = target.dataset.item as ResourceId;
       const units = Number(target.dataset.units ?? target.dataset.qty ?? 1) || 1;
       if (rollPatents(state, item, units, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -830,7 +1123,7 @@ document.addEventListener('click', (e) => {
       const field = target.dataset.field ?? '';
       const delta = Number(target.dataset.delta) || 0;
       if (field === 'level') {
-        draft.encCalcLevel = Math.max(1, Math.min(100, (draft.encCalcLevel ?? 1) + delta));
+        draft.encCalcLevel = Math.max(1, (draft.encCalcLevel ?? 1) + delta);
       } else if (field === 'quality') {
         draft.encCalcQuality = Math.max(0, Math.min(12, (draft.encCalcQuality ?? 0) + delta));
       } else if (field === 'robots') {
@@ -937,33 +1230,33 @@ document.addEventListener('click', (e) => {
       const item = target.dataset.item as ResourceId;
       const q = Number(target.dataset.quality ?? 0);
       if (placeExchangeBuyOrder(state, item, q, draft.marketQty, getSpotPrice(state, item, q), simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'cancel-exch-order': {
       const id = target.dataset.id ?? '';
       cancelExchangeOrder(state, id, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'cancel-outgoing': {
       const id = target.dataset.id ?? '';
       cancelOutgoingContract(state, id, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'issue-bond': {
       const amt = Number(target.dataset.amt) || 5000;
       if (issueBond(state, amt, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'call-bond': {
       const id = target.dataset.id ?? '';
       if (callIssuedBond(state, id, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -972,14 +1265,14 @@ document.addEventListener('click', (e) => {
       const rate = Number(target.dataset.rate) || 0.7;
       const rating = (target.dataset.rating as CreditRating) ?? 'BBB';
       if (buyNpcBond(state, issuer, 5000, rate, rating, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'so-search': {
       const plot = Number(target.dataset.plot);
       if (startSalesOfficeSearch(state, plot, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -987,7 +1280,7 @@ document.addEventListener('click', (e) => {
       const plot = Number(target.dataset.plot);
       const id = target.dataset.id ?? '';
       if (deliverSalesOfficeOrder(state, plot, id, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -995,7 +1288,7 @@ document.addEventListener('click', (e) => {
       const plot = Number(target.dataset.plot);
       const id = target.dataset.id ?? '';
       rejectSalesOfficeOrder(state, plot, id, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'rest-open': {
@@ -1011,33 +1304,33 @@ document.addEventListener('click', (e) => {
       const menuPrice = Number(priceEl?.value ?? 120) || 120;
       const qMode: 'low' | 'high' = qmodeEl?.value === 'high' ? 'high' : 'low';
       if (startRestaurantCycle(state, plot, menuPrice, saladItem, mainItem, drinkItem, qMode, false, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'rest-reconstruct': {
       const plot = Number(target.dataset.plot);
       if (reconstructRestaurantStyle(state, plot, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'rec-toggle-renew': {
       const plot = Number(target.dataset.plot);
       toggleRecreationAutoRenew(state, plot, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'train-exec': {
       const role = target.dataset.role as ExecutiveRole;
       if (trainExecutive(state, role, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'unlock-staff-slot': {
       if (unlockExtraStaffSlot(state, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -1047,7 +1340,7 @@ document.addEventListener('click', (e) => {
       const q = Number(target.dataset.quality ?? 0);
       const blocked = toggleLotBlocked(state, item, q);
       pushToast(blocked ? 'Lot blocked from production, retail & sales.' : 'Lot unblocked.', 'info');
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'wh-toggle-lock': {
@@ -1055,7 +1348,7 @@ document.addEventListener('click', (e) => {
       const q = Number(target.dataset.quality ?? 0);
       const locked = toggleLotLocked(state, item, q);
       pushToast(locked ? 'Lot locked against accidental sale.' : 'Lot unlocked.', 'info');
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'wh-toggle-showcase': {
@@ -1063,7 +1356,7 @@ document.addEventListener('click', (e) => {
       const q = Number(target.dataset.quality ?? 0);
       const shown = toggleLotShowcase(state, item, q);
       pushToast(shown ? 'Featured on Company Profile!' : 'Removed from Company Profile.', 'info');
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'wh-toggle-blocked-only': {
@@ -1081,21 +1374,21 @@ document.addEventListener('click', (e) => {
           draft.bondCustomMaturityDays
         )
       ) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'buy-bond-listing': {
       const id = target.dataset.id ?? '';
       if (buyBondFromListing(state, id, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'sell-held-bond': {
       const id = target.dataset.id ?? '';
       if (sellHeldBond(state, id, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -1103,21 +1396,22 @@ document.addEventListener('click', (e) => {
       const role = target.dataset.role as ExecutiveRole;
       const course = target.dataset.course as keyof ExecutiveSkills;
       if (trainExecutive(state, role, simCallbacks, course)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'resolve-exec-strike': {
       const role = target.dataset.role as ExecutiveRole;
-      if (resolveExecutiveStrike(state, role, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+      const raisePct = Number(target.dataset.raise) || 5;
+      if (resolveExecutiveStrike(state, role, raisePct, simCallbacks)) {
+        persistActiveSave();
       }
       break;
     }
     case 'hire-apprentice': {
       const role = target.dataset.role as ExecutiveRole;
       if (hireApprentice(state, role, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -1125,42 +1419,42 @@ document.addEventListener('click', (e) => {
       const id = target.dataset.id ?? '';
       const course = target.dataset.course as keyof ExecutiveSkills;
       if (trainApprentice(state, id, course, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'promote-apprentice': {
       const id = target.dataset.id ?? '';
       if (promoteApprenticeToExec(state, id, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'dismiss-apprentice': {
       const id = target.dataset.id ?? '';
       dismissApprentice(state, id, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'place-auction-bid': {
       const aucId = target.dataset.auction ?? '';
       const bid = Number(target.dataset.bid) || 0;
       if (placeAuctionBid(state, aucId, bid, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'buyout-auction': {
       const aucId = target.dataset.auction ?? '';
       if (buyNowAuction(state, aucId, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
     case 'fulfill-gov-order': {
       const ordId = target.dataset.order ?? '';
       if (fulfillGovOrder(state, ordId, simCallbacks)) {
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -1176,12 +1470,12 @@ document.addEventListener('click', (e) => {
     }
     case 'set-profile-icon': {
       updateCompanyProfile(state, { logoIcon: target.dataset.icon ?? '🏢' }, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'set-profile-color': {
       updateCompanyProfile(state, { logoColor: target.dataset.color ?? '#2f7bb5' }, simCallbacks);
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'toggle-profile-tag': {
@@ -1192,7 +1486,7 @@ document.addEventListener('click', (e) => {
         if (idx >= 0) cur.splice(idx, 1);
         else if (cur.length < 5) cur.push(tag);
         updateCompanyProfile(state, { tags: cur }, simCallbacks);
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -1205,7 +1499,7 @@ document.addEventListener('click', (e) => {
         },
         simCallbacks
       );
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
       break;
     }
     case 'select-chat-channel': {
@@ -1220,7 +1514,7 @@ document.addEventListener('click', (e) => {
       const ch = (target.dataset.channel as 'general' | 'trade' | 'help') || 'general';
       if (postChatMessage(state, ch, draft.chatDraft, simCallbacks)) {
         draft.chatDraft = '';
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -1241,7 +1535,7 @@ document.addEventListener('click', (e) => {
       const pid = target.dataset.partner ?? draft.selectedPartnerId ?? '';
       if (pid && sendPartnerDm(state, pid, draft.dmDraft, simCallbacks)) {
         draft.dmDraft = '';
-        void saveState(SAVE_KEY, state);
+        persistActiveSave();
       }
       break;
     }
@@ -1302,7 +1596,7 @@ document.addEventListener('change', (e) => {
   }
   if (el.dataset.wikiCalc) {
     const wc = el.dataset.wikiCalc;
-    if (wc === 'level') draft.encCalcLevel = Math.max(1, Math.min(100, Number(el.value) || 1));
+    if (wc === 'level') draft.encCalcLevel = Math.max(1, Number(el.value) || 1);
     else if (wc === 'quality') draft.encCalcQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
     else if (wc === 'source') draft.encCalcSourceMode = el.value === 'own' ? 'own' : 'spot';
     else if (wc === 'channel') {
@@ -1397,6 +1691,12 @@ document.addEventListener('change', (e) => {
     case 'companyNameDraft':
       draft.companyNameDraft = el.value;
       return;
+    case 'auctionStartBid':
+      draft.auctionStartBid = Math.max(1000, Number(el.value) || 1000);
+      return;
+    case 'auctionDurationHrs':
+      draft.auctionDurationHrs = Math.max(1, Math.min(72, Number(el.value) || 12));
+      return;
   }
   renderAll(true);
 });
@@ -1459,16 +1759,15 @@ document.addEventListener('input', (e) => {
 // Keyboard shortcuts (Escape = close modal or drawer; Enter in smart production bar = start production)
 window.addEventListener('keydown', (e) => {
   if (state.screen !== 'playing') return;
-  if (e.key === 'Enter') {
-    const active = document.activeElement as HTMLInputElement | null;
-    if (active && active.id === 'smart-prod-input') {
-      e.preventDefault();
-      const goBtn = workspaceEl.querySelector('button[data-action="smart-prod-go"]') as HTMLButtonElement | null;
-      if (goBtn && !goBtn.disabled) {
-        goBtn.click();
-      }
-      return;
-    }
+  const active = document.activeElement as HTMLElement | null;
+  const isTyping = Boolean(
+    active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)
+  );
+  if (e.key === 'Enter' && active && active.id === 'smart-prod-input') {
+    e.preventDefault();
+    const goBtn = workspaceEl.querySelector('button[data-action="smart-prod-go"]') as HTMLButtonElement | null;
+    if (goBtn && !goBtn.disabled) goBtn.click();
+    return;
   }
   if (e.key === 'Escape') {
     if (draft.modal) {
@@ -1478,6 +1777,40 @@ window.addEventListener('keydown', (e) => {
       draft.drawerOpen = false;
       renderDrawer(drawerRootEl, state, draft, isMuted(), isMusicMuted());
     }
+    return;
+  }
+  if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+  // Backspace navigates back inside Encyclopedia Wiki
+  if (e.key === 'Backspace' && state.selectedTab === 'encyclopedia' && draft.encHistoryIdx > 0) {
+    e.preventDefault();
+    draft.encHistoryIdx -= 1;
+    const prev = draft.encHistory[draft.encHistoryIdx];
+    if (prev) {
+      draft.encSelectedType = prev.type;
+      draft.encSelectedId = prev.id;
+      draft.encMode = prev.type === 'item' ? 'items' : 'buildings';
+    }
+    renderAll(true);
+    return;
+  }
+  // 1-9 / 0 switch main tabs quickly
+  const tabKeys: Record<string, TabId> = {
+    '1': 'map',
+    '2': 'warehouse',
+    '3': 'market',
+    '4': 'hq',
+    '5': 'contracts',
+    '6': 'executives',
+    '7': 'encyclopedia',
+    '8': 'library',
+    '9': 'auctions',
+    '0': 'profile',
+  };
+  const nextTab = tabKeys[e.key];
+  if (nextTab) {
+    state.selectedTab = nextTab;
+    playSfx('click');
+    renderAll(true);
   }
 });
 
@@ -1489,7 +1822,7 @@ document.addEventListener('visibilitychange', () => {
       uiDirty = true;
       renderAll(true);
       syncWindowGame();
-      void saveState(SAVE_KEY, state);
+      persistActiveSave();
     }
   }
 });
@@ -1502,7 +1835,9 @@ async function boot(): Promise<void> {
   preloadCampusAssets();
   void initAudioAssets();
 
-  const saved = await loadState<GameState | null>(SAVE_KEY, null);
+  const reg = loadSlotRegistry();
+  activeSlotId = reg.activeSlotId;
+  const saved = await loadState<GameState | null>(SAVE_KEY(), null);
   if (
     saved &&
     (saved.schemaVersion === 1 || saved.schemaVersion === 2 || saved.schemaVersion === 3) &&
@@ -1517,8 +1852,11 @@ async function boot(): Promise<void> {
 
   registerAutoSave(() => (state.screen === 'playing' ? state : null), {
     intervalMs: 12000,
-    key: SAVE_KEY,
+    getKey: () => SAVE_KEY(),
   });
+
+  void aiController.init();
+  aiController.start();
 
   syncWindowGame();
 
