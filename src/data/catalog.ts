@@ -257,6 +257,42 @@ export const PARTNERS: PartnerCompany[] = [
   },
 ];
 
+const PARTNER_ALIAS_MAP: Record<string, string> = {
+  'verdant agro': 'verdant',
+  'verdant capital': 'verdant',
+  'meridian foods': 'meridian',
+  'solstice grocers': 'solstice',
+  'clearstream': 'clearstream',
+  'solaris power': 'clearstream',
+  'ironclad corp': 'ironclad',
+  'ironclad liquidations': 'ironclad',
+  'novatech ltd': 'novatech',
+  'novatech surplus': 'novatech',
+  'vanguard auto': 'vanguard_auto',
+  'orbital dyn.': 'orbital_dynamics',
+  'orbital holdings': 'orbital_dynamics',
+  'atelier luxe': 'atelier_luxe',
+  'crestline bulk': 'crestline',
+  'crestline estates': 'crestline',
+};
+
+export function resolvePartnerByName(nameOrId?: string | null): PartnerCompany | undefined {
+  if (!nameOrId) return undefined;
+  const trimmed = nameOrId.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  const byId = PARTNERS.find((p) => p.id.toLowerCase() === lower);
+  if (byId) return byId;
+  const aliasId = PARTNER_ALIAS_MAP[lower];
+  if (aliasId) return PARTNERS.find((p) => p.id === aliasId);
+  const byExact = PARTNERS.find((p) => p.name.toLowerCase() === lower);
+  if (byExact) return byExact;
+  const firstWord = lower.split(/\s+/)[0];
+  return PARTNERS.find(
+    (p) => p.name.toLowerCase().includes(lower) || (firstWord.length >= 4 && p.name.toLowerCase().startsWith(firstWord))
+  );
+}
+
 export const EXECUTIVE_NAMES = [
   'Elena Vance',
   'Marcus Sterling',

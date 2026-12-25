@@ -1374,6 +1374,16 @@ export function getNextSlotBoostCost(unlockedSlots: number): number {
   return SIMBOOST_EXTRA_BUILDING_SLOTS[Math.min(SIMBOOST_EXTRA_BUILDING_SLOTS.length - 1, extraIdx)] ?? 500;
 }
 
+export function hasEnoughCash(s: GameState, cost: number): boolean {
+  return Boolean(s.devMode) || s.cash >= cost;
+}
+
+export function deductCash(s: GameState, cost: number): void {
+  if (!s.devMode && cost > 0) {
+    s.cash = round2(s.cash - cost);
+  }
+}
+
 export function hasEnoughBoosts(s: GameState, cost: number): boolean {
   return Boolean(s.devMode) || s.simBoosts >= cost;
 }
@@ -1391,8 +1401,8 @@ export function toggleDevMode(s: GameState, cb?: SimCallbacks): boolean {
   cb?.onSfx?.('click');
   cb?.onToast?.(
     s.devMode
-      ? 'Dev Mode ON — Unlimited Sim Boosts (∞) active for testing.'
-      : 'Dev Mode OFF — Normal Sim Boost consumption restored.',
+      ? 'Dev Mode ON — Unlimited Cash & Sim Boosts (∞) active.'
+      : 'Dev Mode OFF — Normal Cash & Sim Boost consumption restored.',
     s.devMode ? 'good' : 'info'
   );
   return Boolean(s.devMode);
@@ -1443,12 +1453,12 @@ export function constructBuilding(
       cb?.onToast?.(`Missing construction materials (${fmtShort(bd.missingCostUsd)} buyout needed).`, 'bad');
       return false;
     }
-    if (s.cash < bd.missingCostUsd) {
+    if (!hasEnoughCash(s, bd.missingCostUsd)) {
       cb?.onSfx?.('error');
       cb?.onToast?.(`Need $${bd.missingCostUsd.toLocaleString()} to buy missing materials.`, 'bad');
       return false;
     }
-    s.cash = round2(s.cash - bd.missingCostUsd);
+    deductCash(s, bd.missingCostUsd);
     s.dailyExpenses = round2(s.dailyExpenses + bd.missingCostUsd);
     for (const mi of bd.missingItems) {
       if (mi.missing > 0) {
@@ -1526,12 +1536,12 @@ export function upgradeBuilding(
       cb?.onToast?.(`Missing upgrade materials (${fmtShort(bd.missingCostUsd)} buyout needed).`, 'bad');
       return false;
     }
-    if (s.cash < bd.missingCostUsd) {
+    if (!hasEnoughCash(s, bd.missingCostUsd)) {
       cb?.onSfx?.('error');
       cb?.onToast?.(`Need $${bd.missingCostUsd.toLocaleString()} to buy missing upgrade materials.`, 'bad');
       return false;
     }
-    s.cash = round2(s.cash - bd.missingCostUsd);
+    deductCash(s, bd.missingCostUsd);
     s.dailyExpenses = round2(s.dailyExpenses + bd.missingCostUsd);
     for (const mi of bd.missingItems) {
       if (mi.missing > 0) {
@@ -1752,12 +1762,12 @@ export function toggleRobots(s: GameState, plotIndex: number, cb?: SimCallbacks)
   }
 
   const cost = getRobotInstallCost(plot);
-  if (s.cash < cost) {
+  if (!hasEnoughCash(s, cost)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need ${robotsNeed} Robots in warehouse or $${cost.toLocaleString()} cash to install.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - cost);
+  deductCash(s, cost);
   s.dailyExpenses = round2(s.dailyExpenses + cost);
   s.accounting.constructionLoss = round2(s.accounting.constructionLoss + cost);
   plot.robotsInstalled = true;
@@ -1851,7 +1861,7 @@ export function startProduction(
   // PROD-02: full hourly wage scaled by AO & robots; quality does NOT increase worker wages
   const hourlyWage = getEffectiveHourlyWage(s, plot);
   const totalWage = Math.max(1, Math.round(hourlyWage * totalBaseHours));
-  if (s.cash < totalWage) {
+  if (!hasEnoughCash(s, totalWage)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${totalWage.toLocaleString()} for upfront shift wages.`, 'bad');
     return false;
@@ -1866,7 +1876,7 @@ export function startProduction(
     const res = consumeInventoryMinQuality(s, inp.itemId, need, requiredInputQ);
     inputCost += res.costBasis;
   }
-  s.cash = round2(s.cash - totalWage);
+  deductCash(s, totalWage);
   s.dailyExpenses = round2(s.dailyExpenses + totalWage);
   s.accounting.wagesExpense = round2(s.accounting.wagesExpense + totalWage);
 
@@ -2026,12 +2036,12 @@ export function marketBuy(
   const unitPrice = getSpotPrice(s, itemId, quality);
   // ECON-01: Buyers pay 0% Exchange fee and 0 transport units
   const totalCost = round2(unitPrice * count);
-  if (s.cash < totalCost) {
+  if (!hasEnoughCash(s, totalCost)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${totalCost.toLocaleString()} for market purchase.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - totalCost);
+  deductCash(s, totalCost);
   // BUG-10: Inventory acquisition is an asset transfer, not an immediate expense (COGS recognized on sale)
   addInventory(s, itemId, quality, count, unitPrice);
 
@@ -2095,7 +2105,7 @@ export function marketSell(
   if (transportNeed > transportHave) {
     const missingTr = transportNeed - transportHave;
     transportCashBuyout = round2(missingTr * (s.market.transport?.price ?? 0.35));
-    if (s.cash < transportCashBuyout) {
+    if (!hasEnoughCash(s, transportCashBuyout)) {
       cb?.onSfx?.('error');
       cb?.onToast?.(`Need ${transportNeed} Transport units (or $${transportCashBuyout} buyout).`, 'bad');
       return false;
@@ -2112,7 +2122,7 @@ export function marketSell(
     const useStock = Math.min(transportNeed, transportHave);
     if (useStock > 0) consumeInventoryAnyQuality(s, 'transport', useStock);
     if (transportCashBuyout > 0) {
-      s.cash = round2(s.cash - transportCashBuyout);
+      deductCash(s, transportCashBuyout);
       s.dailyExpenses = round2(s.dailyExpenses + transportCashBuyout);
     }
     s.accounting.transportCosts = round2(s.accounting.transportCosts + transportCashBuyout);
@@ -2180,13 +2190,13 @@ export function placeExchangeBuyOrder(
     cb?.onToast?.(`Need ${BUY_ORDER_BOOST_COST} Sim Boost to post a Buy Order.`, 'bad');
     return false;
   }
-  if (s.cash < totalCash) {
+  if (!hasEnoughCash(s, totalCash)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${totalCash.toLocaleString()} cash to escrow Buy Order.`, 'bad');
     return false;
   }
   spendBoosts(s, BUY_ORDER_BOOST_COST);
-  s.cash = round2(s.cash - totalCash);
+  deductCash(s, totalCash);
   const order: ExchangeOrder = {
     id: `ORD-${s.nextOrderSeq++}`,
     type: 'BUY',
@@ -2296,12 +2306,12 @@ export function callIssuedBond(s: GameState, bondId: string, cb?: SimCallbacks):
     cb?.onToast?.(`Bond ${b.id} locked until Day ${b.maturityCallDay}.`, 'warn');
     return false;
   }
-  if (s.cash < b.principal) {
+  if (!hasEnoughCash(s, b.principal)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${b.principal.toLocaleString()} to call bond ${b.id}.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - b.principal);
+  deductCash(s, b.principal);
   s.issuedBonds.splice(idx, 1);
   recordTransaction(s, 'bond', `Called issued bond ${b.id}`, -b.principal);
   cb?.onSfx?.('click');
@@ -2331,12 +2341,12 @@ export function buyNpcBond(
     cb?.onToast?.(`Single-issuer cap at Lv.${s.playerLevel} is ${(capPct * 100).toFixed(0)}% of NW ($${maxSingle.toLocaleString()}).`, 'warn');
     return false;
   }
-  if (s.cash < amt) {
+  if (!hasEnoughCash(s, amt)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${amt.toLocaleString()} to purchase bond.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - amt);
+  deductCash(s, amt);
   s.purchasedBonds.push({
     id: `INV-${s.nextBondSeq++}`,
     issuerName,
@@ -2362,12 +2372,12 @@ export function startSalesOfficeSearch(s: GameState, plotIndex: number, cb?: Sim
   }
   if (plot.salesOffice.searching) return false;
   const wageBurn = Math.round(getEffectiveHourlyWage(s, plot) * 47 * (1 / (1 + getRetailSpeedBonusFraction(s))));
-  if (s.cash < wageBurn) {
+  if (!hasEnoughCash(s, wageBurn)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${wageBurn.toLocaleString()} for 47h Sales Office search wages.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - wageBurn);
+  deductCash(s, wageBurn);
   s.accounting.wagesExpense = round2(s.accounting.wagesExpense + wageBurn);
   plot.salesOffice.searching = true;
   plot.salesOffice.searchHoursElapsed = 0;
@@ -2459,7 +2469,7 @@ export function startRestaurantCycle(
     consumeInventoryAnyQuality(s, id, itemsNeeded);
   }
   const wages = Math.round(getEffectiveHourlyWage(s, plot) * 12);
-  s.cash = round2(s.cash - wages);
+  deductCash(s, wages);
   s.accounting.wagesExpense = round2(s.accounting.wagesExpense + wages);
   rest.menu = { saladItemId: saladItem, mainItemId: mainItem, drinkItemId: drinkItem, menuPrice: clampedPrice, qualityMode, autoRenew };
   const cmoBoost = 1 + getEffectiveCommunicationSkill(s) * 0.0075; // 0.75% per skill (Dec 2026 Phase 2)
@@ -2485,12 +2495,12 @@ export function reconstructRestaurantStyle(s: GameState, plotIndex: number, cb?:
   const target: 'economy' | 'luxury' = rest.style === 'economy' ? 'luxury' : 'economy';
   const bv = plot.level * 3450 * Math.max(1, BUILDINGS.restaurant?.constructionUnits ?? 4);
   const cost = Math.round(bv * 0.15); // Dec 7, 2026 update: 15% of BV (was 50%)
-  if (s.cash < cost) {
+  if (!hasEnoughCash(s, cost)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${cost.toLocaleString()} (15% of BV) to reconstruct seating.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - cost);
+  deductCash(s, cost);
   s.accounting.constructionLoss = round2(s.accounting.constructionLoss + cost);
   rest.reconstructingTo = target;
   rest.reconstructHoursElapsed = 0;
@@ -2524,7 +2534,7 @@ export function trainExecutive(
     return false;
   }
   if ((ex.trainingHoursLeft ?? 0) > 0) return false;
-  if (s.cash < EXEC_TRAINING_COST_USD) {
+  if (!hasEnoughCash(s, EXEC_TRAINING_COST_USD)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${EXEC_TRAINING_COST_USD.toLocaleString()} for executive training.`, 'bad');
     return false;
@@ -2538,7 +2548,7 @@ export function trainExecutive(
     communication: 'CMO',
     science: 'CTO',
   };
-  s.cash = round2(s.cash - EXEC_TRAINING_COST_USD);
+  deductCash(s, EXEC_TRAINING_COST_USD);
   s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + EXEC_TRAINING_COST_USD);
   ex.trainingHoursLeft = EXEC_TRAINING_HOURS;
   ex.trainingCategory = courseToRole[chosenCourse];
@@ -2626,7 +2636,7 @@ export function fulfillContractSale(
     const useStock = Math.min(trNeed, trHave);
     if (useStock > 0) consumeInventoryAnyQuality(s, 'transport', useStock);
     if (trCost > 0) {
-      s.cash = round2(s.cash - trCost);
+      deductCash(s, trCost);
       s.dailyExpenses = round2(s.dailyExpenses + trCost);
       s.accounting.transportCosts = round2(s.accounting.transportCosts + trCost);
     }
@@ -2651,12 +2661,12 @@ export function acceptIncomingContract(s: GameState, contractId: string, cb?: Si
     if (!fulfillContractSale(s, c, cb)) return false;
     cb?.onToast?.(`Fulfilled B2B ${c.id}: +$${total.toLocaleString()} (0% fee, ${trNeed} tr)!`, 'good');
   } else {
-    if (s.cash < total) {
+    if (!hasEnoughCash(s, total)) {
       cb?.onSfx?.('error');
       cb?.onToast?.(`Need $${total.toLocaleString()} to accept ${c.id}.`, 'bad');
       return false;
     }
-    s.cash = round2(s.cash - total);
+    deductCash(s, total);
     addInventory(s, c.itemId, c.quality, c.qty, c.unitPrice);
     cb?.onToast?.(`Purchased ${c.qty} ${RESOURCES[c.itemId].name} via B2B ${c.id}!`, 'good');
   }
@@ -2712,7 +2722,7 @@ export function sendOutgoingContract(
     cb?.onToast?.(`Not enough ${RESOURCES[itemId].name} (Q${quality}) in Warehouse.`, 'bad');
     return false;
   }
-  if (direction === 'sell_to_player' && s.cash < count * price) {
+  if (direction === 'sell_to_player' && !hasEnoughCash(s, count * price)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Insufficient cash for outgoing buy offer ($${round2(count * price).toLocaleString()}).`, 'bad');
     return false;
@@ -2862,7 +2872,7 @@ export function startQualityResearch(
   }
   const totalCash = cashCost + extraCashForRp;
 
-  if (s.cash < totalCash) {
+  if (!hasEnoughCash(s, totalCash)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(
       `Need $${totalCash.toLocaleString()} (or stock ${RESOURCES[reqResearchId]?.name ?? reqResearchId}).`,
@@ -2874,7 +2884,7 @@ export function startQualityResearch(
   if (rpToConsume > 0) {
     consumeInventoryAnyQuality(s, reqResearchId, rpToConsume);
   }
-  s.cash = round2(s.cash - totalCash);
+  deductCash(s, totalCash);
   s.dailyExpenses = round2(s.dailyExpenses + totalCash);
   s.accounting.rdExpense = round2(s.accounting.rdExpense + totalCash);
   s.activeResearch = {
@@ -2897,12 +2907,12 @@ export function hireExecutive(s: GameState, candidateId: string, cb?: SimCallbac
   const idx = s.candidates.findIndex((c) => c.id === candidateId);
   if (idx < 0) return false;
   const cand = s.candidates[idx];
-  if (s.cash < cand.hireCost) {
+  if (!hasEnoughCash(s, cand.hireCost)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${cand.hireCost.toLocaleString()} signing bonus.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - cand.hireCost);
+  deductCash(s, cand.hireCost);
   s.dailyExpenses = round2(s.dailyExpenses + cand.hireCost);
   s.accounting.recruitingFees = round2(s.accounting.recruitingFees + cand.hireCost);
   s.executives[cand.role] = {
@@ -2936,7 +2946,7 @@ export function dismissExecutive(s: GameState, role: ExecutiveRole, cb?: SimCall
   const ex = s.executives[role];
   if (!ex) return;
   const severance = ex.dailySalary * EXEC_SEVERANCE_DAYS;
-  s.cash = round2(s.cash - severance);
+  deductCash(s, severance);
   s.dailyExpenses = round2(s.dailyExpenses + severance);
   s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + severance);
   s.executives[role] = null;
@@ -2946,12 +2956,12 @@ export function dismissExecutive(s: GameState, role: ExecutiveRole, cb?: SimCall
 
 export function refreshCandidates(s: GameState, cb?: SimCallbacks): void {
   const fee = 1500;
-  if (s.cash < fee) {
+  if (!hasEnoughCash(s, fee)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${fee.toLocaleString()} recruiting fee.`, 'bad');
     return;
   }
-  s.cash = round2(s.cash - fee);
+  deductCash(s, fee);
   s.dailyExpenses = round2(s.dailyExpenses + fee);
   s.accounting.recruitingFees = round2(s.accounting.recruitingFees + fee);
   s.candidates = createInitialCandidates(s.day + Math.floor(Math.random() * 50) + 2);
@@ -3015,13 +3025,13 @@ function tickUtcEventsForHour(s: GameState, hourOfDay: number, cb?: SimCallbacks
       recordTransaction(s, 'bond', `Daily bond coupon income`, bondInterestEarned);
     }
     if (totalUpkeep > 0) {
-      if (s.cash >= bondInterestPaid) {
+      if (hasEnoughCash(s, bondInterestPaid)) {
         s.missedInterestDays = 0;
       } else if (bondInterestPaid > 0) {
         s.missedInterestDays += 1;
         cb?.onToast?.(`Missed bond interest payment! (${s.missedInterestDays}/3 days before liquidation)`, 'bad');
       }
-      s.cash = round2(s.cash - totalUpkeep);
+      deductCash(s, totalUpkeep);
       s.dailyExpenses = round2(s.dailyExpenses + totalUpkeep);
       s.accounting.upkeepAndBondInterest = totalUpkeep;
       recordTransaction(s, 'tax', `00:00 UTC upkeep, AO & bond interest`, -totalUpkeep);
@@ -3060,8 +3070,8 @@ function tickUtcEventsForHour(s: GameState, hourOfDay: number, cb?: SimCallbacks
       }
     }
     if (salaries > 0) {
-      if (s.cash >= salaries) {
-        s.cash = round2(s.cash - salaries);
+      if (hasEnoughCash(s, salaries)) {
+        deductCash(s, salaries);
         s.dailyExpenses = round2(s.dailyExpenses + salaries);
         s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + salaries);
         for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
@@ -3204,7 +3214,7 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
     const r = plot.retail;
     const retailWage = round2(getEffectiveHourlyWage(s, plot) * dtHours);
     if (retailWage > 0) {
-      s.cash = round2(s.cash - retailWage);
+      deductCash(s, retailWage);
       s.dailyExpenses = round2(s.dailyExpenses + retailWage);
       s.accounting.wagesExpense = round2(s.accounting.wagesExpense + retailWage);
     }
@@ -3367,8 +3377,8 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
             cb?.onToast?.(`Offer ${c.id} failed: warehouse stock unavailable.`, 'warn');
           }
         } else {
-          if (s.cash >= total) {
-            s.cash = round2(s.cash - total);
+          if (hasEnoughCash(s, total)) {
+            deductCash(s, total);
             addInventory(s, c.itemId, c.quality, c.qty, c.unitPrice);
             c.status = 'completed';
             cb?.onSfx?.('contract');
@@ -3663,12 +3673,12 @@ export function hireApprentice(s: GameState, role: ExecutiveRole, cb?: SimCallba
     );
     return false;
   }
-  if (s.cash < APPRENTICE_HIRE_COST) {
+  if (!hasEnoughCash(s, APPRENTICE_HIRE_COST)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${APPRENTICE_HIRE_COST.toLocaleString()} to recruit an apprentice.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - APPRENTICE_HIRE_COST);
+  deductCash(s, APPRENTICE_HIRE_COST);
   s.accounting.recruitingFees = round2(s.accounting.recruitingFees + APPRENTICE_HIRE_COST);
   const id = `APP-${s.nextTxSeq++}`;
   const baseSkill = 2 + Math.floor(Math.random() * 3);
@@ -3697,12 +3707,12 @@ export function trainApprentice(
     cb?.onToast?.(`${app.name} completed max apprentice trainings.`, 'warn');
     return false;
   }
-  if (s.cash < APPRENTICE_TRAIN_COST) {
+  if (!hasEnoughCash(s, APPRENTICE_TRAIN_COST)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${APPRENTICE_TRAIN_COST.toLocaleString()} to train apprentice.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - APPRENTICE_TRAIN_COST);
+  deductCash(s, APPRENTICE_TRAIN_COST);
   s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + APPRENTICE_TRAIN_COST);
   if (!app.skills) app.skills = defaultExecSkills(app.role, app.skill);
   app.skills[course] += 1;
@@ -3724,12 +3734,12 @@ export function promoteApprenticeToExec(s: GameState, appId: string, cb?: SimCal
   const old = s.executives[role];
   if (old) {
     const sev = old.dailySalary * EXEC_SEVERANCE_DAYS;
-    if (s.cash < sev) {
+    if (!hasEnoughCash(s, sev)) {
       cb?.onSfx?.('error');
       cb?.onToast?.(`Need $${sev.toLocaleString()} severance to replace ${old.name}.`, 'bad');
       return false;
     }
-    s.cash = round2(s.cash - sev);
+    deductCash(s, sev);
     s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + sev);
     recordTransaction(s, 'exec', `Severance paid to ${old.name} (${role})`, -sev);
   }
@@ -3758,12 +3768,12 @@ export function resolveExecutiveStrike(s: GameState, role: ExecutiveRole, cb?: S
   const ex = s.executives[role];
   if (!ex || !ex.onStrike) return false;
   const settleCost = Math.round(ex.dailySalary * 1.5);
-  if (s.cash < settleCost) {
+  if (!hasEnoughCash(s, settleCost)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${settleCost.toLocaleString()} to settle back pay & end strike.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - settleCost);
+  deductCash(s, settleCost);
   s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + settleCost);
   ex.onStrike = false;
   ex.strikeDays = 0;
@@ -3918,7 +3928,7 @@ export function placeAuctionBid(s: GameState, auctionId: string, bidUsd: number,
   }
   const minBid = Math.round(auc.currentBidUsd * 1.05);
   const finalBid = Math.max(minBid, Math.round(bidUsd));
-  if (s.cash < finalBid) {
+  if (!hasEnoughCash(s, finalBid)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${finalBid.toLocaleString()} cash to place bid.`, 'bad');
     return false;
@@ -3941,12 +3951,12 @@ export function buyNowAuction(s: GameState, auctionId: string, cb?: SimCallbacks
     cb?.onToast?.('Need an empty unlocked plot to claim an auctioned building.', 'warn');
     return false;
   }
-  if (s.cash < auc.buyNowUsd) {
+  if (!hasEnoughCash(s, auc.buyNowUsd)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${auc.buyNowUsd.toLocaleString()} for Buy Now.`, 'bad');
     return false;
   }
-  s.cash = round2(s.cash - auc.buyNowUsd);
+  deductCash(s, auc.buyNowUsd);
   awardAuctionPlot(s, auc, auc.buyNowUsd, cb);
   s.auctions.splice(idx, 1);
   return true;
@@ -4009,8 +4019,8 @@ function settleExpiredAuctionsAndGovOrders(s: GameState, cb?: SimCallbacks): voi
   const remAuc: BuildingAuction[] = [];
   for (const auc of s.auctions) {
     if (s.totalHours >= auc.endsTotalHours) {
-      if (auc.playerIsHighest && s.cash >= auc.currentBidUsd) {
-        s.cash = round2(s.cash - auc.currentBidUsd);
+      if (auc.playerIsHighest && hasEnoughCash(s, auc.currentBidUsd)) {
+        deductCash(s, auc.currentBidUsd);
         awardAuctionPlot(s, auc, auc.currentBidUsd, cb);
       } else if (auc.playerIsHighest) {
         cb?.onToast?.(`Lost auction ${auc.id}: insufficient cash for winning bid.`, 'bad');

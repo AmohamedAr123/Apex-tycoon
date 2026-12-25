@@ -1,5 +1,5 @@
 import { BUILDING_ARTWORK_URL, getItemArtworkUrl } from '../config';
-import { BUILDINGS, PARTNERS, RESOURCES } from '../data/catalog';
+import { BUILDINGS, PARTNERS, RESOURCES, resolvePartnerByName } from '../data/catalog';
 import {
   ACHIEVEMENT_DEFS,
   LIBRARY_GUIDES,
@@ -312,7 +312,10 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
     <div class="panel">
       <div class="panel-head">
         <span>Company Profile &amp; Realm Rankings</span>
-        <span class="tiny muted">Realm ${s.realm} · Level ${s.playerLevel}</span>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button class="btn tiny primary" data-action="browse-companies">Browse Companies (${PARTNERS.length})</button>
+          <span class="tiny muted">Realm ${s.realm} · Level ${s.playerLevel}</span>
+        </div>
       </div>
       <div class="panel-body" data-scroll-id="profile-body" style="overflow-y:auto;max-height:calc(100vh - 150px);">
         <div class="wiki-hero">
@@ -459,14 +462,20 @@ export function renderAuctionsTab(s: GameState): string {
                           <img src="${BUILDING_ARTWORK_URL}/${esc(auc.buildingType)}.png" style="width:48px;height:48px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:var(--well-bg);padding:3px;" />
                           <div style="flex:1;">
                             <button class="wiki-link" data-action="enc-open-building" data-building="${esc(auc.buildingType)}">${esc(def?.name ?? auc.buildingType)} · Lv.${auc.level}</button>
-                            <div class="tiny muted">${esc(auc.sellerName)} · Ends in ${fmtTimeLeft(timeLeft)}</div>
+                            <div class="tiny muted">${(() => {
+                              const sp = resolvePartnerByName(auc.sellerName);
+                              return sp ? `<button class="wiki-link" style="font-size:11px;" data-action="view-company" data-partner="${esc(sp.id)}">${esc(auc.sellerName)}</button>` : esc(auc.sellerName);
+                            })()} · Ends in ${fmtTimeLeft(timeLeft)}</div>
                             ${typeof auc.abundance === 'number' ? `<span class="tag warn">${(auc.abundance * 100).toFixed(1)}% Abundance</span>` : ''}
                           </div>
                         </div>
                         <div class="tiny muted">${esc(auc.notes ?? '')}</div>
                         <div style="display:flex;justify-content:space-between;font-size:12px;">
                           <span>Current Bid: <b class="mono">${money(auc.currentBidUsd)}</b></span>
-                          <span class="tiny">${auc.playerIsHighest ? '<span class="tag good">YOU LEAD</span>' : esc(auc.highestBidder)}</span>
+                          <span class="tiny">${auc.playerIsHighest ? '<span class="tag good">YOU LEAD</span>' : (() => {
+                            const hp = resolvePartnerByName(auc.highestBidder);
+                            return hp ? `<button class="wiki-link" style="font-size:11px;" data-action="view-company" data-partner="${esc(hp.id)}">${esc(auc.highestBidder)}</button>` : esc(auc.highestBidder);
+                          })()}</span>
                         </div>
                         <div style="display:flex;gap:6px;flex-wrap:wrap;">
                           <button class="btn tiny primary" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}">Bid ${money(nextMinBid)}</button>

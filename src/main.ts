@@ -28,8 +28,10 @@ import {
   dismissExecutive,
   fulfillGovOrder,
   getCompanyValue,
+  getEffectiveAoPct,
   getLotQty,
   getNetWorth,
+  getProductionSpeedMult,
   getSpotPrice,
   hireApprentice,
   hireExecutive,
@@ -562,6 +564,24 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'set-smart-prod': {
+      draft.prodSmartInput = target.dataset.val ?? '1h';
+      playSfx('click');
+      renderAll(true);
+      const inp = workspaceEl.querySelector('#smart-prod-input') as HTMLInputElement | null;
+      if (inp) inp.focus();
+      return;
+    }
+    case 'smart-prod-go': {
+      const plot = Number(target.dataset.plot);
+      const recipe = target.dataset.recipe ?? '';
+      const q = Number(target.dataset.quality ?? 0);
+      const units = Math.max(1, Math.round(Number(target.dataset.units ?? 1)));
+      if (recipe) {
+        startProduction(state, plot, recipe, 1, q, simCallbacks, units);
+      }
+      break;
+    }
     case 'start-prod': {
       const plot = Number(target.dataset.plot);
       const recipe = target.dataset.recipe ?? '';
@@ -784,6 +804,7 @@ document.addEventListener('click', (e) => {
     case 'enc-open-item': {
       const item = target.dataset.item ?? '';
       if (item) {
+        draft.modal = null;
         openEncItemInDraft(draft, item);
         state.selectedTab = 'encyclopedia';
         playSfx('click');
@@ -793,10 +814,35 @@ document.addEventListener('click', (e) => {
     case 'enc-open-building': {
       const btype = target.dataset.building ?? '';
       if (btype) {
+        draft.modal = null;
         openEncBuildingInDraft(draft, btype);
         state.selectedTab = 'encyclopedia';
         playSfx('click');
       }
+      break;
+    }
+    case 'enc-toggle-chart': {
+      draft.encShowPriceChart = !draft.encShowPriceChart;
+      playSfx('click');
+      break;
+    }
+    case 'wiki-step': {
+      const field = target.dataset.field ?? '';
+      const delta = Number(target.dataset.delta) || 0;
+      if (field === 'level') {
+        draft.encCalcLevel = Math.max(1, Math.min(100, (draft.encCalcLevel ?? 1) + delta));
+      } else if (field === 'quality') {
+        draft.encCalcQuality = Math.max(0, Math.min(12, (draft.encCalcQuality ?? 0) + delta));
+      } else if (field === 'robots') {
+        draft.encCalcRobots = delta > 0 ? true : delta < 0 ? false : !draft.encCalcRobots;
+      } else if (field === 'speed') {
+        const cur = draft.encCalcSpeedBonusPct ?? Math.round((getProductionSpeedMult(state) - 1) * 100);
+        draft.encCalcSpeedBonusPct = Math.max(-50, Math.min(300, cur + delta));
+      } else if (field === 'ao') {
+        const cur = draft.encCalcAoPct ?? Math.round(getEffectiveAoPct(state));
+        draft.encCalcAoPct = Math.max(0, Math.min(200, cur + delta));
+      }
+      playSfx('click');
       break;
     }
     case 'enc-back': {
@@ -1359,15 +1405,19 @@ document.addEventListener('input', (e) => {
   const el = e.target as HTMLInputElement | null;
   if (!el) return;
   const di = el.dataset.draftInput;
-  if (di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft') {
+  if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft') {
     const selStart = el.selectionStart ?? el.value.length;
     draft[di] = el.value;
-    if (di === 'encSearch' || di === 'txSearch') {
+    if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch') {
       renderAll(true);
       const restored = workspaceEl.querySelector(`input[data-draft-input="${di}"]`) as HTMLInputElement | null;
       if (restored) {
         restored.focus();
-        restored.setSelectionRange(selStart, selStart);
+        try {
+          restored.setSelectionRange(selStart, selStart);
+        } catch {
+          // ignore
+        }
       }
     }
     return;
@@ -1406,9 +1456,20 @@ document.addEventListener('input', (e) => {
   }
 });
 
-// Keyboard shortcuts (Escape = close modal or drawer)
+// Keyboard shortcuts (Escape = close modal or drawer; Enter in smart production bar = start production)
 window.addEventListener('keydown', (e) => {
   if (state.screen !== 'playing') return;
+  if (e.key === 'Enter') {
+    const active = document.activeElement as HTMLInputElement | null;
+    if (active && active.id === 'smart-prod-input') {
+      e.preventDefault();
+      const goBtn = workspaceEl.querySelector('button[data-action="smart-prod-go"]') as HTMLButtonElement | null;
+      if (goBtn && !goBtn.disabled) {
+        goBtn.click();
+      }
+      return;
+    }
+  }
   if (e.key === 'Escape') {
     if (draft.modal) {
       draft.modal = null;
