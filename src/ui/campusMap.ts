@@ -1,5 +1,6 @@
 import { BUILDING_ARTWORK_URL } from '../config';
 import { BUILDINGS, RESOURCES } from '../data/catalog';
+import { getBuildingVisualTier } from '../sim/engine';
 import type { BuildingDef, BuildingType, GameState, PlotState } from '../types';
 
 const ISO_Y = 0.57735; // tan(30 deg) — matches generated isometric diamond bases
@@ -128,6 +129,9 @@ export function createCampusMapController(
 
   let transform: IsoTransform = { u: 60, originX: 300, originY: 120, width: 600, height: 420 };
   let resizeObserver: ResizeObserver | null = null;
+  let groundCache: HTMLCanvasElement | null = null;
+  let groundDirty = true;
+  let renderDpr = 1;
 
   const puffs: PuffParticle[] = [];
   const vans: DeliveryVan[] = [
@@ -241,8 +245,8 @@ export function createCampusMapController(
     const rect = canvas.getBoundingClientRect();
     cssWidth = Math.max(240, rect.width);
     cssHeight = Math.max(220, rect.height);
-    // Supersample at least 2x (up to 3x on HiDPI) for razor-sharp isometric lines, labels, and textures
-    const renderDpr = Math.max(2, Math.min(window.devicePixelRatio || 1, 3));
+    // Cap DPR at 1.75x so Retina/mobile displays stay crisp without 9x fill-rate lag
+    renderDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 1.75));
     const targetW = Math.round(cssWidth * renderDpr);
     const targetH = Math.round(cssHeight * renderDpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -251,6 +255,36 @@ export function createCampusMapController(
     }
     clampPan();
     transform = computeTransform(cssWidth, cssHeight);
+    groundDirty = true;
+  }
+
+  function ensureGroundCache(): HTMLCanvasElement | null {
+    if (!canvas) return null;
+    if (!groundCache) {
+      groundCache = document.createElement('canvas');
+    }
+    if (groundCache.width !== canvas.width || groundCache.height !== canvas.height) {
+      groundCache.width = canvas.width;
+      groundCache.height = canvas.height;
+      groundDirty = true;
+    }
+    if (groundDirty) {
+      const gctx = groundCache.getContext('2d');
+      if (gctx) {
+        gctx.setTransform(
+          groundCache.width / Math.max(1, cssWidth),
+          0,
+          0,
+          groundCache.height / Math.max(1, cssHeight),
+          0,
+          0
+        );
+        gctx.clearRect(0, 0, cssWidth, cssHeight);
+        drawCampusGround(gctx);
+      }
+      groundDirty = false;
+    }
+    return groundCache;
   }
 
   function drawCampusGround(c: CanvasRenderingContext2D): void {
@@ -756,7 +790,7 @@ export function createCampusMapController(
     if (img && img.complete && img.naturalWidth > 0) {
       c.save();
       c.imageSmoothingEnabled = true;
-      c.imageSmoothingQuality = 'high';
+      c.imageSmoothingQuality = 'medium';
       c.drawImage(img, drawX, drawY, drawW, drawH);
       c.restore();
     } else {
@@ -768,27 +802,34 @@ export function createCampusMapController(
     }
 
     // Diegetic Level Badge with visual progression across tiers [1, 2, 3, 6, 10, 15]
-    const LEVEL_TIERS = [1, 2, 3, 6, 10, 15];
-    let tier = 0;
-    for (const threshold of LEVEL_TIERS) {
-      if (plot.level >= threshold) tier++;
-    }
-    const tierColors = ['#94a3b8', '#38bdf8', '#34d399', '#a78bfa', '#fbbf24', '#f43f5e'];
-    const tierColor = tierColors[Math.max(0, Math.min(tierColors.length - 1, tier - 1))];
+    const tier = getBuildingVisualTier(plot.level);
+    const tierRoman = ['I', 'II', 'III', 'IV', 'V', 'VI'][tier - 1] ?? 'I';
+    const tierColors = ['#94a3b8', '#38bdf8', '#34d399', '#a78bfa', '#f59e0b', '#fbbf24'];
+    const tierColor = tierColors[tier - 1] ?? '#94a3b8';
     if (tier >= 2) {
       c.save();
       drawIsoDiamond(c, px + 0.01, py + 0.01, 0.98, 0.98);
       c.strokeStyle = tierColor;
-      c.globalAlpha = 0.25 + Math.min(0.45, tier * 0.07);
-      c.lineWidth = Math.min(2.6, 1 + tier * 0.25);
+      c.globalAlpha = tier === 6 ? 0.85 : 0.25 + Math.min(0.45, tier * 0.08);
+      c.lineWidth = tier === 6 ? 2.8 : Math.min(2.4, 1 + tier * 0.22);
       c.stroke();
+      // Subtle architectural corner tier pips for higher levels
+      if (tier >= 3) {
+        const pipCount = Math.min(4, tier - 2);
+        c.fillStyle = tierColor;
+        for (let k = 0; k < pipCount; k++) {
+          const pp = toScreen(px + 0.14 + k * 0.12, py + 0.9);
+          c.beginPath();
+          c.arc(pp.x, pp.y + liftY, tier === 6 ? 2.6 : 2, 0, Math.PI * 2);
+          c.fill();
+        }
+      }
       c.restore();
     }
 
     const lvAnchor = toScreen(px + 0.92, py + 0.65);
     const badgeFont = Math.max(9, Math.min(11, Math.round(u * 0.145)));
-    const stars = tier >= 3 ? ` ${'★'.repeat(Math.min(4, tier - 2))}` : '';
-    const lvText = `Lv.${plot.level}${stars}`;
+    const lvText = `Lv.${plot.level} · ${tierRoman}`;
     c.save();
     c.font = `700 ${badgeFont}px "Space Mono", monospace`;
     const tw = c.measureText(lvText).width;
@@ -798,10 +839,10 @@ export function createCampusMapController(
     const by = Math.round(lvAnchor.y - bh * 0.5 + liftY);
 
     roundRect(c, bx, by, bw, bh, 4);
-    c.fillStyle = 'rgba(7, 13, 26, 0.92)';
+    c.fillStyle = tier === 6 ? 'rgba(42, 30, 6, 0.95)' : 'rgba(7, 13, 26, 0.92)';
     c.fill();
     c.strokeStyle = isSelected ? '#22d3ee' : tier >= 2 ? tierColor : def.color;
-    c.lineWidth = tier >= 4 ? 1.7 : 1.2;
+    c.lineWidth = tier === 6 ? 2.0 : tier >= 4 ? 1.7 : 1.2;
     c.stroke();
 
     c.fillStyle = tier >= 4 ? tierColor : '#f1f5f9';
@@ -1091,7 +1132,7 @@ export function createCampusMapController(
     const size = Math.round(transform.u * 1.12 * scale);
     c.save();
     c.imageSmoothingEnabled = true;
-    c.imageSmoothingQuality = 'high';
+    c.imageSmoothingQuality = 'medium';
     c.drawImage(img, Math.round(pos.x - size * 0.5), Math.round(pos.y - size * 0.82), size, size);
     c.restore();
   }
@@ -1140,8 +1181,8 @@ export function createCampusMapController(
     lastTs = now;
     animTime += dt;
 
-    if (canvas && ctx && currentState) {
-      // Ensure exact 1:1 physical-pixel transform every frame (prevents blur/drift)
+    if (!document.hidden && canvas && ctx && currentState) {
+      // Ensure exact physical-pixel transform every frame
       const scaleX = canvas.width / Math.max(1, cssWidth);
       const scaleY = canvas.height / Math.max(1, cssHeight);
       ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
@@ -1153,7 +1194,12 @@ export function createCampusMapController(
         }
       }
 
-      drawCampusGround(ctx);
+      const cachedGround = ensureGroundCache();
+      if (cachedGround) {
+        ctx.drawImage(cachedGround, 0, 0, cssWidth, cssHeight);
+      } else {
+        drawCampusGround(ctx);
+      }
       drawDeliveryVans(ctx);
 
       type DrawItem =
@@ -1226,6 +1272,7 @@ export function createCampusMapController(
         panY = dragOriginPanY + dy;
         clampPan();
         transform = computeTransform(cssWidth, cssHeight);
+        groundDirty = true;
         if (canvas) canvas.style.cursor = 'grabbing';
         return;
       }
@@ -1272,6 +1319,7 @@ export function createCampusMapController(
     zoom = Math.max(0.85, Math.min(2.2, zoom + delta));
     clampPan();
     transform = computeTransform(cssWidth, cssHeight);
+    groundDirty = true;
   };
 
   return {
@@ -1321,12 +1369,14 @@ export function createCampusMapController(
       zoom = Math.max(0.85, Math.min(2.2, zoom + delta));
       clampPan();
       transform = computeTransform(cssWidth, cssHeight);
+      groundDirty = true;
     },
     resetView() {
       zoom = 1;
       panX = 0;
       panY = 0;
       transform = computeTransform(cssWidth, cssHeight);
+      groundDirty = true;
     },
   };
 }

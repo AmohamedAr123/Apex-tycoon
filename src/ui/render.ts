@@ -1,4 +1,4 @@
-import { BUILDING_ARTWORK_URL, ITEM_ARTWORK_URL } from '../config';
+import { BUILDING_ARTWORK_URL, getItemArtworkUrl } from '../config';
 import {
   ABUNDANCE_SPECS,
   ACCOUNTING_OVERHEAD_TIERS,
@@ -24,6 +24,7 @@ import {
   RESOURCES,
   RESTAURANT_MENU_CATEGORIES,
   ROLE_META,
+  SALARY_MID,
   SEASONAL_CALENDAR,
   SIMBOOST_EXTRA_STAFF_SLOTS,
   UTC_TICKS_SCHEDULE,
@@ -31,6 +32,16 @@ import {
   getResearchTypeForItem,
   researchCostForQuality,
 } from '../data/catalog';
+import {
+  renderAuctionsTab,
+  renderChatChannelsTab,
+  renderHqAchievementsSubTab,
+  renderHqStatementsSubTab,
+  renderHqTransactionsSubTab,
+  renderLibraryTab,
+  renderProfileTab,
+} from './extraTabs';
+import { renderEncyclopediaWiki } from './wiki';
 import { buildingIconSvg, resourceIconSvg, sparklineSvg } from '../icons';
 import {
   estimateContractAcceptance,
@@ -79,6 +90,7 @@ import {
   getTotalResearchPoints,
   getTransportCost,
   getUpkeepMult,
+  hasEnoughBoosts,
   isInventoryLocked,
   xpForNextLevel,
 } from '../sim/engine';
@@ -95,19 +107,27 @@ import type {
 } from '../types';
 
 export interface ActiveModal {
-  kind: 'construction' | 'rename';
+  kind: 'construction' | 'rename' | 'company' | 'companies';
   plotIndex: number;
   buildingType?: string;
   targetLevel?: number;
   isUpgrade?: boolean;
+  partnerId?: string;
 }
 
 export interface UiDraft {
+  drawerOpen: boolean;
+  showBuildingMore: boolean;
+  selectedRecipeId: string | null;
+  marketViewMode: 'grid' | 'table';
   buildCategory: 'All' | BuildingCategory;
   buildSearch: string;
   prodBatches: number;
+  prodUnits: number;
+  prodHours: number;
+  prodMinutes: number;
   prodQuality: number;
-  prodInputMode: 'qty' | 'hours';
+  prodInputMode: 'qty' | 'hours' | 'units';
   retailItemKey: string;
   retailQty: number;
   retailPrice: number;
@@ -134,13 +154,44 @@ export interface UiDraft {
   modal: ActiveModal | null;
   renameValue: string;
   companyNameDraft: string;
+  // v2 Wiki, Bonds, Execs, Chat, Library, Warehouse, Profile & Tx drafts
+  encSelectedType: 'item' | 'building' | null;
+  encSelectedId: string | null;
+  encHistory: Array<{ type: 'item' | 'building'; id: string }>;
+  encHistoryIdx: number;
+  encCalcLevel: number;
+  encCalcQuality: number;
+  encCalcRobots: boolean;
+  encCalcSourceMode: 'own' | 'spot';
+  encCalcChannel: 'exchange' | 'contract' | 'retail';
+  bondCustomPrincipal: number;
+  bondCustomRatePct: number;
+  bondCustomMaturityDays: number;
+  execTrainCourse: 'management' | 'accounting' | 'communication' | 'science';
+  apprenticeHireRole: ExecutiveRole;
+  selectedPartnerId: string | null;
+  selectedChatChannel: 'general' | 'trade' | 'help' | 'newspaper' | 'dms';
+  librarySelectedGuide: string;
+  whShowBlockedOnly: boolean;
+  txFilterCategory: string;
+  txSearch: string;
+  profileBioDraft: string;
+  chatDraft: string;
+  dmDraft: string;
 }
 
 export function createInitialDraft(): UiDraft {
   return {
+    drawerOpen: false,
+    showBuildingMore: false,
+    selectedRecipeId: null,
+    marketViewMode: 'grid',
     buildCategory: 'All',
     buildSearch: '',
-    prodBatches: 2,
+    prodBatches: 1,
+    prodUnits: 100,
+    prodHours: 1,
+    prodMinutes: 0,
     prodQuality: 0,
     prodInputMode: 'qty',
     retailItemKey: 'apples:0',
@@ -169,6 +220,29 @@ export function createInitialDraft(): UiDraft {
     modal: null,
     renameValue: '',
     companyNameDraft: '',
+    encSelectedType: null,
+    encSelectedId: null,
+    encHistory: [],
+    encHistoryIdx: -1,
+    encCalcLevel: 1,
+    encCalcQuality: 0,
+    encCalcRobots: false,
+    encCalcSourceMode: 'spot',
+    encCalcChannel: 'exchange',
+    bondCustomPrincipal: 5000,
+    bondCustomRatePct: 0.75,
+    bondCustomMaturityDays: 14,
+    execTrainCourse: 'management',
+    apprenticeHireRole: 'COO',
+    selectedPartnerId: PARTNERS[0].id,
+    selectedChatChannel: 'general',
+    librarySelectedGuide: 'index',
+    whShowBlockedOnly: false,
+    txFilterCategory: 'all',
+    txSearch: '',
+    profileBioDraft: '',
+    chatDraft: '',
+    dmDraft: '',
   };
 }
 
@@ -203,9 +277,18 @@ function qualityStars(q: number): string {
   return `★×${q}`;
 }
 
+function fmtShortHm(hrs: number): string {
+  const totalMins = Math.max(1, Math.round(hrs * 60));
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
 function renderBuildingThumb(def: BuildingDef, large = false): string {
   if (def.hasTexture) {
-    return `<img class="${large ? 'panel-building-img' : 'bldg-thumb'}" src="${BUILDING_ARTWORK_URL}/${def.type}.png" alt="${def.name}" loading="lazy" />`;
+    return `<img class="${large ? 'panel-building-img' : 'bldg-thumb'}" src="${BUILDING_ARTWORK_URL}/${def.type}.png" alt="${def.name}" loading="lazy" decoding="async" />`;
   }
   return `<div class="bldg-thumb-icon ${large ? 'lg' : ''}" style="border-color:${def.color}66">${buildingIconSvg(def.type, large ? 32 : 22)}</div>`;
 }
@@ -235,6 +318,9 @@ function navIcon(id: TabId): string {
     case 'contracts': return `<svg ${s}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`;
     case 'executives': return `<svg ${s}><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
     case 'encyclopedia': return `<svg ${s}><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>`;
+    case 'library': return `<svg ${s}><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`;
+    case 'auctions': return `<svg ${s}><path d="m14 13-7.5 7.5c-.83.83-2.17.83-3 0 0 0 0 0 0 0a2.12 2.12 0 0 1 0-3L11 10"/><path d="m16 16 6-6"/><path d="m8 8 6-6"/><path d="m9 7 8 8"/><path d="m21 11-8-8"/></svg>`;
+    case 'profile': return `<svg ${s}><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
     case 'chat': return `<svg ${s}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
   }
 }
@@ -245,6 +331,10 @@ let lastOnboardingKey = '';
 let lastInspectorKey = '';
 let lastModalKey = '';
 let lastWorkspaceKey = '';
+let lastDrawerKey = '';
+let lastCampusSubText = '';
+let lastCampusAoText = '';
+let lastCampusSeasonText = '';
 
 export function resetRenderCaches(): void {
   lastTopbarKey = '';
@@ -253,6 +343,10 @@ export function resetRenderCaches(): void {
   lastInspectorKey = '';
   lastModalKey = '';
   lastWorkspaceKey = '';
+  lastDrawerKey = '';
+  lastCampusSubText = '';
+  lastCampusAoText = '';
+  lastCampusSeasonText = '';
 }
 
 function renderEconomyBannerHtml(s: GameState): string {
@@ -354,7 +448,8 @@ export function renderTopbar(
   const xpNeed = xpForNextLevel(s.playerLevel);
   const xpPct = Math.min(100, Math.round((s.playerXp / Math.max(1, xpNeed)) * 100));
   const unreadNews = Math.max(0, s.newsFeed.length - s.notificationsRead);
-  const structKey = `${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.economyPhase}:${s.theme}:${s.playerLevel}:${s.companyName}:${unreadNews > 0 ? 1 : 0}`;
+  const isDev = Boolean(s.devMode);
+  const structKey = `${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.economyPhase}:${s.theme}:${s.playerLevel}:${s.companyName}:${unreadNews > 0 ? 1 : 0}:${isDev ? 1 : 0}`;
   if (lastTopbarKey === structKey && el.querySelector('#tb-cash')) {
     const cashEl = el.querySelector('#tb-cash');
     const boostEl = el.querySelector('#tb-boosts');
@@ -362,7 +457,7 @@ export function renderTopbar(
     const xpEl = el.querySelector('#tb-xp-fill') as HTMLElement | null;
     const xpPctEl = el.querySelector('#tb-xp-pct');
     if (cashEl) cashEl.textContent = fmtMoney(s.cash);
-    if (boostEl) boostEl.textContent = `${s.simBoosts}`;
+    if (boostEl) boostEl.textContent = isDev ? '∞' : `${s.simBoosts}`;
     if (clkEl) clkEl.textContent = fmtClock(s.day, s.hour);
     if (xpEl) xpEl.style.width = `${xpPct}%`;
     if (xpPctEl) xpPctEl.textContent = `${xpPct}%`;
@@ -380,6 +475,9 @@ export function renderTopbar(
 
   el.innerHTML = `
     <div class="tb-left">
+      <button class="hamburger-btn" data-action="toggle-drawer" title="Open Game Menu" aria-label="Open Game Menu">
+        <span></span><span></span><span></span>
+      </button>
       <div class="navbar-logo" data-action="select-tab" data-tab="map" title="Return to Company Map">
         <span class="navbar-logo-mark">A</span>
         <span>APEX</span>
@@ -388,18 +486,23 @@ export function renderTopbar(
         ${phaseMeta.label}
       </span>
       <div class="clock-box" id="tb-clock">${fmtClock(s.day, s.hour)}</div>
-      <div class="speed-group" aria-label="1:1 Real-Time Sync">
-        <span class="speed-btn active" title="1 real second = 1 in-game second">1x LIVE</span>
-      </div>
     </div>
 
     <div class="tb-center">
-      <button class="tb-cash-btn" data-action="jump-hq" data-sub="accounting" title="View Income Statement & Accounting">
-        <span id="tb-cash">${fmtMoney(s.cash)}</span>
-      </button>
-      <div class="tb-boost-pill" title="Sim Boosts (used for rushing jobs & extra building slots)">
-        <span>◆</span><span id="tb-boosts">${s.simBoosts}</span>
+      <div class="tb-stack">
+        <button class="tb-cash-btn" data-action="jump-hq" data-sub="accounting" title="View Income Statement & Accounting">
+          <span id="tb-cash">${fmtMoney(s.cash)}</span>
+        </button>
+        <button class="tb-tutorial-pill" data-action="toggle-guide" title="Show/Hide Advisor">
+          ${s.onboarding.dismissed ? `LEVEL ${s.playerLevel}` : 'TUTORIAL'}
+        </button>
       </div>
+      <button class="tb-boost-pill ${isDev ? 'dev-on' : ''}" data-action="toggle-dev-mode" title="${isDev ? 'Dev Mode Active: Unlimited Sim Boosts (Click to disable)' : 'Click to enable Dev Mode (Unlimited Sim Boosts)'}" style="cursor:pointer;">
+        <span>◆</span><span id="tb-boosts">${isDev ? '∞' : s.simBoosts}</span>
+      </button>
+      <button class="btn-dev-toggle ${isDev ? 'active' : ''}" data-action="toggle-dev-mode" title="Toggle Dev Mode for Unlimited Sim Boosts">
+        ${isDev ? 'DEV ON' : 'DEV'}
+      </button>
       <div class="tb-lvl-box" data-action="jump-hq" data-sub="overview" title="Company Level & XP">
         <div class="tb-lvl-top"><span>Lv.${s.playerLevel}</span><span id="tb-xp-pct">${xpPct}%</span></div>
         <div class="tb-xp-track"><div class="tb-xp-fill" id="tb-xp-fill" style="width:${xpPct}%"></div></div>
@@ -408,21 +511,58 @@ export function renderTopbar(
 
     <div class="tb-right">
       <button class="tb-icon-btn ${musicMuted ? 'muted-state' : ''}" data-action="toggle-music-mute" title="${musicMuted ? 'Unmute Music' : 'Mute Music'}" aria-label="${musicMuted ? 'Unmute Music' : 'Mute Music'}">
-        ${musicIcon}<span>${musicMuted ? 'Music Off' : 'Music'}</span>
+        ${musicIcon}
       </button>
       <button class="tb-icon-btn ${muted ? 'muted-state' : ''}" data-action="toggle-mute" title="${muted ? 'Unmute All Audio' : 'Mute All Audio'}" aria-label="${muted ? 'Unmute All Audio' : 'Mute All Audio'}">
         ${sfxIcon}
       </button>
-      <button class="tb-icon-btn" data-action="toggle-theme" title="Toggle Dark / Light Mode">${s.theme === 'dark' ? '☀' : '☾'}</button>
+      <button class="tb-icon-btn" data-action="toggle-theme" title="Toggle Light / Dark Mode">${s.theme === 'dark' ? '☀' : '☾'}</button>
       <button class="tb-icon-btn" data-action="select-tab" data-tab="chat" title="News & Notifications">
         <span>🔔</span>${unreadNews > 0 ? `<span style="color:#f0ad4e">•</span>` : ''}
       </button>
-      <button class="tb-tutorial-pill" data-action="toggle-guide" title="Show/Hide Advisor Tutorial">TUTORIAL</button>
-      <button class="tb-avatar-pill" data-action="jump-hq" data-sub="overview" title="Headquarters">
-        <span class="tb-avatar-circle">${s.companyName.slice(0, 1).toUpperCase()}</span>
+      <button class="tb-avatar-pill" data-action="jump-hq" data-sub="overview" title="Headquarters & Profile">
+        <span class="tb-avatar-circle" style="background:${s.companyLogoColor || '#2f7bb5'};">${s.companyLogoIcon || s.companyName.slice(0, 1).toUpperCase()}</span>
         <span class="tb-avatar-name">${s.companyName.slice(0, 14)}</span>
       </button>
     </div>
+  `;
+}
+
+export function renderDrawer(el: HTMLElement, s: GameState, draft: UiDraft, muted: boolean, musicMuted: boolean): void {
+  const dKey = `${draft.drawerOpen ? 1 : 0}:${s.selectedTab}:${s.selectedHqSubTab}:${s.realm}:${s.theme}:${s.devMode ? 1 : 0}:${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.onboarding.dismissed ? 1 : 0}`;
+  if (dKey === lastDrawerKey) return;
+  lastDrawerKey = dKey;
+
+  if (!draft.drawerOpen) {
+    el.innerHTML = '';
+    return;
+  }
+
+  el.innerHTML = `
+    <div class="drawer-backdrop" data-action="close-drawer"></div>
+    <aside class="simco-drawer" aria-label="Game Navigation Drawer">
+      <div class="simco-drawer-sec">GAME</div>
+      <button class="simco-drawer-item ${s.selectedTab === 'map' ? 'active' : ''}" data-action="drawer-nav" data-tab="map"><span>Map</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'warehouse' ? 'active' : ''}" data-action="drawer-nav" data-tab="warehouse"><span>Warehouse</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'market' ? 'active' : ''}" data-action="drawer-nav" data-tab="market"><span>Exchange</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'contracts' ? 'active' : ''}" data-action="drawer-nav" data-tab="contracts"><span>Contracts &amp; Companies</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'hq' && s.selectedHqSubTab === 'achievements' ? 'active' : ''}" data-action="drawer-hq" data-sub="achievements"><span>Achievements</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'library' ? 'active' : ''}" data-action="drawer-nav" data-tab="library"><span>Library</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'encyclopedia' ? 'active' : ''}" data-action="drawer-nav" data-tab="encyclopedia"><span>Encyclopedia</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'auctions' ? 'active' : ''}" data-action="drawer-nav" data-tab="auctions"><span>Auctions &amp; Gov</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'profile' ? 'active' : ''}" data-action="drawer-nav" data-tab="profile"><span>Company Profile</span><span>›</span></button>
+
+      <div class="simco-drawer-sec" style="margin-top:8px;">ACCOUNT &amp; DEV TOOLS</div>
+      <button class="simco-drawer-item" data-action="toggle-dev-mode">
+        <span>Dev Mode (∞ Sim Boosts)</span>
+        <span class="q-badge" style="${s.devMode ? 'background:#16a34a;color:#fff;border-color:#4ade80;' : ''}">${s.devMode ? 'ON ∞' : 'OFF'}</span>
+      </button>
+      <button class="simco-drawer-item" data-action="drawer-hq" data-sub="overview"><span>Headquarters &amp; Settings</span><span>›</span></button>
+      <button class="simco-drawer-item" data-action="switch-realm" data-realm="${s.realm === 0 ? 1 : 0}"><span>Realms (Active: R${s.realm})</span><span>⇄</span></button>
+      <button class="simco-drawer-item" data-action="toggle-theme"><span>Theme: ${s.theme === 'dark' ? 'Dark' : 'Light'}</span><span>${s.theme === 'dark' ? '☀' : '☾'}</span></button>
+      <button class="simco-drawer-item" data-action="toggle-guide"><span>${s.onboarding.dismissed ? 'Resume tutorial' : 'Stop tutorial'}</span><span>•</span></button>
+      <button class="simco-drawer-item" data-action="toggle-music-mute"><span>Music: ${musicMuted ? 'Muted' : 'On'}</span><span>♪</span></button>
+    </aside>
   `;
 }
 
@@ -430,19 +570,23 @@ export function renderNavbar(el: HTMLElement, s: GameState): void {
   const activePlots = s.plots.filter((p) => p.construction || p.production || p.retail).length;
   const incomingContracts = s.contracts.filter((c) => c.status === 'incoming').length;
   const execCount = Object.values(s.executives).filter(Boolean).length;
-  const navKey = `${s.selectedTab}:${activePlots}:${s.inventory.length}:${incomingContracts}:${s.activeResearch ? 1 : 0}:${execCount}`;
+  const openAuc = (s.auctions ?? []).length;
+  const navKey = `${s.selectedTab}:${activePlots}:${s.inventory.length}:${incomingContracts}:${s.activeResearch ? 1 : 0}:${execCount}:${openAuc}`;
   if (navKey === lastNavbarKey) return;
   lastNavbarKey = navKey;
 
   const tabs: { id: TabId; label: string; badge?: string; cls?: string }[] = [
-    { id: 'map', label: 'Map / Buildings', badge: activePlots > 0 ? `${activePlots}` : undefined },
+    { id: 'map', label: 'Map', badge: activePlots > 0 ? `${activePlots}` : undefined },
     { id: 'warehouse', label: 'Warehouse', badge: `${s.inventory.length}`, cls: 'blue' },
-    { id: 'market', label: 'Exchange / Market' },
-    { id: 'hq', label: 'Headquarters', badge: s.activeResearch ? 'R&D' : undefined, cls: 'blue' },
+    { id: 'market', label: 'Exchange' },
+    { id: 'hq', label: 'HQ', badge: s.activeResearch ? 'R&D' : undefined, cls: 'blue' },
     { id: 'contracts', label: 'Contracts', badge: incomingContracts > 0 ? `${incomingContracts}` : undefined, cls: 'amber' },
-    { id: 'executives', label: 'Executives', badge: `${execCount}/4`, cls: 'blue' },
-    { id: 'encyclopedia', label: 'Encyclopedia' },
-    { id: 'chat', label: 'Chat / News' },
+    { id: 'executives', label: 'Execs', badge: `${execCount}/4`, cls: 'blue' },
+    { id: 'encyclopedia', label: 'Wiki' },
+    { id: 'library', label: 'Library' },
+    { id: 'auctions', label: 'Auctions', badge: openAuc > 0 ? `${openAuc}` : undefined, cls: 'amber' },
+    { id: 'profile', label: 'Profile' },
+    { id: 'chat', label: 'Chat' },
   ];
 
   el.innerHTML = tabs
@@ -500,19 +644,20 @@ export function renderOnboarding(el: HTMLElement, s: GameState): void {
 function computeInspectorKey(s: GameState, plotIndex: number, draft: UiDraft): string {
   const plot = s.plots[plotIndex];
   if (!plot) return 'none';
+  const devFlag = s.devMode ? 1 : 0;
   if (!plot.buildingType) {
-    if (plotIndex >= s.unlockedSlots) return `locked:${plotIndex}:${s.unlockedSlots}:${s.simBoosts}`;
-    return `empty:${plotIndex}:${draft.buildCategory}:${draft.buildSearch}`;
+    if (plotIndex >= s.unlockedSlots) return `locked:${plotIndex}:${s.unlockedSlots}:${s.simBoosts}:${devFlag}`;
+    return `empty:${plotIndex}:${draft.buildCategory}:${draft.buildSearch}:${Math.floor(getStockQty(s, 'reinforced_concrete'))}:${Math.floor(getStockQty(s, 'bricks'))}:${Math.floor(getStockQty(s, 'planks'))}:${Math.floor(getStockQty(s, 'construction_units'))}`;
   }
   if (plot.construction) {
-    return `const:${plotIndex}:${plot.buildingType}:${plot.construction.kind}:${plot.construction.targetLevel}:${s.simBoosts >= 1 ? 1 : 0}`;
+    return `const:${plotIndex}:${plot.buildingType}:${plot.construction.kind}:${plot.construction.targetLevel}:${hasEnoughBoosts(s, 1) ? 1 : 0}:${devFlag}:${draft.showBuildingMore ? 1 : 0}`;
   }
   const def = BUILDINGS[plot.buildingType];
   if (plot.production) {
-    return `prod:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${plot.production.recipeId}:${plot.production.quality}:${plot.production.batchesTotal}`;
+    return `prod:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${plot.production.recipeId}:${plot.production.quality}:${plot.production.batchesTotal}:${devFlag}:${draft.showBuildingMore ? 1 : 0}`;
   }
   if (plot.retail) {
-    return `retail:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.retail.itemId}:${plot.retail.quality}:${plot.retail.unitPrice}`;
+    return `retail:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.retail.itemId}:${plot.retail.quality}:${plot.retail.unitPrice}:${draft.showBuildingMore ? 1 : 0}`;
   }
   if (def?.isRetail) {
     const allowed = def.sellsItems;
@@ -520,13 +665,14 @@ function computeInspectorKey(s: GameState, plotIndex: number, draft: UiDraft): s
       .filter((l) => RESOURCES[l.itemId]?.retailEligible && (!allowed || allowed.includes(l.itemId)) && l.qty > 0)
       .map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}`)
       .join(',');
-    return `retail_idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${draft.retailItemKey}:${draft.retailQty}:${draft.retailPrice}:${lotsSig}`;
+    return `retail_idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${draft.retailItemKey}:${draft.retailQty}:${draft.retailPrice}:${lotsSig}:${draft.showBuildingMore ? 1 : 0}`;
   }
   const reqInputQ = Math.max(0, draft.prodQuality - 1);
   const invSig = def?.recipes
     .flatMap((r) => r.inputs.map((i) => `${i.itemId}:${Math.floor(getStockQty(s, i.itemId, reqInputQ))}`))
     .join(',');
-  return `idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${draft.prodBatches}:${draft.prodQuality}:${draft.prodInputMode}:${s.economyPhase}:${Math.floor(s.cash / 50)}:${invSig}`;
+  const soSig = plot.salesOffice ? `${plot.salesOffice.searching ? 1 : 0}:${plot.salesOffice.orders.length}:${devFlag}` : '';
+  return `idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${draft.prodBatches}:${draft.prodUnits}:${draft.prodHours}:${draft.prodMinutes}:${draft.prodQuality}:${draft.prodInputMode}:${draft.selectedRecipeId ?? ''}:${draft.showBuildingMore ? 1 : 0}:${s.economyPhase}:${Math.floor(s.cash / 50)}:${invSig}:${soSig}`;
 }
 
 function renderMapTabShell(s: GameState, draft: UiDraft): string {
@@ -566,14 +712,26 @@ function renderMapTabShell(s: GameState, draft: UiDraft): string {
 
 function updateMapTabInPlace(el: HTMLElement, s: GameState, draft: UiDraft): void {
   const builtCount = s.plots.filter((p) => p.buildingType !== null).length;
-  const subEl = el.querySelector('#campus-sub');
-  if (subEl) {
-    subEl.innerHTML = `${builtCount}/${s.unlockedSlots} Slots Built (${12 - s.unlockedSlots} Locked) · Ref. Assets: <span class="mono">${fmtMoney(getBuildingValue(s))}</span>`;
+  const subKey = `${builtCount}:${s.unlockedSlots}:${Math.round(getBuildingValue(s))}`;
+  if (subKey !== lastCampusSubText) {
+    lastCampusSubText = subKey;
+    const subEl = el.querySelector('#campus-sub');
+    if (subEl) {
+      subEl.innerHTML = `${builtCount}/${s.unlockedSlots} Slots Built (${12 - s.unlockedSlots} Locked) · Ref. Assets: <span class="mono">${fmtMoney(getBuildingValue(s))}</span>`;
+    }
   }
-  const aoEl = el.querySelector('#campus-ao-badge');
-  if (aoEl) aoEl.textContent = `AO ${getEffectiveAoPct(s).toFixed(1)}%`;
-  const seasonEl = el.querySelector('#campus-season-badge');
-  if (seasonEl) seasonEl.textContent = `Season: ${s.activeSeason.toUpperCase()}`;
+  const aoText = `AO ${getEffectiveAoPct(s).toFixed(1)}%`;
+  if (aoText !== lastCampusAoText) {
+    lastCampusAoText = aoText;
+    const aoEl = el.querySelector('#campus-ao-badge');
+    if (aoEl) aoEl.textContent = aoText;
+  }
+  const seasonText = `Season: ${s.activeSeason.toUpperCase()}`;
+  if (seasonText !== lastCampusSeasonText) {
+    lastCampusSeasonText = seasonText;
+    const seasonEl = el.querySelector('#campus-season-badge');
+    if (seasonEl) seasonEl.textContent = seasonText;
+  }
 
   const inspectorEl = el.querySelector('#plot-inspector') as HTMLElement | null;
   if (!inspectorEl) return;
@@ -630,6 +788,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
   // Empty locked plot
   if (!plot.buildingType && plotIndex >= s.unlockedSlots) {
     const boostCost = getNextSlotBoostCost(s.unlockedSlots);
+    const canUnlock = hasEnoughBoosts(s, boostCost);
     return `
       <div class="panel-header">
         <div class="panel-title">Plot #${plotIndex + 1} · Locked Slot</div>
@@ -637,14 +796,14 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
       <div class="sub-card">
         <div style="font-size:13px;">This building slot is currently locked.</div>
         <div class="panel-sub">Slots unlock automatically every 2 Company Levels, or unlock immediately with Sim Boosts (Tier costs: 50 / 100 / 500 / 500).</div>
-        <button class="btn btn-primary" ${s.simBoosts >= boostCost ? '' : 'disabled'} data-action="unlock-slot">
-          Unlock Next Plot (◆ ${boostCost})
+        <button class="btn btn-primary" ${canUnlock ? '' : 'disabled'} data-action="unlock-slot">
+          Unlock Next Plot (${s.devMode ? 'DEV ∞' : `◆ ${boostCost}`})
         </button>
       </div>
     `;
   }
 
-  // Empty unlocked plot -> Place Building catalog (opens Construction BOM modal!)
+  // Empty unlocked plot -> Place Building 2-col visual grid (Screenshot 4)
   if (!plot.buildingType) {
     const bCats: Array<'All' | BuildingCategory> = ['All', 'Production', 'Sales', 'Research', 'Seasonal', 'Recreation', 'Other'];
     const query = draft.buildSearch.trim().toLowerCase();
@@ -659,26 +818,29 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
 
     const cards =
       filtered.length === 0
-        ? `<div class="muted" style="padding:14px;text-align:center;">No facilities match "${draft.buildSearch}".</div>`
+        ? `<div class="muted" style="padding:14px;text-align:center;grid-column:1/-1;">No facilities match "${draft.buildSearch}".</div>`
         : filtered
             .map((b) => {
               const bd = getConstructionBreakdown(s, b.type, 1);
               const isBankLimit = b.type === 'bank' && s.plots.some((p) => p.buildingType === 'bank');
+              const bomCells = bd.missingItems
+                .map(
+                  (mi) => `
+                  <div class="simco-bom-cell ${mi.missing > 0 ? 'lacking' : ''}">
+                    <span>${mi.need}x</span>
+                    <img src="${getItemArtworkUrl(mi.itemId)}" alt="${mi.name}" loading="lazy" decoding="async" />
+                  </div>`
+                )
+                .join('');
               return `
-                <div class="sub-card">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                    <div class="item-cell">
-                      ${renderBuildingThumb(b, false)}
-                      <div>
-                        <div>${b.name} <span class="cat-pill">${b.category}</span></div>
-                        <div style="font-size:11px;color:var(--text-2)">${bd.costUnits} CU · ${bd.buildDurationHours}h · Ref ${fmtMoney(bd.l1ReferenceValueUsd)}${b.hasAbundance ? ' · Abundance' : ''}</div>
-                      </div>
-                    </div>
-                    <button class="btn btn-primary btn-sm" ${isBankLimit ? 'disabled' : ''} data-action="open-build-modal" data-plot="${plotIndex}" data-btype="${b.type}">
-                      ${isBankLimit ? 'Limit 1' : 'Build…'}
-                    </button>
+                <div class="simco-build-card" ${isBankLimit ? '' : `data-action="open-build-modal" data-plot="${plotIndex}" data-btype="${b.type}"`} style="${isBankLimit ? 'opacity:0.55;cursor:not-allowed;' : ''}">
+                  <div class="simco-build-art-box">
+                    ${b.hasTexture ? `<img src="${BUILDING_ARTWORK_URL}/${b.type}.png" alt="${b.name}" loading="lazy" decoding="async" />` : renderBuildingThumb(b, false)}
+                    ${b.hasAbundance ? `<span class="cat-pill" style="position:absolute;top:4px;right:4px;">Abundance</span>` : ''}
                   </div>
-                  <div style="font-size:12px;color:var(--text-1)">${b.description}</div>
+                  <div class="simco-build-name">${b.name}${isBankLimit ? ' (Limit 1)' : ''}</div>
+                  <div class="simco-build-bom">${bomCells}</div>
+                  <div class="simco-build-approx">approx. ${fmtMoney(bd.marketCostUsd)} · ${bd.buildDurationHours}h</div>
                 </div>
               `;
             })
@@ -687,23 +849,24 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
     return `
       <div class="panel-header">
         <div>
-          <div class="panel-title">Plot #${plotIndex + 1} · Place Building</div>
-          <div class="panel-sub">${BUILDING_LIST.length} facilities · Click Build… to inspect material BOM</div>
+          <div class="panel-title">Plot #${plotIndex + 1} · Construction (${BUILDING_LIST.length})</div>
+          <div class="panel-sub">Select a building to inspect BOM &amp; construct</div>
         </div>
       </div>
       <div class="filter-row">
         ${bCats.map((cat) => `<button class="btn btn-xs ${draft.buildCategory === cat ? 'btn-primary' : ''}" data-action="build-cat" data-cat="${cat}">${cat}</button>`).join('')}
       </div>
       <input type="text" class="search-input" placeholder="Search 56 buildings..." value="${draft.buildSearch.replace(/"/g, '&quot;')}" data-draft="buildSearch" />
-      <div class="scroll-list" style="max-height:430px;display:flex;flex-direction:column;gap:6px;">${cards}</div>
+      <div class="scroll-list simco-build-grid" style="max-height:460px;">${cards}</div>
     `;
   }
 
-  // Occupied building -> .panel-building header card + active job or production/retail cards
+  // Occupied building -> Sim Companies Card Header + Expandable More Menu (Screenshots 1 & 3)
   const def = BUILDINGS[plot.buildingType];
   const displayName = plot.customName ?? def.name;
   const maxLvl = def.maxLevel ?? 100;
   const hourlyWage = getEffectiveHourlyWage(s, plot);
+  const workerCount = Math.max(10, Math.round((def.wagePerHr ?? 104) * plot.level));
   const status: string = plot.construction
     ? plot.construction.kind
     : plot.production
@@ -712,6 +875,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
     ? 'selling'
     : 'idle';
   const robotCost = getRobotInstallCost(plot);
+  const isBusy = Boolean(plot.construction || plot.production || plot.retail);
 
   let bodyHtml = '';
   if (plot.construction) {
@@ -724,8 +888,8 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         <div style="font-weight:700;">${cj.kind === 'upgrading' ? `Upgrading to Level ${cj.targetLevel}` : 'Under Construction'}</div>
         <div class="progress-track" style="height:12px;"><div class="progress-fill blue" id="insp-const-bar" style="width:${pct}%"></div></div>
         <div class="mono" style="font-size:13px;">Remaining: <strong id="insp-const-eta">${fmtRemainingHrs(remHrs)}</strong></div>
-        <button class="btn-rush" ${s.simBoosts >= boostCost ? '' : 'disabled'} data-action="rush-job" data-plot="${plotIndex}">
-          RUSH FINISH (◆ ${boostCost})
+        <button class="btn-rush" ${hasEnoughBoosts(s, boostCost) ? '' : 'disabled'} data-action="rush-job" data-plot="${plotIndex}">
+          RUSH FINISH (${s.devMode ? 'DEV ∞' : `◆ ${boostCost}`})
         </button>
       </div>
     `;
@@ -734,6 +898,8 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
     const pct = so.searching ? Math.min(100, Math.round((so.searchHoursElapsed / 47) * 100)) : 0;
     const openOrders = so.orders.filter((o) => o.status === 'open');
     const searchWages = Math.round(getEffectiveHourlyWage(s, plot) * 47);
+    const soRem = Math.max(0, 47 - so.searchHoursElapsed);
+    const soBoost = Math.max(1, Math.ceil(soRem * 0.5));
     bodyHtml = `
       <div class="sub-card highlight">
         <div style="font-weight:700;">Aerospace Sales Office (${plot.level} order slot${plot.level > 1 ? 's' : ''})</div>
@@ -741,7 +907,8 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         ${
           so.searching
             ? `<div class="progress-track"><div class="progress-fill blue" style="width:${pct}%"></div></div>
-               <div class="mono" style="font-size:12px;">Searching: ${fmtRemainingHrs(Math.max(0, 47 - so.searchHoursElapsed))} remaining</div>`
+               <div class="mono" style="font-size:12px;">Searching: ${fmtRemainingHrs(soRem)} remaining</div>
+               <button class="btn-rush" ${hasEnoughBoosts(s, soBoost) ? '' : 'disabled'} data-action="rush-job" data-plot="${plotIndex}">RUSH SEARCH (${s.devMode ? 'DEV ∞' : `◆ ${soBoost}`})</button>`
             : `<button class="btn btn-primary btn-sm" ${s.cash >= searchWages ? '' : 'disabled'} data-action="so-search" data-plot="${plotIndex}">Start 47h Search (${fmtMoney(searchWages)})</button>`
         }
         ${openOrders
@@ -850,13 +1017,13 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         </div>
         <div class="progress-track" style="height:10px;"><div class="progress-fill" id="insp-prod-bar" style="width:${pct}%"></div></div>
         <div style="display:flex;justify-content:space-between;font-size:12px;">
-          <span>Batches: <strong class="mono" id="insp-prod-batches">${ord.batchesDone}/${ord.batchesTotal}</strong></span>
+          <span>${ord.targetUnits ? `Target: <strong class="mono">${ord.targetUnits.toLocaleString()} u</strong>` : `Batches: <strong class="mono" id="insp-prod-batches">${ord.batchesDone}/${ord.batchesTotal}</strong>`}</span>
           <span>ETA: <strong class="mono" id="insp-prod-eta">${fmtRemainingHrs(remHrs)}</strong></span>
           <span>Cost/u: <strong class="mono">${fmtMoney(ord.unitCostEstimate)}</strong></span>
         </div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:4px;">
-          <button class="btn-rush" ${s.simBoosts >= boostCost ? '' : 'disabled'} data-action="rush-job" data-plot="${plotIndex}">
-            RUSH FINISH (◆ ${boostCost})
+          <button class="btn-rush" ${hasEnoughBoosts(s, boostCost) ? '' : 'disabled'} data-action="rush-job" data-plot="${plotIndex}">
+            RUSH FINISH (${s.devMode ? 'DEV ∞' : `◆ ${boostCost}`})
           </button>
           <button class="btn btn-danger btn-sm" data-action="cancel-prod" data-plot="${plotIndex}">Cancel</button>
         </div>
@@ -873,23 +1040,82 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
       ? `<div class="sub-card warn-card" style="font-size:11px;margin-bottom:6px;">Launch Pad rule: Max level 10, max queue 48h.</div>`
       : '';
 
-    const recipesHtml = def.recipes
+    const levelScale = Math.max(1, plot.level);
+    const targetTimeHrs = Math.max(0.05, (draft.prodHours || 0) + (draft.prodMinutes || 0) / 60);
+    const activeRecipeId = def.recipes.some((r) => r.id === draft.selectedRecipeId)
+      ? draft.selectedRecipeId!
+      : def.recipes[0]?.id ?? '';
+
+    // Sim Companies 2-column selectable product tiles (Screenshot 1)
+    const productTilesHtml =
+      def.recipes.length > 0
+        ? `
+          <div class="simco-prod-section-hdr">SELECT A PRODUCT TO PRODUCE</div>
+          <div class="simco-prod-grid">
+            ${def.recipes
+              .map((rec) => {
+                const outDef = RESOURCES[rec.outputId];
+                if (!outDef) return '';
+                const isSel = rec.id === activeRecipeId;
+                return `
+                  <button class="simco-prod-tile ${isSel ? 'selected' : ''}" data-action="select-recipe" data-recipe="${rec.id}">
+                    <span class="simco-prod-qty">+${rec.outputQty.toLocaleString()}</span>
+                    <div class="simco-prod-img-wrap">
+                      <img class="simco-prod-img" src="${getItemArtworkUrl(rec.outputId)}" alt="${outDef.name}" loading="lazy" decoding="async" />
+                    </div>
+                    <div class="simco-prod-footer">${outDef.name}</div>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : '';
+
+    const orderedRecipes = [...def.recipes].sort((a, b) => (a.id === activeRecipeId ? -1 : b.id === activeRecipeId ? 1 : 0));
+    const recipesHtml = orderedRecipes
       .map((rec) => {
         const outDef = RESOURCES[rec.outputId];
         if (!outDef) return '';
+        const isSel = rec.id === activeRecipeId;
         const maxQ = isForest ? 12 : (s.qualityUnlocks[rec.outputId] ?? 0);
         const useQ = Math.min(draft.prodQuality, maxQ);
         const requiredInputQ = useQ >= 1 ? useQ - 1 : 0;
         const effSpeed = getEffectiveProductionSpeed(s, plot, rec.outputId);
         const modPct = getItemSpeedModifierPct(s, rec.outputId);
-        const baseBatchHrs = isForest ? round2(rec.hoursPerBatch * (1 + useQ * 0.25)) : rec.hoursPerBatch;
-        const batchHrsEff = baseBatchHrs / Math.max(0.2, effSpeed);
-        const maxByQueueRaw = Math.max(1, Math.floor(maxQueueHrs / Math.max(0.05, batchHrsEff)));
-        const maxByQueue = plot.buildingType === 'launch_pad' ? Math.min(30, maxByQueueRaw) : maxByQueueRaw;
-        const batches = Math.max(1, Math.min(maxByQueue, draft.prodInputMode === 'hours' ? Math.max(1, Math.floor(draft.prodBatches / Math.max(0.05, batchHrsEff))) : draft.prodBatches));
-        const totalOut = Math.max(1, Math.round(rec.outputQty * plot.level * batches));
-        const wage = Math.max(1, Math.round(hourlyWage * baseBatchHrs * batches));
-        const estHrs = batches * batchHrsEff;
+        const baseBatchHrsRaw = isForest ? round2(rec.hoursPerBatch * (1 + useQ * 0.25)) : rec.hoursPerBatch;
+        // Level 2+ cuts batch time by 1/level (e.g., 2h -> 1h at Lv.2)
+        const levelBatchHrs = baseBatchHrsRaw / levelScale;
+        const batchHrsEff = levelBatchHrs / Math.max(0.2, effSpeed);
+        const ratePerHr = (rec.outputQty / baseBatchHrsRaw) * levelScale * effSpeed;
+
+        const maxUnitsByQueue = Math.max(1, Math.floor(ratePerHr * maxQueueHrs));
+        const maxBatchesByQueueRaw = Math.max(1, Math.floor(maxQueueHrs / Math.max(0.02, batchHrsEff)));
+        const maxBatchesByQueue = plot.buildingType === 'launch_pad' ? Math.min(30, maxBatchesByQueueRaw) : maxBatchesByQueueRaw;
+
+        let batches = 1;
+        let totalOut = 1;
+        let batchRatio = 1;
+        let targetUnitsAttr = '';
+
+        if (draft.prodInputMode === 'units') {
+          totalOut = Math.max(1, Math.min(maxUnitsByQueue, Math.round(draft.prodUnits || 1)));
+          batchRatio = totalOut / Math.max(0.01, rec.outputQty);
+          targetUnitsAttr = `data-units="${totalOut}"`;
+        } else if (draft.prodInputMode === 'hours') {
+          const cappedHrs = Math.min(maxQueueHrs, targetTimeHrs);
+          totalOut = Math.max(1, Math.floor(ratePerHr * cappedHrs));
+          batchRatio = totalOut / Math.max(0.01, rec.outputQty);
+          targetUnitsAttr = `data-units="${totalOut}"`;
+        } else {
+          batches = Math.max(1, Math.min(maxBatchesByQueue, Math.floor(draft.prodBatches || 1)));
+          totalOut = Math.max(1, Math.round(rec.outputQty * batches));
+          batchRatio = batches;
+        }
+
+        const totalBaseHours = levelBatchHrs * batchRatio;
+        const wage = Math.max(1, Math.round(hourlyWage * totalBaseHours));
+        const estHrs = totalBaseHours / Math.max(0.2, effSpeed);
 
         let canProduce = s.cash >= wage && estHrs <= maxQueueHrs + 0.05;
         const inpPills = rec.inputs
@@ -897,7 +1123,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
             const need =
               plot.buildingType === 'general_contractor' && inp.itemId === 'bulldozers'
                 ? Math.max(1, Math.ceil(totalOut * 0.125))
-                : Math.max(1, Math.ceil(inp.qty * plot.level * batches));
+                : Math.max(1, Math.ceil(inp.qty * batchRatio));
             const have = getStockQty(s, inp.itemId, requiredInputQ);
             if (have < need) canProduce = false;
             const qSuffix = requiredInputQ > 0 ? ` (Q${requiredInputQ}+)` : '';
@@ -906,7 +1132,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
           .join('');
 
         return `
-          <div class="well-production">
+          <div class="well-production" style="${isSel ? 'border-color:var(--primary-blue);box-shadow:0 0 0 1px var(--primary-blue);' : ''}">
             <div class="description">
               <div class="item-cell">
                 <span class="item-ico">${resourceIconSvg(rec.outputId)}</span>
@@ -915,9 +1141,10 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
                 ${modPct !== 0 ? `<span class="mod-chip ${modPct > 0 ? 'pos' : 'neg'}">${modPct > 0 ? '+' : ''}${modPct}% Event</span>` : ''}
               </div>
               <div style="font-size:11px;color:var(--text-2);">
-                Rate: <strong class="mono">${((rec.outputQty / baseBatchHrs) * plot.level * effSpeed).toFixed(1)} u/hr</strong> ·
+                Rate: <strong class="mono">${ratePerHr.toFixed(1)} u/hr</strong> ·
                 Wages: <strong class="mono">${fmtMoney(wage)}</strong> ·
-                Duration: <strong class="mono">${estHrs.toFixed(1)}h</strong>
+                Est. Time: <strong class="mono">${fmtShortHm(estHrs)}</strong>
+                ${plot.level >= 2 && draft.prodInputMode === 'qty' ? ` <span class="pos">(Lv.${plot.level} speed)</span>` : ''}
               </div>
               <div>${inpPills || `<span class="pos" style="font-size:11px;">No raw inputs required</span>`}</div>
             </div>
@@ -928,12 +1155,12 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
                 <button class="btn btn-xs" data-action="step-prod-q" data-delta="1">+</button>
               </div>
               <div style="display:flex;gap:3px;justify-content:center;">
-                <button class="btn btn-xs" data-action="set-prod-preset" data-mode="hours" data-val="24">24h</button>
-                <button class="btn btn-xs" data-action="set-prod-preset" data-mode="hours" data-val="48">48h</button>
-                <button class="btn btn-xs" data-action="set-prod-preset" data-mode="qty" data-val="${Math.min(20, maxByQueue)}">Max</button>
+                <button class="btn btn-xs" data-action="set-prod-preset" data-mode="hours" data-val="1">1h</button>
+                <button class="btn btn-xs" data-action="set-prod-preset" data-mode="hours" data-val="8">8h</button>
+                <button class="btn btn-xs" data-action="set-prod-preset" data-mode="hours" data-val="${Math.min(24, maxQueueHrs)}">${Math.min(24, maxQueueHrs)}h</button>
               </div>
-              <button class="btn btn-primary btn-sm" ${canProduce ? '' : 'disabled'} data-action="start-prod" data-plot="${plotIndex}" data-recipe="${rec.id}" data-quality="${useQ}" data-batches="${batches}">
-                Produce +${totalOut}
+              <button class="btn btn-success btn-sm" ${canProduce ? '' : 'disabled'} data-action="start-prod" data-plot="${plotIndex}" data-recipe="${rec.id}" data-quality="${useQ}" data-batches="${batches}" ${targetUnitsAttr}>
+                Produce +${totalOut.toLocaleString()}
               </button>
             </div>
           </div>
@@ -943,48 +1170,73 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
 
     bodyHtml = `
       ${specialNote}
-      <div class="form-row">
-        <div class="field">
-          <label>${draft.prodInputMode === 'hours' ? 'Target Duration (Hours)' : 'Batch Count'}</label>
-          <input type="number" min="1" max="48" value="${draft.prodBatches}" data-draft="prodBatches" />
+      ${productTilesHtml}
+      <div style="display:flex;gap:4px;margin-bottom:6px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+        <div style="display:flex;gap:4px;">
+          <button class="btn btn-xs ${draft.prodInputMode === 'units' ? 'btn-primary' : ''}" data-action="set-prod-mode" data-mode="units">Products Needed</button>
+          <button class="btn btn-xs ${draft.prodInputMode === 'hours' ? 'btn-primary' : ''}" data-action="set-prod-mode" data-mode="hours">Hours &amp; Mins</button>
+          <button class="btn btn-xs ${draft.prodInputMode === 'qty' ? 'btn-primary' : ''}" data-action="set-prod-mode" data-mode="qty">Batches</button>
         </div>
-        <div class="field" style="max-width:110px;">
-          <label>Input Mode</label>
-          <select data-draft="prodInputMode">
-            <option value="qty" ${draft.prodInputMode === 'qty' ? 'selected' : ''}>Batches</option>
-            <option value="hours" ${draft.prodInputMode === 'hours' ? 'selected' : ''}>Hours</option>
-          </select>
-        </div>
-        <div class="field" style="max-width:110px;">
-          <label>Queue Limit</label>
-          <div class="mono" style="padding:6px 0;font-size:12px;">${maxQueueHrs}h max</div>
-        </div>
+        <span class="mono" style="font-size:11px;color:var(--text-2);">Max ${maxQueueHrs}h</span>
       </div>
-      <div class="scroll-list" style="max-height:400px;display:flex;flex-direction:column;gap:8px;">${recipesHtml}</div>
+      <div class="form-row">
+        ${
+          draft.prodInputMode === 'units'
+            ? `<div class="field">
+                <label>Products Needed (Units)</label>
+                <input type="number" min="1" max="50000" value="${draft.prodUnits}" data-draft="prodUnits" />
+              </div>`
+            : draft.prodInputMode === 'hours'
+            ? `<div class="field">
+                <label>Hours</label>
+                <input type="number" min="0" max="${maxQueueHrs}" value="${draft.prodHours}" data-draft="prodHours" />
+              </div>
+              <div class="field">
+                <label>Minutes</label>
+                <input type="number" min="0" max="59" value="${draft.prodMinutes}" data-draft="prodMinutes" />
+              </div>`
+            : `<div class="field">
+                <label>Batch Count (1 batch = ${levelScale}× faster @ Lv.${levelScale})</label>
+                <input type="number" min="1" max="48" value="${draft.prodBatches}" data-draft="prodBatches" />
+              </div>`
+        }
+      </div>
+      <div class="scroll-list" style="max-height:360px;display:flex;flex-direction:column;gap:8px;">${recipesHtml}</div>
     `;
   }
 
   return `
-    <div class="panel-building">
-      ${renderBuildingThumb(def, true)}
-      <div class="panel-building-meta">
-        <div class="panel-building-title-row">
-          <span class="panel-title">${displayName}</span>
-          <button class="btn btn-xs" data-action="open-rename-modal" data-plot="${plotIndex}" title="Rename building">✎</button>
-          <span class="level-pill">Lv ${plot.level}</span>
-          <span class="status-pill ${status}">${status}</span>
+    <div class="simco-bldg-card">
+      <div class="simco-bldg-top">
+        <div style="flex:1;min-width:0;">
+          <div class="simco-sq-toolbar">
+            <button class="simco-sq-btn" data-action="toggle-building-more" title="More Building Actions">•••</button>
+            <button class="simco-sq-btn" ${isBusy || plot.level >= maxLvl ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}" title="Upgrade Building">↑</button>
+            <button class="simco-sq-btn" data-action="open-rename-modal" data-plot="${plotIndex}" title="Rename Building">✎</button>
+            <button class="simco-sq-btn" ${isBusy ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="Scrap Building">🗑</button>
+          </div>
+          <button class="wiki-link" style="font-size:12px;" data-action="enc-open-building" data-building="${def.type}">? Encyclopedia</button>
+          <div class="simco-bldg-title">${displayName} <span class="status-pill ${status}" style="vertical-align:middle;">${status}</span></div>
+          <div class="simco-bldg-level">LEVEL ${plot.level} · SLOT #${plotIndex + 1}</div>
         </div>
-        <div class="panel-sub" style="margin-top:3px;">
-          Plot #${plotIndex + 1} · Wage: <span class="mono">${fmtMoney(hourlyWage)}/hr</span> · AO: <span class="mono">${getEffectiveAoPct(s).toFixed(1)}%</span>
-          ${typeof plot.abundance === 'number' ? ` · Abundance: <strong class="mono ${plot.abundance >= 0.85 ? 'pos' : plot.abundance < 0.45 ? 'neg' : 'warn'}">${(plot.abundance * 100).toFixed(1)}%</strong>` : ''}
-        </div>
-        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;">
-          <button class="btn btn-primary btn-sm" ${plot.construction || plot.production || plot.retail || plot.level >= maxLvl ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}">
-            ${plot.level >= maxLvl ? 'Max Lv' : `Upgrade Lv.${plot.level + 1}…`}
-          </button>
-          ${def.eligibleForRobots ? `<button class="btn btn-sm ${plot.hasRobots ? 'btn-success' : ''}" data-action="toggle-robots" data-plot="${plotIndex}">${plot.hasRobots ? 'Robots ON (-3%)' : plot.robotsInstalled ? 'Robots OFF (Installed)' : `Robots (${fmtMoney(robotCost)})`}</button>` : ''}
-          <button class="btn btn-danger btn-sm" ${plot.construction || plot.production || plot.retail ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="Scrap and recover Q0 construction materials">Scrap</button>
-        </div>
+        ${def.hasTexture ? `<img class="simco-bldg-art" src="${BUILDING_ARTWORK_URL}/${def.type}.png" alt="${def.name}" loading="lazy" decoding="async" />` : renderBuildingThumb(def, true)}
+      </div>
+      ${
+        draft.showBuildingMore
+          ? `<div class="simco-more-list">
+              <button class="simco-more-row" data-action="toggle-building-more"><span>⚙</span><span>Control / Production</span></button>
+              ${def.eligibleForRobots ? `<button class="simco-more-row" data-action="toggle-robots" data-plot="${plotIndex}"><span>🤖</span><span>${plot.hasRobots ? 'Robots ON (-3% wages)' : plot.robotsInstalled ? 'Enable Robots' : `Install Robots (${fmtMoney(robotCost)})`}</span></button>` : ''}
+              <button class="simco-more-row" data-action="open-rename-modal" data-plot="${plotIndex}"><span>✎</span><span>Rename</span></button>
+              <button class="simco-more-row" ${isBusy || plot.level >= maxLvl ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}"><span>↑</span><span>${plot.level >= maxLvl ? 'Max Level' : `Upgrade to Level ${plot.level + 1}`}</span></button>
+              <button class="simco-more-row" data-action="enc-open-building" data-building="${def.type}"><span>?</span><span>Open Encyclopedia</span></button>
+              <button class="simco-more-row danger" ${isBusy ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}"><span>🗑</span><span>Scrap Building</span></button>
+            </div>`
+          : ''
+      }
+      <div class="simco-bldg-stats">
+        Wages: <strong class="mono">${fmtMoney(hourlyWage)}/h</strong><br/>
+        Workers: <strong class="mono">${workerCount.toLocaleString()}</strong> · Admin overhead: <strong class="mono">${getEffectiveAoPct(s).toFixed(1)}%</strong>
+        ${typeof plot.abundance === 'number' ? `<br/>Abundance: <strong class="mono ${plot.abundance >= 0.85 ? 'pos' : plot.abundance < 0.45 ? 'neg' : 'warn'}">${(plot.abundance * 100).toFixed(1)}%</strong>` : ''}
       </div>
     </div>
     ${bodyHtml}
@@ -1084,11 +1336,12 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
   const invVal = getInventoryValue(s);
   const query = draft.whSearch.trim().toLowerCase();
 
-  type WhCardRow = { itemId: ResourceId; quality: number; qty: number; avgCost: number; category: ResourceCategory };
+  type WhCardRow = { itemId: ResourceId; quality: number; qty: number; avgCost: number; category: ResourceCategory; isBlocked?: boolean; isLocked?: boolean; displayOnProfile?: boolean };
   const ownedRows: WhCardRow[] = s.inventory
     .filter((l) => {
       const def = RESOURCES[l.itemId];
       if (!def) return false;
+      if (draft.whShowBlockedOnly && !l.isBlocked) return false;
       if (draft.whCategory !== 'all' && def.category !== draft.whCategory) return false;
       if (query && !def.name.toLowerCase().includes(query)) return false;
       return true;
@@ -1134,12 +1387,14 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
                 const key = `${row.itemId}:${row.quality}`;
                 const selected = draft.whSelectedKey === key;
                 const locked = isInventoryLocked(s, row.itemId, row.quality);
+                const isBlocked = Boolean(row.isBlocked);
+                const showcased = Boolean(row.displayOnProfile);
                 return `
                   <div class="wh-tile ${row.qty <= 0 ? 'empty' : ''} ${selected ? 'selected' : ''}" data-action="wh-select-card" data-key="${key}">
                     ${row.quality > 0 ? `<span class="wh-tile-q">${qualityStars(row.quality)}</span>` : ''}
-                    ${locked ? `<span class="wh-tile-q" style="right:4px;left:auto;background:var(--warning-bg);color:#111;">🔒</span>` : ''}
+                    ${isBlocked || locked || showcased ? `<span class="wh-tile-q" style="right:4px;left:auto;background:var(--warning-bg);color:#111;">${isBlocked ? '⛔' : ''}${locked ? '🔒' : ''}${showcased ? '★' : ''}</span>` : ''}
                     <div class="wh-tile-top">
-                      <img class="wh-tile-img" src="${ITEM_ARTWORK_URL}/${encodeURIComponent(row.itemId)}.png" alt="${def.name}" loading="lazy" />
+                      <img class="wh-tile-img" src="${getItemArtworkUrl(row.itemId)}" alt="${def.name}" loading="lazy" decoding="async" />
                       <div class="wh-tile-stats">
                         <div class="wh-tile-cost">${row.qty > 0 ? fmtMoney(row.avgCost) : fmtMoney(getSpotPrice(s, row.itemId, 0))}</div>
                         <div class="wh-tile-qty">${row.qty > 0 ? Math.floor(row.qty).toLocaleString() : '0'}</div>
@@ -1185,13 +1440,16 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
       const trHave = Math.floor(getStockQty(s, 'transport', 0));
       const blocked = NON_EXCHANGEABLE_ITEMS.has(selItem);
       const locked = isInventoryLocked(s, selItem, selQ);
+      const selLotObj = s.inventory.find((l) => l.itemId === selItem && l.quality === selQ);
+      const lotBlocked = Boolean(selLotObj?.isBlocked);
+      const lotShowcased = Boolean(selLotObj?.displayOnProfile);
       inlineMarketHtml = `
         <div class="warehouse-market">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
             <div class="item-cell">
               <span class="item-ico item-ico-lg">${resourceIconSvg(selItem, 40)}</span>
               <div>
-                <div style="font-size:15px;">${def.name} <span class="q-badge q${selQ}">${qualityStars(selQ)} Q${selQ}</span> ${blocked ? '<span class="mod-chip neg">Sales Office Only</span>' : ''} ${locked ? '<span class="mod-chip neg">🔒 Locked</span>' : ''}</div>
+                <div style="font-size:15px;"><button class="wiki-link" data-action="enc-open-item" data-item="${selItem}">${def.name}</button> <span class="q-badge q${selQ}">${qualityStars(selQ)} Q${selQ}</span> ${blocked ? '<span class="mod-chip neg">Sales Office Only</span>' : ''} ${lotBlocked ? '<span class="mod-chip neg">⛔ Blocked</span>' : ''} ${locked ? '<span class="mod-chip neg">🔒 Locked</span>' : ''} ${lotShowcased ? '<span class="mod-chip pos">★ Profile</span>' : ''}</div>
                 <div class="panel-sub">Owned: <strong class="mono">${lotQty}</strong> · Spot: <strong class="mono">${fmtMoney(spot)}</strong> · Transport: <strong class="mono">${trUnits}</strong> (have ${trHave})</div>
               </div>
             </div>
@@ -1199,12 +1457,14 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
               <div class="input-group">
                 <input type="number" min="1" value="${qty}" data-draft="whSellQty" title="Quantity" />
                 <input type="number" min="0.05" step="0.05" value="${price.toFixed(2)}" data-draft="whSellPrice" title="Unit Price" />
-                <button class="btn btn-primary" ${lotQty >= qty && !blocked && !locked ? '' : 'disabled'} data-action="wh-sell-exchange" data-item="${selItem}" data-quality="${selQ}">Sell on Exchange</button>
+                <button class="btn btn-primary" ${lotQty >= qty && !blocked && !locked && !lotBlocked ? '' : 'disabled'} data-action="wh-sell-exchange" data-item="${selItem}" data-quality="${selQ}">Sell on Exchange</button>
               </div>
-              <button class="btn btn-amber" ${lotQty >= qty && !locked ? '' : 'disabled'} data-action="quick-b2b" data-item="${selItem}" data-quality="${selQ}" data-qty="${qty}">Contract</button>
-              <button class="btn btn-xs ${locked ? 'btn-amber' : ''}" data-action="toggle-inv-lock" data-item="${selItem}" data-quality="${selQ}" title="Lock/Unlock item against accidental sale">${locked ? '🔒 Unlock' : '🔓 Lock'}</button>
+              <button class="btn btn-amber" ${lotQty >= qty && !locked && !lotBlocked ? '' : 'disabled'} data-action="quick-b2b" data-item="${selItem}" data-quality="${selQ}" data-qty="${qty}">Contract</button>
+              <button class="btn btn-xs ${lotBlocked ? 'btn-danger' : ''}" data-action="wh-toggle-block" data-item="${selItem}" data-quality="${selQ}" title="Block from production, retail, contracts, and sales">${lotBlocked ? '⛔ Unblock' : '🛡 Block'}</button>
+              <button class="btn btn-xs ${locked ? 'btn-amber' : ''}" data-action="wh-toggle-lock" data-item="${selItem}" data-quality="${selQ}" title="Lock against accidental sale (still allows production)">${locked ? '🔒 Unlock' : '🔓 Lock'}</button>
+              <button class="btn btn-xs ${lotShowcased ? 'btn-success' : ''}" data-action="wh-toggle-showcase" data-item="${selItem}" data-quality="${selQ}" title="Showcase on Company Profile">${lotShowcased ? '★ Featured' : '☆ Showcase'}</button>
               <button class="btn btn-xs" data-action="wh-goto-market" data-item="${selItem}" title="Open on Exchange">⇄ Market</button>
-              <button class="btn btn-xs" data-action="wh-goto-enc" data-item="${selItem}" title="Encyclopedia">?</button>
+              <button class="btn btn-xs" data-action="enc-open-item" data-item="${selItem}" title="Open in Wiki">Wiki</button>
             </div>
           </div>
           <div style="font-size:12px;color:var(--text-2);">
@@ -1223,9 +1483,14 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
           <div class="panel-title">Warehouse</div>
           <div class="panel-sub">${s.inventory.length} Owned SKUs · Valuation: <strong class="mono pos">${fmtMoney(invVal)}</strong> · Transport: <strong class="mono">${Math.floor(getStockQty(s, 'transport', 0))}</strong></div>
         </div>
-        <button class="btn btn-sm ${draft.whShowAll ? 'btn-primary' : ''}" data-action="wh-toggle-show-all">
-          ${draft.whShowAll ? 'Show all (On)' : 'Show all'}
-        </button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm ${draft.whShowBlockedOnly ? 'btn-danger' : ''}" data-action="wh-toggle-blocked-only">
+            ${draft.whShowBlockedOnly ? 'Blocked Only (On)' : 'Blocked Only'}
+          </button>
+          <button class="btn btn-sm ${draft.whShowAll ? 'btn-primary' : ''}" data-action="wh-toggle-show-all">
+            ${draft.whShowAll ? 'Show all (On)' : 'Show all'}
+          </button>
+        </div>
       </div>
       <div class="filter-row">
         ${MARKET_CATS.map((c) => `<button class="btn btn-xs ${draft.whCategory === c.id ? 'btn-primary' : ''}" data-action="wh-cat" data-cat="${c.id}">${c.label}</button>`).join('')}
@@ -1327,7 +1592,56 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
       })()
     : '';
 
+  const tickerItems = ['oranges', 'apples', 'transport', 'power', 'water', 'seeds', 'reinforced_concrete', 'bricks', 'planks', 'steel', 'chips', 'petrol']
+    .filter((id) => Boolean(RESOURCES[id] && s.market[id]))
+    .map((id) => {
+      const m = s.market[id];
+      const up = m.price >= m.prevPrice;
+      return `
+        <button class="simco-ticker-chip" data-action="select-market-item" data-item="${id}" title="${RESOURCES[id].name}">
+          <img src="${getItemArtworkUrl(id)}" alt="${RESOURCES[id].name}" loading="lazy" decoding="async" />
+          <span data-mkt-price="${id}">${fmtMoney(m.price)}</span>
+          <span class="${up ? 'pos' : 'neg'}">${up ? '↑' : '↓'}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const groupedGridHtml = (() => {
+    if (items.length === 0) {
+      return `<div class="muted" style="text-align:center;padding:18px;">No commodities match "${draft.marketSearch}".</div>`;
+    }
+    const groups = new Map<string, typeof items>();
+    for (const r of items) {
+      const label = MARKET_CATS.find((c) => c.id === r.category)?.label ?? r.category;
+      const list = groups.get(label) ?? [];
+      list.push(r);
+      groups.set(label, list);
+    }
+    return [...groups.entries()]
+      .map(
+        ([catLabel, list]) => `
+        <div class="simco-mkt-cat-title">${catLabel}</div>
+        <div class="simco-mkt-grid">
+          ${list
+            .map((r) => {
+              const m = s.market[r.id];
+              const up = m.price >= m.prevPrice;
+              return `
+                <button class="simco-mkt-tile ${r.id === selId ? 'selected' : ''}" data-action="select-market-item" data-item="${r.id}" title="${r.name}">
+                  <img src="${getItemArtworkUrl(r.id)}" alt="${r.name}" loading="lazy" decoding="async" />
+                  <div class="simco-mkt-tile-price"><span data-mkt-price="${r.id}">${fmtMoney(m.price)}</span> <span class="${up ? 'pos' : 'neg'}">${up ? '↑' : '↓'}</span></div>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>`
+      )
+      .join('');
+  })();
+
   return `
+    <div class="simco-ticker-bar" aria-label="Exchange Price Ticker">${tickerItems}</div>
     <div class="split-2">
       <section class="panel">
         <div class="panel-header">
@@ -1335,16 +1649,24 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
             <div class="panel-title">Exchange / Market</div>
             <div class="panel-sub">${items.length} of ${RESOURCE_LIST.length} commodities</div>
           </div>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-xs ${draft.marketViewMode === 'grid' ? 'btn-primary' : ''}" data-action="market-view" data-mode="grid">Tiles</button>
+            <button class="btn btn-xs ${draft.marketViewMode === 'table' ? 'btn-primary' : ''}" data-action="market-view" data-mode="table">Table</button>
+          </div>
         </div>
         <div class="filter-row">
           ${MARKET_CATS.map((c) => `<button class="btn btn-xs ${draft.marketCategory === c.id ? 'btn-primary' : ''}" data-action="market-cat" data-cat="${c.id}">${c.label}</button>`).join('')}
         </div>
         <input type="text" class="search-input" placeholder="Search commodities..." value="${draft.marketSearch.replace(/"/g, '&quot;')}" data-draft="marketSearch" />
         <div class="table-wrap scroll-list market-scroll" data-scroll-id="market-list" style="max-height:470px;">
-          <table>
-            <thead><tr><th>Commodity</th><th>Q0 Spot</th><th>1h Chg</th><th>Owned</th></tr></thead>
-            <tbody>${listRows}</tbody>
-          </table>
+          ${
+            draft.marketViewMode === 'grid'
+              ? groupedGridHtml
+              : `<table>
+                  <thead><tr><th>Commodity</th><th>Q0 Spot</th><th>1h Chg</th><th>Owned</th></tr></thead>
+                  <tbody>${listRows}</tbody>
+                </table>`
+          }
         </div>
       </section>
 
@@ -1353,12 +1675,12 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           <div class="item-cell">
             <span class="item-ico item-ico-lg">${resourceIconSvg(selId, 40)}</span>
             <div>
-              <div class="panel-title">${selDef.name}</div>
+              <div class="panel-title"><button class="wiki-link" data-action="enc-open-item" data-item="${selId}">${selDef.name}</button></div>
               <div class="panel-sub">Vol: <span class="mono">${selEntry.volume24h.toLocaleString()}</span> · Transport: <span class="mono">${selDef.transportPerUnit}/u</span> · Fee: <span class="mono">${(feeRate * 100).toFixed(2)}%</span></div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
-            <button class="btn btn-xs" data-action="wh-goto-enc" data-item="${selId}">Encyclopedia</button>
+            <button class="btn btn-xs" data-action="enc-open-item" data-item="${selId}">Wiki</button>
             <div style="text-align:right;">
               <div class="mono" style="font-size:17px;font-weight:700;">${fmtMoney(unitPrice)}</div>
               <div class="mono ${pctChange >= 0 ? 'pos' : 'neg'}" style="font-size:11px;">${pctChange >= 0 ? '+' : ''}${pctChange.toFixed(2)}%</div>
@@ -1402,15 +1724,15 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
             Sell Transport: <strong class="mono">${trNeed}</strong> (have ${Math.floor(getStockQty(s, 'transport', 0))}) ·
             Break-Even: <strong class="mono">${fmtMoney(getExchangeBreakEvenPrice(s, selId, unitPrice))}</strong> Exch / <strong class="mono">${fmtMoney(getContractBreakEvenPrice(s, selId, unitPrice))}</strong> Ctr
           </div>
-          ${NON_EXCHANGEABLE_ITEMS.has(selId) ? `<div class="mod-chip neg" style="margin-bottom:6px;">Aerospace end product — sell via Sales Office or Contracts only</div>` : ''}
+          ${NON_EXCHANGEABLE_ITEMS.has(selId) ? `<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;"><span class="mod-chip neg">Aerospace end product — sell via Sales Office or Contracts only</span><button class="btn btn-xs btn-primary" data-action="jump-sales-office">Go to Sales Office</button></div>` : ''}
           ${lockedSel ? `<div class="mod-chip neg" style="margin-bottom:6px;">🔒 Lot Q${selQ} is locked in Warehouse</div>` : ''}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <button class="btn btn-primary" ${s.cash >= buyTotal && !NON_EXCHANGEABLE_ITEMS.has(selId) ? '' : 'disabled'} data-action="market-buy">Buy · ${fmtMoney(buyTotal)}</button>
             <button class="btn btn-amber" ${ownedQ >= qty && !NON_EXCHANGEABLE_ITEMS.has(selId) && !lockedSel ? '' : 'disabled'} data-action="market-sell">Sell · ${fmtMoney(sellTotal)}</button>
           </div>
           <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span class="panel-sub">Limit Buy Orders unlock Lv.${BUY_ORDER_UNLOCK_LEVEL} (◆ 1 Boost)</span>
-            <button class="btn btn-xs" ${s.playerLevel >= BUY_ORDER_UNLOCK_LEVEL && !NON_EXCHANGEABLE_ITEMS.has(selId) ? '' : 'disabled'} data-action="place-buy-order" data-item="${selId}" data-quality="${selQ}">Post Buy Order</button>
+            <span class="panel-sub">Limit Buy Orders unlock Lv.${BUY_ORDER_UNLOCK_LEVEL} (${s.devMode ? 'DEV ∞' : '◆ 1 Boost'})</span>
+            <button class="btn btn-xs" ${s.playerLevel >= BUY_ORDER_UNLOCK_LEVEL && hasEnoughBoosts(s, 1) && !NON_EXCHANGEABLE_ITEMS.has(selId) ? '' : 'disabled'} data-action="place-buy-order" data-item="${selId}" data-quality="${selQ}">Post Buy Order</button>
           </div>
         </div>
 
@@ -1436,9 +1758,12 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
   const subTabs: Array<{ id: HqSubTab; label: string }> = [
     { id: 'overview', label: 'Overview & CV Chart' },
     { id: 'accounting', label: 'Accounting' },
+    { id: 'transactions', label: `Transactions (${(s.transactions ?? []).length})` },
+    { id: 'statements', label: 'Statements' },
     { id: 'bonds', label: `Bonds (${getCreditRating(s).rating})` },
     { id: 'rd', label: 'R&D & Patents' },
     { id: 'economy', label: 'Economy & Modifiers' },
+    { id: 'achievements', label: 'Achievements' },
   ];
 
   const tabsBar = `<div class="sub-tabs">${subTabs.map((t) => `<button class="sub-tab ${s.selectedHqSubTab === t.id ? 'active' : ''}" data-action="hq-sub" data-sub="${t.id}">${t.label}</button>`).join('')}</div>`;
@@ -1490,6 +1815,7 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-sm" data-action="toggle-theme">Theme: ${s.theme === 'dark' ? 'Dark' : 'Light'}</button>
             <button class="btn btn-sm" data-action="switch-realm" data-realm="${s.realm === 0 ? 1 : 0}">Switch to Realm ${s.realm === 0 ? 1 : 0}</button>
+            <button class="btn btn-sm ${s.devMode ? 'btn-success' : ''}" data-action="toggle-dev-mode">Dev Mode (∞ Boosts): ${s.devMode ? 'ON' : 'OFF'}</button>
           </div>
         </div>
       </div>
@@ -1538,13 +1864,23 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
         </div>
       </div>
     `;
+  } else if (s.selectedHqSubTab === 'transactions') {
+    body = renderHqTransactionsSubTab(s, draft);
+  } else if (s.selectedHqSubTab === 'statements') {
+    body = renderHqStatementsSubTab(s);
+  } else if (s.selectedHqSubTab === 'achievements') {
+    body = renderHqAchievementsSubTab(s);
   } else if (s.selectedHqSubTab === 'bonds') {
     const cr = getCreditRating(s);
     const bv = getBuildingValue(s);
-    const maxIssue = Math.max(0, Math.floor((bv * 0.65) / 5000) * 5000);
+    const maxIssue = Math.max(0, Math.floor((bv * 0.65) / 1000) * 1000);
     const debt = getBondsSoldTotal(s);
     const assets = getBondsPurchasedTotal(s);
     const unlocked = s.playerLevel >= BONDS_UNLOCK_LEVEL;
+    const custAmt = Math.max(1000, draft.bondCustomPrincipal || 5000);
+    const custRate = draft.bondCustomRatePct || cr.fairRatePct;
+    const custMat = draft.bondCustomMaturityDays || 14;
+    const dailyCouponEst = round2(custAmt * (custRate / 100));
     body = `
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">Credit Rating</div><div class="kpi-value">${cr.rating}</div><div class="panel-sub">Fair rate ${cr.fairRatePct}%/day · Rec. ${(cr.recoveryPct * 100).toFixed(0)}%</div></div>
@@ -1555,31 +1891,51 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
       ${!unlocked ? `<div class="sub-card warn-card">Corporate Bonds unlock at Company Level ${BONDS_UNLOCK_LEVEL}. Current: Lv.${s.playerLevel}.</div>` : `
         <div class="split-2">
           <div class="sub-card">
-            <strong>Issue Your Bonds ($5k increments)</strong>
-            <div class="panel-sub">14-day maturity lock before calling · Scrap floor protects 80% BV</div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn btn-primary btn-sm" data-action="issue-bond" data-amt="5000">Issue $5,000</button>
-              <button class="btn btn-primary btn-sm" data-action="issue-bond" data-amt="25000">Issue $25,000</button>
+            <strong>Issue Custom Corporate Bond</strong>
+            <div class="wiki-calc-controls" style="margin-top:6px;">
+              <label>Principal ($)<input type="number" min="1000" step="1000" value="${custAmt}" data-draft="bondCustomPrincipal" /></label>
+              <label>Daily Rate (%)<input type="number" min="0.25" max="3.5" step="0.05" value="${custRate}" data-draft="bondCustomRatePct" /></label>
+              <label>Maturity
+                <select data-draft="bondCustomMaturityDays">
+                  <option value="7" ${custMat === 7 ? 'selected' : ''}>7 days</option>
+                  <option value="14" ${custMat === 14 ? 'selected' : ''}>14 days</option>
+                  <option value="30" ${custMat === 30 ? 'selected' : ''}>30 days</option>
+                </select>
+              </label>
+            </div>
+            <div class="panel-sub">Est. daily coupon: <strong class="mono neg">${fmtMoney(dailyCouponEst)}/day</strong> · Total to call day: <strong class="mono">${fmtMoney(dailyCouponEst * custMat)}</strong></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+              <button class="btn btn-primary btn-sm" data-action="issue-bond-custom">Issue Custom Bond</button>
+              <button class="btn btn-xs" data-action="issue-bond" data-amt="5000">Quick $5k</button>
+              <button class="btn btn-xs" data-action="issue-bond" data-amt="25000">Quick $25k</button>
             </div>
             ${s.issuedBonds.map((b) => `
-              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;border-top:1px solid var(--border);padding-top:4px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;border-top:1px solid var(--border);padding-top:4px;margin-top:4px;">
                 <span class="mono">${b.id}: ${fmtMoney(b.principal)} @ ${b.dailyRatePct}%/d (Call D${b.maturityCallDay})</span>
                 <button class="btn btn-xs" ${s.day >= b.maturityCallDay && s.cash >= b.principal ? '' : 'disabled'} data-action="call-bond" data-id="${b.id}">Call</button>
               </div>
             `).join('')}
           </div>
           <div class="sub-card">
-            <strong>Buy Corporate Bonds</strong>
-            <div class="panel-sub">Single-issuer cap: ${s.playerLevel >= 21 ? '5%' : s.playerLevel >= 16 ? '3%' : '1%'} of Net Worth</div>
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
-              <span>Verdant Agro (AA · 0.68%/d)</span>
-              <button class="btn btn-xs btn-success" data-action="buy-bond" data-issuer="Verdant Agro" data-rate="0.68" data-rating="AA">Buy $5k</button>
+            <strong>Bond Market Listings (${(s.bondMarketListings ?? []).length})</strong>
+            <div class="panel-sub">Single-issuer cap: ${s.playerLevel >= 21 ? '5%' : s.playerLevel >= 16 ? '3%' : '1%'} of Net Worth · Rotates 00:00 UTC</div>
+            <div style="max-height:170px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
+              ${(s.bondMarketListings ?? []).map((b) => `
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;padding:3px 0;border-bottom:1px solid var(--border);">
+                  <span><b>${b.issuerName}</b> <span class="q-badge">${b.rating}</span> · <span class="mono">${b.dailyRatePct}%/d · ${b.maturityDays}d</span></span>
+                  <button class="btn btn-xs btn-success" data-action="buy-bond-listing" data-id="${b.id}">Buy ${fmtMoney(b.principal)}</button>
+                </div>
+              `).join('')}
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
-              <span>Ironclad Mining (BBB · 1.21%/d)</span>
-              <button class="btn btn-xs btn-success" data-action="buy-bond" data-issuer="Ironclad Mining" data-rate="1.21" data-rating="BBB">Buy $5k</button>
-            </div>
-            ${s.purchasedBonds.map((b) => `<div class="mono" style="font-size:11px;color:var(--simco-green);">${b.id}: ${b.issuerName} ${fmtMoney(b.principal)} @ ${b.dailyRatePct}%/d</div>`).join('')}
+            ${s.purchasedBonds.length > 0 ? `<div style="margin-top:6px;font-size:11px;font-weight:700;">Held Bonds (Assets)</div>` : ''}
+            ${s.purchasedBonds.map((b) => {
+              const daysHeld = Math.max(0, s.day - b.purchasedDay);
+              const earned = round2(b.principal * (b.dailyRatePct / 100) * daysHeld);
+              return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--simco-green);padding:2px 0;">
+                <span class="mono">${b.id}: ${b.issuerName} ${fmtMoney(b.principal)} (${b.dailyRatePct}%/d · +${fmtMoney(earned)} est.)</span>
+                <button class="btn btn-xs" data-action="sell-held-bond" data-id="${b.id}">Sell</button>
+              </div>`;
+            }).join('')}
           </div>
         </div>
       `}
@@ -1600,6 +1956,7 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
         <div class="kpi-card"><div class="kpi-label">Current Economy</div><div class="kpi-value" style="color:${phaseMeta.color}">${phaseMeta.label}</div><div class="panel-sub">${phaseMeta.summary}</div></div>
         <div class="kpi-card"><div class="kpi-label">Active Realm</div><div class="kpi-value">Realm ${s.realm}</div><div class="panel-sub">${s.realm === 0 ? 'Magnates' : 'Entrepreneurs'}</div></div>
         <div class="kpi-card"><div class="kpi-label">Active Season</div><div class="kpi-value">${s.activeSeason.toUpperCase()}</div><div class="panel-sub">Seasonal market bonuses</div></div>
+        <div class="kpi-card"><div class="kpi-label">Wage Reference</div><div class="kpi-value mono">$${SALARY_MID}/hr</div><div class="panel-sub">Baseline midpoint (SALARY_MID)</div></div>
       </div>
       <div class="filter-row" style="margin-bottom:10px;">
         <button class="btn btn-sm ${s.realm === 0 ? 'btn-primary' : ''}" data-action="switch-realm" data-realm="0">Realm 0 Modifiers</button>
@@ -1741,11 +2098,15 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
             return `
               <div class="sub-card">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <div><strong>${partner.name}</strong> <span class="muted" style="font-size:11px;">${partner.reliability}% Rel.</span></div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <button class="wiki-link" data-action="view-company" data-partner="${partner.id}">${partner.logoIcon ?? '🏢'} ${partner.name}</button>
+                    <span class="muted" style="font-size:11px;">${partner.reliability}% Rel.</span>
+                    <button class="btn btn-xs" data-action="view-company" data-partner="${partner.id}">Built</button>
+                  </div>
                   <span class="q-badge">${isSellToAi ? 'PARTNER BUYS' : 'PARTNER SELLS'}</span>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
-                  <div class="item-cell"><span class="item-ico">${resourceIconSvg(c.itemId)}</span><span>${c.qty} × ${RESOURCES[c.itemId]?.name ?? c.itemId} <span class="q-badge q${c.quality}">Q${c.quality}</span></span></div>
+                  <div class="item-cell"><span class="item-ico">${resourceIconSvg(c.itemId)}</span><span>${c.qty} × <button class="wiki-link" data-action="enc-open-item" data-item="${c.itemId}">${RESOURCES[c.itemId]?.name ?? c.itemId}</button> <span class="q-badge q${c.quality}">Q${c.quality}</span></span></div>
                   <div class="mono"><strong class="${(() => {
                     const lastP = getPartnerLastContractPrice(s, c.partnerId, c.itemId, c.quality);
                     if (lastP === null) return '';
@@ -1782,14 +2143,20 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
       <section class="panel">
         <div class="panel-header">
           <div><div class="panel-title">Contracts (B2B Wholesale)</div><div class="panel-sub">0% exchange fee · 50% transport units required</div></div>
-          <span class="q-badge">${incoming.length} Open</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button class="btn btn-xs btn-primary" data-action="browse-companies">Browse Companies (${PARTNERS.length})</button>
+            <span class="q-badge">${incoming.length} Open</span>
+          </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">${incomingHtml}</div>
         ${outgoing.length > 0 ? `<div style="margin-top:10px;font-weight:700;font-size:12px;">PENDING OUTGOING</div>${outgoing.map((c) => `<div class="sub-card" style="margin-top:4px;font-size:12px;flex-direction:row;justify-content:space-between;align-items:center;"><span><strong>${c.id}</strong> — ${c.qty} × ${RESOURCES[c.itemId]?.name ?? c.itemId} @ ${fmtMoney(c.unitPrice)} (${Math.max(0.1, c.expiresInHours).toFixed(1)}h)</span><button class="btn btn-xs btn-danger" data-action="cancel-outgoing" data-id="${c.id}">Cancel</button></div>`).join('')}` : ''}
       </section>
 
       <aside class="panel">
-        <div class="panel-header"><div class="panel-title">Send Outgoing Contract</div></div>
+        <div class="panel-header">
+          <div class="panel-title">Send Outgoing Contract</div>
+          <button class="btn btn-xs" data-action="view-company" data-partner="${draft.contractPartner}">Inspect Partner</button>
+        </div>
         <div class="sub-card highlight">
           <div class="form-row">
             <div class="field"><label>Partner</label><select data-draft="contractPartner">${PARTNERS.map((p) => `<option value="${p.id}" ${draft.contractPartner === p.id ? 'selected' : ''}>${p.name}</option>`).join('')}</select></div>
@@ -1814,7 +2181,7 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
 
 // ---------- Tab 6: Executives / Board ----------
 
-function renderExecutivesTab(s: GameState): string {
+function renderExecutivesTab(s: GameState, draft: UiDraft): string {
   const roles: ExecutiveRole[] = ['COO', 'CFO', 'CMO', 'CTO'];
   const effSkills = {
     COO: getEffectiveManagementSkill(s),
@@ -1837,10 +2204,16 @@ function renderExecutivesTab(s: GameState): string {
           <div style="display:flex;justify-content:space-between;"><strong style="color:${meta.color}">${role} · ${ex.name}</strong><span class="q-badge">Lv.${ex.skill}${ex.onStrike ? ' · STRIKE' : ''}</span></div>
           <div class="mono" style="font-size:11px;">MGMT ${sk.management} · ACCT ${sk.accounting} · COMM ${sk.communication} · SCI ${sk.science}</div>
           <div class="panel-sub">Eff. ${role}: <strong class="mono pos">${effSkills[role].toFixed(1)}</strong> · Age ${ex.age ?? 30} · Train ${ex.trainingsUsed ?? 0}/${EXEC_MAX_TRAININGS} · Days ${ex.daysEmployed ?? 0}</div>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+            ${(['management', 'accounting', 'communication', 'science'] as const).map((course) => `
+              <button class="btn btn-xs" ${training || s.cash < EXEC_TRAINING_COST_USD || (ex.trainingsUsed ?? 0) >= EXEC_MAX_TRAININGS ? 'disabled' : ''} data-action="train-exec-course" data-role="${role}" data-course="${course}">+${course.slice(0, 4).toUpperCase()}</button>
+            `).join('')}
+          </div>
+          ${training ? `<div class="progress-bar-wrap" style="margin-top:4px;"><div class="progress-bar-fill" style="width:${Math.min(100, Math.round(((27 - (ex.trainingHoursLeft ?? 0)) / 27) * 100))}%;"></div></div>` : ''}
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px;">
             <span class="mono warn" style="font-size:11px;">${fmtMoney(ex.dailySalary)}/d</span>
             <div style="display:flex;gap:4px;">
-              <button class="btn btn-xs btn-primary" ${training || s.cash < EXEC_TRAINING_COST_USD || (ex.trainingsUsed ?? 0) >= EXEC_MAX_TRAININGS ? 'disabled' : ''} data-action="train-exec" data-role="${role}">${training ? `Training ${Math.ceil(ex.trainingHoursLeft ?? 0)}h` : 'Train $10k'}</button>
+              ${ex.onStrike ? `<button class="btn btn-xs btn-amber" data-action="resolve-exec-strike" data-role="${role}">Resolve Strike</button>` : ''}
               <button class="btn btn-xs btn-danger" data-action="dismiss-exec" data-role="${role}">Dismiss</button>
             </div>
           </div>
@@ -1848,6 +2221,40 @@ function renderExecutivesTab(s: GameState): string {
       `;
     })
     .join('');
+
+  const appSlotsUnlocked = getAcademyApprenticeSlots(s);
+  const apprenticesHtml = Array.from({ length: 4 }, (_, i) => {
+    const unlocked = i < appSlotsUnlocked;
+    const app = s.apprentices[i];
+    if (!unlocked) {
+      return `<div class="sub-card" style="border-style:dashed;opacity:0.75;">
+        <div style="display:flex;justify-content:space-between;"><strong>Slot #${i + 1}</strong><span class="q-badge">LOCKED</span></div>
+        <div class="panel-sub">Requires ${(i + 1) * 5} combined <button class="wiki-link" data-action="enc-open-building" data-building="academy">Academy</button> levels.</div>
+      </div>`;
+    }
+    if (!app) {
+      return `<div class="sub-card" style="border-style:dashed;">
+        <div style="display:flex;justify-content:space-between;"><strong>Slot #${i + 1}</strong><span class="q-badge">OPEN</span></div>
+        <div class="panel-sub">Recruit an apprentice ($2,500) contributing 50% passive skill.</div>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+          ${roles.map((r) => `<button class="btn btn-xs btn-primary" data-action="hire-apprentice" data-role="${r}">+ ${r}</button>`).join('')}
+        </div>
+      </div>`;
+    }
+    const sk = app.skills ?? { management: 1, accounting: 1, communication: 1, science: 1 };
+    return `<div class="sub-card highlight">
+      <div style="display:flex;justify-content:space-between;"><strong>${app.name}</strong><span class="q-badge">${app.role} Apprentice · Lv.${app.skill}</span></div>
+      <div class="mono" style="font-size:11px;">MGMT ${sk.management} · ACCT ${sk.accounting} · COMM ${sk.communication} · SCI ${sk.science}</div>
+      <div class="panel-sub">50% passive bonus · Train ${app.trainingsUsed ?? 0}/10 · ${fmtMoney(app.dailySalary)}/d</div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+        ${(['management', 'accounting', 'communication', 'science'] as const).map((course) => `<button class="btn btn-xs" data-action="train-apprentice" data-id="${app.id}" data-course="${course}">+${course.slice(0, 4).toUpperCase()} ($3.5k)</button>`).join('')}
+      </div>
+      <div style="display:flex;gap:4px;margin-top:4px;">
+        <button class="btn btn-xs btn-success" data-action="promote-apprentice" data-id="${app.id}">Promote to ${app.role}</button>
+        <button class="btn btn-xs btn-danger" data-action="dismiss-apprentice" data-id="${app.id}">Dismiss</button>
+      </div>
+    </div>`;
+  }).join('');
 
   const candsHtml = s.candidates
     .map((c) => {
@@ -1868,11 +2275,18 @@ function renderExecutivesTab(s: GameState): string {
       <div class="panel-header">
         <div>
           <div class="panel-title">Executives / Board ${s.playerLevel < EXECUTIVES_UNLOCK_LEVEL ? `<span class="mod-chip neg">Recommended Lv.${EXECUTIVES_UNLOCK_LEVEL}</span>` : ''}</div>
-          <div class="panel-sub">Cross-slot 25% skill share · Diminishing returns 60/80 · Academy apprentices: ${getAcademyApprenticeSlots(s)}/4 · Extra staff slots: ${s.extraStaffSlots}</div>
+          <div class="panel-sub">Cross-slot 25% skill share · 4 training courses ($10k / 27h) · <button class="wiki-link" data-action="enc-open-building" data-building="academy">Academy</button> apprentices: ${s.apprentices.length}/${appSlotsUnlocked} · Extra staff slots: ${s.extraStaffSlots}</div>
         </div>
-        ${nextStaffCost ? `<button class="btn btn-sm" ${s.simBoosts >= nextStaffCost ? '' : 'disabled'} data-action="unlock-staff-slot">+Staff Slot (◆ ${nextStaffCost})</button>` : ''}
+        ${nextStaffCost ? `<button class="btn btn-sm" ${hasEnoughBoosts(s, nextStaffCost) ? '' : 'disabled'} data-action="unlock-staff-slot">+Staff Slot (${s.devMode ? 'DEV ∞' : `◆ ${nextStaffCost}`})</button>` : ''}
       </div>
       <div class="grid-cards">${slotsHtml}</div>
+    </section>
+    <section class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Academy Apprentices (${s.apprentices.length}/${appSlotsUnlocked} Unlocked)</div>
+        <span class="panel-sub">1 slot per 5 combined Academy levels · 50% skill bonus</span>
+      </div>
+      <div class="grid-cards">${apprenticesHtml}</div>
     </section>
     <section class="panel">
       <div class="panel-header"><div class="panel-title">Recruitment Pool</div><button class="btn btn-sm" ${s.cash >= 1500 ? '' : 'disabled'} data-action="refresh-candidates">Refresh Pool ($1,500)</button></div>
@@ -1884,92 +2298,13 @@ function renderExecutivesTab(s: GameState): string {
 // ---------- Tab 7: Encyclopedia ----------
 
 function renderEncyclopediaTab(s: GameState, draft: UiDraft): string {
-  const query = draft.encSearch.trim().toLowerCase();
-  const content =
-    draft.encMode === 'items'
-      ? RESOURCE_LIST.filter((r) => {
-          if (draft.encCategory !== 'all' && r.category !== draft.encCategory) return false;
-          if (query && !r.name.toLowerCase().includes(query) && !r.category.includes(query)) return false;
-          return true;
-        })
-          .map((r) => {
-            const modPct = getItemSpeedModifierPct(s, r.id);
-            const producer = BUILDING_LIST.find((b) => b.recipes.some((rec) => rec.outputId === r.id));
-            return `
-              <div class="sub-card">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <div class="item-cell"><span class="item-ico">${resourceIconSvg(r.id)}</span><div><div>${r.name}</div><div class="panel-sub">${r.category} · Tr ${r.transportPerUnit}</div></div></div>
-                  ${modPct !== 0 ? `<span class="mod-chip ${modPct > 0 ? 'pos' : 'neg'}">${modPct > 0 ? '+' : ''}${modPct}%</span>` : ''}
-                </div>
-                <div class="panel-sub">Spot: <strong class="mono">${fmtMoney(getSpotPrice(s, r.id, 0))}</strong> · Built in: <strong>${producer?.name ?? '—'}</strong></div>
-                <div style="display:flex;gap:4px;">
-                  <button class="btn btn-xs btn-primary" data-action="wh-goto-market" data-item="${r.id}">Exchange</button>
-                  ${r.category !== 'research' ? `<button class="btn btn-xs" data-action="jump-rd-search" data-item="${r.name}">R&amp;D</button>` : ''}
-                </div>
-              </div>
-            `;
-          })
-          .join('')
-      : BUILDING_LIST.filter((b) => !query || b.name.toLowerCase().includes(query) || b.category.toLowerCase().includes(query))
-          .map((b) => {
-            const bd = getConstructionBreakdown(s, b.type, 1);
-            const ab = ABUNDANCE_SPECS[b.type];
-            return `
-              <div class="sub-card">
-                <div class="item-cell">${renderBuildingThumb(b, false)}<div><div>${b.name} <span class="cat-pill">${b.category}</span></div><div class="panel-sub">${bd.costUnits} CU · ${bd.buildDurationHours}h · $${(b.wagePerHr ?? 0).toFixed(0)}/hr</div></div></div>
-                <div class="panel-sub">${b.description}</div>
-                <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                  <span class="q-badge">Ref ${fmtMoney(bd.l1ReferenceValueUsd)}</span>
-                  ${b.eligibleForRobots ? `<span class="mod-chip pos">Robots</span>` : ''}
-                  ${b.hasAbundance ? `<span class="mod-chip neg">Abundance (${ab?.prospectingHrs ?? 4}h)</span>` : ''}
-                </div>
-              </div>
-            `;
-          })
-          .join('');
-
-  return `
-    <section class="panel">
-      <div class="panel-header">
-        <div><div class="panel-title">Encyclopedia</div><div class="panel-sub">${RESOURCE_LIST.length} Commodities · ${BUILDING_LIST.length} Facilities · Full formulas &amp; recipes</div></div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn btn-sm ${draft.encMode === 'items' ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="items">Items (${RESOURCE_LIST.length})</button>
-          <button class="btn btn-sm ${draft.encMode === 'buildings' ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="buildings">Buildings (${BUILDING_LIST.length})</button>
-        </div>
-      </div>
-      ${draft.encMode === 'items' ? `<div class="filter-row">${MARKET_CATS.map((c) => `<button class="btn btn-xs ${draft.encCategory === c.id ? 'btn-primary' : ''}" data-action="enc-cat" data-cat="${c.id}">${c.label}</button>`).join('')}</div>` : ''}
-      <input type="text" class="search-input" placeholder="Search encyclopedia..." value="${draft.encSearch.replace(/"/g, '&quot;')}" data-draft="encSearch" />
-      <div class="grid-cards">${content}</div>
-    </section>
-  `;
+  return renderEncyclopediaWiki(s, draft);
 }
 
 // ---------- Tab 8: Chat / News ----------
 
-function renderChatTab(s: GameState): string {
-  const feed = s.newsFeed
-    .map(
-      (n) => `
-      <div class="sub-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong>${n.title}</strong>
-          <span class="cat-pill">${n.tag} · D${n.day} ${String(n.hour).padStart(2, '0')}:00</span>
-        </div>
-        <div style="font-size:13px;color:var(--text-1);">${n.body}</div>
-      </div>
-    `
-    )
-    .join('');
-
-  return `
-    <section class="panel">
-      <div class="panel-header">
-        <div><div class="panel-title">Company Times &amp; Market News</div><div class="panel-sub">Economy phase announcements, weekly newspaper (Thu 16:00 UTC) &amp; board events</div></div>
-        <button class="btn btn-sm" data-action="mark-news-read">Mark All Read</button>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:8px;">${feed}</div>
-    </section>
-  `;
+function renderChatTab(s: GameState, draft: UiDraft): string {
+  return renderChatChannelsTab(s, draft);
 }
 
 // ---------- Centered Construction Material & Rename Modals ----------
@@ -1985,11 +2320,146 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
     return;
   }
 
-  const key = `${m.kind}:${m.plotIndex}:${m.buildingType ?? ''}:${m.targetLevel ?? ''}:${Math.floor(s.cash)}:${Math.floor(getStockQty(s, 'reinforced_concrete'))}:${Math.floor(getStockQty(s, 'bricks'))}:${Math.floor(getStockQty(s, 'planks'))}:${Math.floor(getStockQty(s, 'construction_units'))}`;
+  const key = `${m.kind}:${m.plotIndex}:${m.buildingType ?? ''}:${m.targetLevel ?? ''}:${m.partnerId ?? ''}:${Math.floor(s.cash)}:${Math.floor(getStockQty(s, 'reinforced_concrete'))}:${Math.floor(getStockQty(s, 'bricks'))}:${Math.floor(getStockQty(s, 'planks'))}:${Math.floor(getStockQty(s, 'construction_units'))}`;
   if (key === lastModalKey) return;
   lastModalKey = key;
 
   el.classList.remove('hidden');
+
+  if (m.kind === 'companies') {
+    const cards = PARTNERS.map((p) => {
+      const plots = p.builtPlots ?? [];
+      const topBldgs = plots.slice(0, 4).map((bp) => {
+        const bdef = BUILDINGS[bp.buildingType];
+        return `<span class="tag" style="display:inline-flex;align-items:center;gap:4px;"><img src="${BUILDING_ARTWORK_URL}/${bp.buildingType}.png" style="width:16px;height:16px;object-fit:contain;" loading="lazy" decoding="async" />${bdef?.shortName ?? bp.buildingType} Lv.${bp.level}</span>`;
+      }).join('');
+      return `
+        <div class="sub-card" style="gap:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div style="width:34px;height:34px;border-radius:8px;background:${p.logoColor ?? '#2f7bb5'};display:flex;align-items:center;justify-content:center;font-size:18px;">${p.logoIcon ?? '🏢'}</div>
+              <div>
+                <div style="font-weight:700;font-size:13px;">${p.name}</div>
+                <div class="tiny muted">${p.specialty} · Rating <b class="mono">${p.rating ?? 'A'}</b> · ${p.reliability}% Rel.</div>
+              </div>
+            </div>
+            <button class="btn btn-xs btn-primary" data-action="view-company" data-partner="${p.id}">View Campus</button>
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">${topBldgs}</div>
+        </div>
+      `;
+    }).join('');
+    el.innerHTML = `
+      <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:720px;width:95%;">
+        <div class="modal-header">
+          <div>
+            <strong>Companies Directory (${PARTNERS.length} Corporations)</strong>
+            <div class="panel-sub">Inspect what each company built so you can buy cheaper &amp; sell to the right buyers</div>
+          </div>
+          <button class="btn btn-xs" data-action="close-modal">✕</button>
+        </div>
+        <div class="modal-body" style="max-height:70vh;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:8px;">
+          ${cards}
+        </div>
+        <div class="modal-footer">
+          <button class="btn" data-action="close-modal">Close</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.kind === 'company') {
+    const p = PARTNERS.find((x) => x.id === m.partnerId) ?? PARTNERS[0];
+    const plots = p.builtPlots ?? [];
+    const produces = p.producesItems ?? [];
+    const needs = p.needsItems ?? p.preferredItems;
+    const roman = ['I', 'II', 'III', 'IV', 'V', 'VI'];
+
+    const plotCards = plots.map((bp) => {
+      const bdef = BUILDINGS[bp.buildingType];
+      const tier = bp.level >= 15 ? 6 : bp.level >= 10 ? 5 : bp.level >= 6 ? 4 : bp.level >= 3 ? 3 : bp.level >= 2 ? 2 : 1;
+      const itemDef = bp.itemId ? RESOURCES[bp.itemId] : undefined;
+      return `
+        <div class="wiki-chip-card" style="cursor:default;align-items:flex-start;">
+          <div style="display:flex;align-items:center;gap:8px;width:100%;">
+            <img src="${BUILDING_ARTWORK_URL}/${bp.buildingType}.png" style="width:40px;height:40px;object-fit:contain;" loading="lazy" decoding="async" />
+            <div style="flex:1;min-width:0;">
+              <div style="font-weight:700;font-size:12px;">${bdef?.name ?? bp.buildingType}</div>
+              <div class="tiny mono" style="color:var(--text-2);">Lv.${bp.level} · Tier ${roman[tier - 1]}${bp.abundancePct ? ` · ${bp.abundancePct}% ab.` : ''}</div>
+            </div>
+          </div>
+          ${
+            itemDef
+              ? `<div style="display:flex;align-items:center;gap:5px;font-size:11px;margin-top:2px;">
+                  <img src="${getItemArtworkUrl(bp.itemId!)}" style="width:16px;height:16px;object-fit:contain;" loading="lazy" decoding="async" />
+                  <span>Produces: <b>${itemDef.name}</b></span>
+                </div>`
+              : `<div class="tiny muted">Support / campus facility</div>`
+          }
+        </div>
+      `;
+    }).join('');
+
+    const makeDealBtns = (ids: ResourceId[], dir: ContractDirection) =>
+      ids
+        .filter((id) => Boolean(RESOURCES[id]))
+        .slice(0, 10)
+        .map((id) => {
+          const r = RESOURCES[id];
+          const spot = getSpotPrice(s, id, 0);
+          return `
+            <button class="btn btn-xs" style="display:inline-flex;align-items:center;gap:4px;" data-action="company-quick-deal" data-partner="${p.id}" data-dir="${dir}" data-item="${id}">
+              <img src="${getItemArtworkUrl(id)}" style="width:14px;height:14px;object-fit:contain;" loading="lazy" decoding="async" />
+              ${r.name} <span class="mono muted">(${fmtMoney(spot)})</span>
+            </button>
+          `;
+        })
+        .join('');
+
+    el.innerHTML = `
+      <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:740px;width:95%;">
+        <div class="modal-header">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div style="width:42px;height:42px;border-radius:10px;background:${p.logoColor ?? '#2f7bb5'};display:flex;align-items:center;justify-content:center;font-size:22px;">${p.logoIcon ?? '🏢'}</div>
+            <div>
+              <strong style="font-size:16px;">${p.name}</strong>
+              <div class="panel-sub">${p.specialty} · CV <span class="mono">${fmtMoney(p.cv ?? 0)}</span> · Rating <b class="mono">${p.rating ?? 'A'}</b> · ${p.reliability}% Reliable</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-xs" data-action="browse-companies">← All Companies</button>
+            <button class="btn btn-xs" data-action="close-modal">✕</button>
+          </div>
+        </div>
+        <div class="modal-body" style="max-height:70vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">
+          <div class="tiny" style="color:var(--text-1);">${p.bio ?? p.specialty}</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">${(p.tags ?? []).map((t) => `<span class="tag">${t}</span>`).join('')}</div>
+
+          <div>
+            <div style="font-size:12px;font-weight:700;margin-bottom:6px;">Built Campus (${plots.length} Facilities)</div>
+            <div class="wiki-chip-grid">${plotCards}</div>
+          </div>
+
+          <div class="wiki-section" style="margin:0;">
+            <div class="wiki-section-title">What They Produce — Click to Buy via Contract</div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">${makeDealBtns(produces, 'sell_to_player') || '<span class="tiny muted">Retail / support focused</span>'}</div>
+          </div>
+
+          <div class="wiki-section" style="margin:0;">
+            <div class="wiki-section-title">What They Buy / Need — Click to Sell via Contract</div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">${makeDealBtns(needs, 'buy_from_player')}</div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" data-action="open-partner-dm" data-partner="${p.id}">Send Message</button>
+          <button class="btn btn-primary" data-action="quick-contract-partner" data-partner="${p.id}">Open in Contracts</button>
+          <button class="btn" data-action="close-modal">Close</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
 
   if (m.kind === 'rename') {
     const plot = s.plots[m.plotIndex];
@@ -2029,76 +2499,96 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
   const matRows = bd.missingItems
     .map(
       (mi) => `
-      <div class="const-mat-row ${mi.missing > 0 ? 'missing' : ''}">
-        <div class="item-cell">
-          <span class="item-ico">${resourceIconSvg(mi.itemId)}</span>
-          <span>${mi.name}</span>
-        </div>
-        <div class="mono">${mi.have.toLocaleString()} / ${mi.need.toLocaleString()}${mi.missing > 0 ? ` (Buy +${mi.missing}: ${fmtMoney(mi.estCost)})` : ' ✓'}</div>
-      </div>
+      <tr style="${mi.missing > 0 ? 'color:#c9302c;font-weight:700;' : ''}">
+        <td>
+          <span style="display:inline-flex;align-items:center;gap:6px;">
+            <strong class="mono">x${mi.need.toLocaleString()}</strong>
+            <img src="${getItemArtworkUrl(mi.itemId)}" style="width:20px;height:20px;object-fit:contain;" loading="lazy" decoding="async" />
+            <span>${mi.name}</span>
+          </span>
+        </td>
+        <td>${mi.have.toLocaleString()}</td>
+        <td>${mi.missing > 0 ? `${mi.missing.toLocaleString()} (${fmtMoney(mi.estCost)})` : '0'}</td>
+      </tr>
     `
     )
     .join('');
 
+  const warehouseSourcingUsd = Math.max(0, round2(bd.marketCostUsd - bd.missingCostUsd));
+  const actionLabel = m.isUpgrade ? 'UPGRADE NOW' : 'BUILD NOW';
+  const curLvl = s.plots[m.plotIndex]?.level ?? 1;
+  const prodIncreasePct = m.isUpgrade ? Math.round((1 / Math.max(1, curLvl)) * 100) : 100;
+  const moreWorkers = Math.max(10, Math.round((def.wagePerHr ?? 100)));
+
   el.innerHTML = `
-    <div class="modal-dialog" role="dialog" aria-modal="true">
-      <div class="modal-header">
-        <div class="item-cell">
-          ${renderBuildingThumb(def, false)}
-          <div>
-            <strong>${m.isUpgrade ? `Upgrade ${def.name} → Level ${targetLvl}` : `Build ${def.name} (Plot #${m.plotIndex + 1})`}</strong>
-            <div class="panel-sub">${bd.costUnits} Cost Units × ${bd.upgradeMultiplier}x multiplier</div>
-          </div>
-        </div>
-        <button class="btn btn-xs" data-action="close-modal">✕</button>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="background:var(--well-bg);">
+      <div class="modal-header" style="justify-content:center;position:relative;background:var(--well-bg);">
+        <strong style="font-size:16px;">${m.isUpgrade ? `Upgrade building (${def.name} → Lv.${targetLvl})` : `Build ${def.name} (Plot #${m.plotIndex + 1})`}</strong>
+        <button class="btn btn-xs" style="position:absolute;right:12px;top:10px;border:none;background:transparent;font-size:16px;" data-action="close-modal">✕</button>
       </div>
-      <div class="modal-body">
-        <div>
-          <div style="font-size:12px;font-weight:700;margin-bottom:4px;">Required Construction Materials (Q0)</div>
-          <div class="sub-card" style="padding:4px 8px;">${matRows}</div>
+      <div class="modal-body" style="padding:14px 18px;">
+        <div style="text-align:center;">
+          <div style="font-size:14px;">${m.isUpgrade ? 'Production increase by' : 'New facility level'} <strong>${m.isUpgrade ? `${prodIncreasePct}%` : `Level 1`}</strong></div>
+          <div style="font-size:12px;color:var(--text-1);margin-top:2px;">downtime <strong>${fmtShortHm(bd.buildDurationHours)}</strong> · Base wage ${fmtMoney(bd.hourlyWage)}/h · +${moreWorkers} workers</div>
         </div>
-        <div class="kpi-grid" style="margin-bottom:0;">
-          <div class="kpi-card"><div class="kpi-label">Est. Market Cost</div><div class="kpi-value" style="font-size:15px;">${fmtMoney(bd.marketCostUsd)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">L1 Ref. Value</div><div class="kpi-value" style="font-size:15px;">${fmtMoney(bd.l1ReferenceValueUsd)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">Build Time</div><div class="kpi-value" style="font-size:15px;">${bd.buildDurationHours}h</div></div>
-          <div class="kpi-card"><div class="kpi-label">Base Wages/hr</div><div class="kpi-value" style="font-size:15px;">${fmtMoney(bd.hourlyWage)}</div></div>
-        </div>
-        <div style="font-size:12px;">
-          Ref. Cost Delta: <strong class="mono ${bd.refDeltaUsd <= 0 ? 'pos' : 'neg'}">${bd.refDeltaUsd >= 0 ? '+' : ''}${fmtMoney(bd.refDeltaUsd)}</strong>
-          ${m.isUpgrade && targetLvl >= 3 ? ` · <span class="neg">Immediate Income Statement Loss: ${fmtMoney(bd.incomeStatementLoss)}</span>` : ` · <span class="pos">0 reference value loss (L1/L2 rule)</span>`}
+
+        <table class="simco-bom-table">
+          <thead>
+            <tr><th>Required</th><th>Warehouse</th><th>Exchange</th></tr>
+          </thead>
+          <tbody>
+            ${matRows}
+          </tbody>
+        </table>
+
+        <div style="border-top:1px solid var(--border-strong);padding-top:8px;">
+          <div class="simco-summary-row"><span>Exchange purchase cost</span><strong class="mono">${fmtMoney(bd.missingCostUsd)}</strong></div>
+          <div class="simco-summary-row"><span>Sourcing cost of warehouse resources</span><strong class="mono">${fmtMoney(warehouseSourcingUsd)}</strong></div>
+          <div class="simco-summary-row" style="border-top:1px solid var(--border);margin-top:4px;padding-top:4px;"><span>Total build value</span><strong class="mono">${fmtMoney(bd.marketCostUsd)}</strong></div>
+          <div class="simco-summary-row"><span>Reference value</span><strong class="mono">(-) ${fmtMoney(bd.targetReferenceValueUsd)}</strong></div>
+          <div class="simco-summary-row"><span>Cost inflation (savings)</span><strong class="mono ${bd.refDeltaUsd <= 0 ? 'pos' : 'neg'}">${fmtMoney(bd.refDeltaUsd)}</strong></div>
         </div>
       </div>
-      <div class="modal-footer">
-        <button class="btn" data-action="close-modal">Cancel</button>
-        ${
-          hasAll
-            ? `<button class="btn btn-success" data-action="confirm-build" data-buy-missing="0">${m.isUpgrade ? `Start Upgrade (${bd.buildDurationHours}h)` : `Start Construction (${bd.buildDurationHours}h)`}</button>`
-            : `<button class="btn btn-primary" ${canBuyMissing ? '' : 'disabled'} data-action="confirm-build" data-buy-missing="1">Buy Missing (${fmtMoney(bd.missingCostUsd)}) &amp; ${m.isUpgrade ? 'Upgrade' : 'Build'}</button>`
-        }
+      <div class="modal-footer" style="background:var(--well-bg);flex-direction:column;align-items:flex-end;gap:6px;">
+        <div class="simco-modal-actions">
+          ${
+            !hasAll
+              ? `<button class="btn" ${canBuyMissing ? '' : 'disabled'} data-action="confirm-build" data-buy-missing="1" style="min-width:170px;">⇄ BUY MISSING (${fmtMoney(bd.missingCostUsd)}) &amp; ${actionLabel}</button>`
+              : `<button class="btn btn-success" data-action="confirm-build" data-buy-missing="0" style="min-width:170px;">${actionLabel}</button>`
+          }
+          <button class="simco-changed-mind" data-action="close-modal">I changed my mind</button>
+        </div>
       </div>
     </div>
   `;
 }
 
 function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
+  const devFlag = s.devMode ? 1 : 0;
   switch (s.selectedTab) {
     case 'warehouse':
-      return `wh:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.length}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}`).join(',')}:${Object.keys(s.lockedInventoryKeys ?? {}).sort().join(',')}:${Math.floor(s.cash / 50)}`;
+      return `wh:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whShowBlockedOnly ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}:${l.isBlocked ? 1 : 0}:${l.isLocked ? 1 : 0}:${l.displayOnProfile ? 1 : 0}`).join(',')}:${Math.floor(s.cash / 50)}`;
     case 'market':
       // IMPORTANT: exclude volatile prices from structural key so scrolling the 153-item list never teleports!
-      return `mkt:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}`;
+      return `mkt:${draft.marketViewMode}:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${devFlag}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}`;
     case 'hq': {
       const totalPatents = Object.values(s.patents).reduce((a, b) => a + b, 0);
-      return `hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${Math.floor(s.cash / 50)}:${s.day}`;
+      return `hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${Math.floor(s.cash / 50)}:${s.day}`;
     }
     case 'contracts':
       return `ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
     case 'executives':
-      return `exec:${s.extraStaffSlots}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
+      return `exec:${devFlag}:${s.extraStaffSlots}:${s.apprentices.map((a) => `${a.id}:${a.skill}:${a.trainingsUsed ?? 0}`).join(',')}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'encyclopedia':
-      return `enc:${draft.encMode}:${draft.encCategory}:${draft.encSearch}`;
+      return `enc:${draft.encMode}:${draft.encCategory}:${draft.encSearch}:${draft.encSelectedType ?? ''}:${draft.encSelectedId ?? ''}:${draft.encHistoryIdx}:${draft.encCalcLevel}:${draft.encCalcQuality}:${draft.encCalcRobots ? 1 : 0}:${draft.encCalcSourceMode}:${draft.encCalcChannel}:${s.inventory.length}:${Math.floor(s.cash / 100)}`;
+    case 'library':
+      return `lib:${draft.librarySelectedGuide}:${(s.newspaperArchive ?? []).length}`;
+    case 'auctions':
+      return `auc:${(s.auctions ?? []).map((a) => `${a.id}:${a.currentBidUsd}:${a.playerIsHighest ? 1 : 0}`).join(',')}:${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}`).join(',')}:${Math.floor(s.cash / 100)}`;
+    case 'profile':
+      return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${Math.floor(getCompanyValue(s) / 500)}`;
     case 'chat':
-      return `chat:${s.newsFeed.length}:${s.notificationsRead}`;
+      return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}`;
     default:
       return '';
   }
@@ -2166,13 +2656,22 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       el.innerHTML = renderContractsTab(s, draft);
       break;
     case 'executives':
-      el.innerHTML = renderExecutivesTab(s);
+      el.innerHTML = renderExecutivesTab(s, draft);
       break;
     case 'encyclopedia':
       el.innerHTML = renderEncyclopediaTab(s, draft);
       break;
+    case 'library':
+      el.innerHTML = renderLibraryTab(s, draft);
+      break;
+    case 'auctions':
+      el.innerHTML = renderAuctionsTab(s);
+      break;
+    case 'profile':
+      el.innerHTML = renderProfileTab(s, draft);
+      break;
     case 'chat':
-      el.innerHTML = renderChatTab(s);
+      el.innerHTML = renderChatTab(s, draft);
       break;
   }
 
@@ -2185,6 +2684,12 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       node.scrollLeft = prev.left;
     }
   });
+  const cta = document.createElement('button');
+  cta.className = 'floating-go-map';
+  cta.dataset.action = 'select-tab';
+  cta.dataset.tab = 'map';
+  cta.textContent = '↓ Go to the map';
+  el.appendChild(cta);
 }
 
 function round2(n: number): number {

@@ -1,0 +1,632 @@
+import { BUILDING_ARTWORK_URL, getItemArtworkUrl } from '../config';
+import { BUILDINGS, PARTNERS, RESOURCES } from '../data/catalog';
+import {
+  ACHIEVEMENT_DEFS,
+  LIBRARY_GUIDES,
+  LOGO_COLOR_OPTIONS,
+  LOGO_ICON_OPTIONS,
+  PRESET_TRADE_TAGS,
+} from '../data/libraryGuides';
+import {
+  getAchievementProgress,
+  getCompanyValue,
+  getLeaderboardEntries,
+  getLotQty,
+  getNetWorth,
+} from '../sim/engine';
+import type { GameState } from '../types';
+import type { UiDraft } from './render';
+
+function esc(v: string): string {
+  return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function money(n: number): string {
+  const abs = Math.abs(n);
+  const s = abs >= 1000 ? abs.toLocaleString('en-US', { maximumFractionDigits: 2 }) : abs.toFixed(2);
+  return n < 0 ? `-$${s}` : `$${s}`;
+}
+
+function fmtTimeLeft(hours: number): string {
+  const secs = Math.max(0, Math.round(hours * 3600));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  return `${h}h ${m}m`;
+}
+
+export function renderHqTransactionsSubTab(s: GameState, draft: UiDraft): string {
+  const cats = ['all', 'revenue', 'expense', 'trade', 'bond', 'tax', 'exec', 'rd', 'construction'];
+  const q = (draft.txSearch ?? '').trim().toLowerCase();
+  const rows = (s.transactions ?? []).filter((tx) => {
+    if (draft.txFilterCategory !== 'all' && tx.category !== draft.txFilterCategory) return false;
+    if (q && !tx.label.toLowerCase().includes(q) && !(tx.itemId ?? '').toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  return `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+      ${cats
+        .map(
+          (c) =>
+            `<button class="btn tiny ${draft.txFilterCategory === c ? 'primary' : ''}" data-action="tx-cat" data-cat="${c}">${c.toUpperCase()}</button>`
+        )
+        .join('')}
+      <input type="text" placeholder="Filter label or item..." value="${esc(draft.txSearch ?? '')}" data-draft-input="txSearch" style="margin-left:auto;width:180px;padding:4px 8px;font-size:12px;" />
+    </div>
+    ${
+      rows.length === 0
+        ? `<div class="tiny muted">No matching transactions recorded yet. Trades, contracts, wages, bonds, and builds appear here automatically.</div>`
+        : `<div style="overflow-x:auto;">
+            <table class="wiki-table">
+              <thead><tr><th>Day/Time</th><th>Category</th><th>Description</th><th>Amount</th><th>Balance After</th></tr></thead>
+              <tbody>
+                ${rows
+                  .map(
+                    (tx) => `
+                  <tr>
+                    <td class="mono tiny">D${tx.day} ${String(Math.floor(tx.hour)).padStart(2, '0')}:00</td>
+                    <td><span class="tag">${esc(tx.category)}</span></td>
+                    <td>${esc(tx.label)}${
+                      tx.itemId
+                        ? ` <button class="wiki-link tiny" data-action="enc-open-item" data-item="${esc(tx.itemId)}">[Wiki]</button>`
+                        : ''
+                    }</td>
+                    <td class="mono ${tx.amountUsd >= 0 ? 'pos' : 'neg'}">${tx.amountUsd >= 0 ? '+' : ''}${money(tx.amountUsd)}</td>
+                    <td class="mono">${money(tx.balanceAfterUsd)}</td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+    }
+  `;
+}
+
+export function renderHqStatementsSubTab(s: GameState): string {
+  const snaps = [...(s.statementHistory ?? [])].reverse();
+  const nwPts = s.cvHistory.map((p) => p.cv ?? p.value);
+  let spark = `<div class="tiny muted">Daily snapshots populate automatically at 00:00 UTC.</div>`;
+  if (nwPts.length >= 2) {
+    const w = 480;
+    const h = 95;
+    const pad = 10;
+    const min = Math.min(...nwPts);
+    const max = Math.max(...nwPts);
+    const span = Math.max(1, max - min);
+    const pts = nwPts
+      .map((v, i) => {
+        const x = pad + (i / (nwPts.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - min) / span) * (h - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+    spark = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:95px;border:1px solid var(--border);border-radius:4px;background:var(--well-bg);"><polyline fill="none" stroke="var(--simco-green,#62b144)" stroke-width="2" points="${pts}" /></svg>`;
+  }
+
+  return `
+    <div class="wiki-section" style="margin-top:0;">
+      <div class="wiki-section-title">Company Value Trend (${s.cvHistory.length} days)</div>
+      ${spark}
+    </div>
+    <div class="wiki-section">
+      <div class="wiki-section-title">Multi-Day Balance Sheet &amp; Profit (Last 30 Days)</div>
+      ${
+        snaps.length === 0
+          ? `<div class="tiny muted">Current Live Snapshot — CV: <b class="mono">${money(getCompanyValue(s))}</b> · Net Worth: <b class="mono">${money(getNetWorth(s))}</b>. Day-by-day statements save every 00:00 UTC.</div>`
+          : `<div style="overflow-x:auto;">
+              <table class="wiki-table">
+                <thead><tr><th>Day</th><th>Cash</th><th>Inventory</th><th>Buildings</th><th>Patents</th><th>Bonds Debt</th><th>Net Worth</th><th>Daily Profit</th><th>Tax/AO</th></tr></thead>
+                <tbody>
+                  ${snaps
+                    .map(
+                      (st) => `
+                    <tr>
+                      <td class="mono"><b>D${st.day}</b></td>
+                      <td class="mono">${money(st.cashEnd)}</td>
+                      <td class="mono">${money(st.inventoryValueEnd)}</td>
+                      <td class="mono">${money(st.buildingValueEnd)}</td>
+                      <td class="mono">${money(st.patentValueEnd)}</td>
+                      <td class="mono neg">${money(st.bondsLiabilityEnd)}</td>
+                      <td class="mono"><b>${money(st.netWorthEnd)}</b></td>
+                      <td class="mono ${st.dailyProfit >= 0 ? 'pos' : 'neg'}">${money(st.dailyProfit)}</td>
+                      <td class="mono">${money(st.dailyTaxesOverhead)}</td>
+                    </tr>`
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
+      }
+    </div>
+  `;
+}
+
+export function renderHqAchievementsSubTab(s: GameState): string {
+  const unlockedCount = ACHIEVEMENT_DEFS.filter((d) => Boolean(s.achievements?.[d.key])).length;
+  const pct = Math.round((unlockedCount / ACHIEVEMENT_DEFS.length) * 100);
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap;">
+      <div>
+        <strong style="font-size:15px;">Achievements</strong> <span class="mono muted">(${unlockedCount}/${ACHIEVEMENT_DEFS.length} · ${pct}%)</span>
+      </div>
+      <div class="simco-stripe-wrap" style="max-width:220px;height:18px;">
+        <div class="simco-stripe-fill ${pct === 100 ? 'done' : ''}" style="width:${pct}%;"></div>
+        <div class="simco-stripe-txt" style="font-size:11px;">${unlockedCount} out of ${ACHIEVEMENT_DEFS.length}</div>
+      </div>
+    </div>
+    <div class="simco-ach-list">
+      ${ACHIEVEMENT_DEFS.map((def) => {
+        const prog = getAchievementProgress(s, def.key);
+        const barPct = prog.unlocked ? 100 : Math.min(100, Math.round((prog.current / Math.max(1, prog.target)) * 100));
+        const dayDone = s.achievements?.unlockedDays?.[def.key];
+        const starsFilled = prog.unlocked ? 5 : Math.min(4, Math.floor((barPct / 100) * 5));
+        const starsHtml = Array.from({ length: 5 }, (_, idx) => (idx < starsFilled ? '★' : '☆')).join('');
+        return `
+          <div class="simco-ach-card ${prog.unlocked ? 'unlocked' : ''}">
+            <div class="simco-ach-top">
+              <div>
+                <div style="font-size:12px;color:var(--text-2);font-weight:700;">${esc(def.title)}</div>
+                <div style="font-size:15px;font-weight:700;color:var(--text-0);margin-top:2px;">${esc(def.description)}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                <span class="simco-ach-stars" title="Tier">${starsHtml}</span>
+                <span class="simco-ach-reward" title="Sim Boost Reward">
+                  ${prog.unlocked ? `✓ Day ${dayDone ?? s.day}` : `◆ ${def.boostReward}`}
+                </span>
+              </div>
+            </div>
+            <div class="simco-stripe-wrap">
+              <div class="simco-stripe-fill ${prog.unlocked ? 'done' : ''}" style="width:${Math.max(prog.unlocked ? 100 : 2, barPct)}%;"></div>
+              <div class="simco-stripe-txt">${prog.current.toLocaleString()} out of ${prog.target.toLocaleString()}</div>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+export function renderLibraryTab(s: GameState, draft: UiDraft): string {
+  const activeId = draft.librarySelectedGuide;
+  const isArchive = activeId === 'archive';
+  const openGuide = activeId && activeId !== 'index' ? LIBRARY_GUIDES.find((g) => g.id === activeId) : undefined;
+
+  if (isArchive) {
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">Company Times Archive (${(s.newspaperArchive ?? []).length})</div>
+            <div class="panel-sub">Historical economy phase editions and market bulletins</div>
+          </div>
+          <button class="btn btn-sm" data-action="select-library-guide" data-guide="index">← Back to Library</button>
+        </div>
+        <div data-scroll-id="library-body" style="display:flex;flex-direction:column;gap:8px;">
+          ${(s.newspaperArchive ?? [])
+            .map(
+              (p) => `
+            <div class="wiki-section" style="margin-top:0;">
+              <div class="wiki-section-title">
+                <span>${esc(p.title)}</span>
+                <span class="q-badge">${esc(p.phase.toUpperCase())}</span>
+              </div>
+              <p style="margin:0 0 6px;font-size:13px;">${esc(p.summary)}</p>
+              <ul class="muted" style="margin:0;padding-left:18px;font-size:12px;">
+                ${p.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}
+              </ul>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  if (openGuide) {
+    return `
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <span class="q-badge">${esc(openGuide.category)}</span>
+            <div class="panel-title" style="margin-top:4px;">${esc(openGuide.title)}</div>
+            <div class="panel-sub">${esc(openGuide.summary)}</div>
+          </div>
+          <button class="btn btn-sm" data-action="select-library-guide" data-guide="index">← Back to Library</button>
+        </div>
+        <div data-scroll-id="library-body">
+          ${openGuide.sections
+            .map(
+              (sec) => `
+            <div class="wiki-section">
+              <div class="wiki-section-title">${esc(sec.heading)}</div>
+              <ul style="margin:0;padding-left:18px;line-height:1.65;font-size:13px;">
+                ${sec.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}
+              </ul>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // Sim Companies-style categorized Library Directory rows (Screenshots 8 & 9)
+  const grouped = new Map<string, typeof LIBRARY_GUIDES>();
+  for (const g of LIBRARY_GUIDES) {
+    const bucket = g.category === 'Getting Started' ? 'Getting Started' : g.category === 'Reference' ? 'Features' : 'Mechanics';
+    const list = grouped.get(bucket) ?? [];
+    list.push(g);
+    grouped.set(bucket, list);
+  }
+
+  return `
+    <div style="max-width:780px;margin:0 auto;" data-scroll-id="library-body">
+      <div style="text-align:center;font-family:var(--font-heading);font-size:20px;font-weight:700;letter-spacing:0.04em;margin-bottom:6px;">LIBRARY</div>
+      ${['Getting Started', 'Features', 'Mechanics']
+        .filter((cat) => grouped.has(cat))
+        .map(
+          (cat) => `
+        <div class="simco-lib-cat">${esc(cat)}</div>
+        <div class="simco-lib-group">
+          ${(grouped.get(cat) ?? [])
+            .map(
+              (g) => `
+            <button class="simco-lib-row" data-action="select-library-guide" data-guide="${g.id}">
+              <span>📰</span>
+              <div>
+                <div style="font-weight:700;">${esc(g.title)}</div>
+                <div class="muted" style="font-size:12px;">${esc(g.summary)}</div>
+              </div>
+              <span class="chev">›</span>
+            </button>`
+            )
+            .join('')}
+          ${
+            cat === 'Features'
+              ? `<button class="simco-lib-row" data-action="select-library-guide" data-guide="archive">
+                  <span>🗞️</span>
+                  <div>
+                    <div style="font-weight:700;">Company Times Archive (${(s.newspaperArchive ?? []).length} issues)</div>
+                    <div class="muted" style="font-size:12px;">Economy phase bulletins and real-time market notes</div>
+                  </div>
+                  <span class="chev">›</span>
+                </button>`
+              : ''
+          }
+        </div>`
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+export function renderProfileTab(s: GameState, draft: UiDraft): string {
+  const showcased = s.inventory.filter((l) => l.displayOnProfile);
+  const leaderboard = getLeaderboardEntries(s);
+  const unlockedAch = ACHIEVEMENT_DEFS.filter((d) => Boolean(s.achievements?.[d.key]));
+  const bioVal = draft.profileBioDraft ?? s.companyBio;
+  const nameVal = draft.companyNameDraft || s.companyName;
+
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <span>Company Profile &amp; Realm Rankings</span>
+        <span class="tiny muted">Realm ${s.realm} · Level ${s.playerLevel}</span>
+      </div>
+      <div class="panel-body" data-scroll-id="profile-body" style="overflow-y:auto;max-height:calc(100vh - 150px);">
+        <div class="wiki-hero">
+          <div class="profile-logo" style="background:${esc(s.companyLogoColor)};">${esc(s.companyLogoIcon)}</div>
+          <div style="flex:1;min-width:220px;">
+            <h3 style="margin:0;">${esc(s.companyName)}</h3>
+            <p class="tiny muted" style="margin:4px 0;">${esc(s.companyBio)}</p>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              ${(s.companyTags ?? []).map((t) => `<span class="tag blue">#${esc(t)}</span>`).join('')}
+            </div>
+          </div>
+          <div class="kpi-grid" style="min-width:240px;">
+            <div class="kpi-tile"><span class="k">Company Value</span><span class="v mono">${money(getCompanyValue(s))}</span></div>
+            <div class="kpi-tile"><span class="k">Achievements</span><span class="v mono">${unlockedAch.length}/${ACHIEVEMENT_DEFS.length}</span></div>
+          </div>
+        </div>
+
+        <div class="wiki-grid-2">
+          <div class="wiki-section">
+            <div class="wiki-section-title">Edit Profile</div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <label class="tiny">Company Name
+                <input type="text" value="${esc(nameVal)}" data-draft-input="companyNameDraft" style="width:100%;padding:5px 8px;" />
+              </label>
+              <label class="tiny">Bio
+                <input type="text" value="${esc(bioVal)}" data-draft-input="profileBioDraft" style="width:100%;padding:5px 8px;" />
+              </label>
+              <div class="tiny">Logo Icon:
+                <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+                  ${LOGO_ICON_OPTIONS.map(
+                    (ic) => `<button class="btn tiny ${s.companyLogoIcon === ic ? 'primary' : ''}" data-action="set-profile-icon" data-icon="${esc(ic)}">${ic}</button>`
+                  ).join('')}
+                </div>
+              </div>
+              <div class="tiny">Logo Color:
+                <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+                  ${LOGO_COLOR_OPTIONS.map(
+                    (col) => `<button class="btn tiny" style="background:${col};width:22px;height:22px;padding:0;border:${s.companyLogoColor === col ? '2px solid #fff' : '1px solid var(--border)'};" data-action="set-profile-color" data-color="${col}"></button>`
+                  ).join('')}
+                </div>
+              </div>
+              <div class="tiny">Trade Tags (max 5):
+                <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+                  ${PRESET_TRADE_TAGS.map((tag) => {
+                    const active = (s.companyTags ?? []).includes(tag);
+                    return `<button class="btn tiny ${active ? 'primary' : ''}" data-action="toggle-profile-tag" data-tag="${tag}">#${tag}</button>`;
+                  }).join('')}
+                </div>
+              </div>
+              <button class="btn primary tiny" data-action="save-profile">Save Name &amp; Bio</button>
+            </div>
+          </div>
+
+          <div class="wiki-section">
+            <div class="wiki-section-title">Showcased Warehouse Lots (${showcased.length})</div>
+            ${
+              showcased.length === 0
+                ? `<div class="tiny muted">Click the ★ Showcase icon on any lot in your Warehouse to feature it here.</div>`
+                : `<div class="wiki-chip-grid">
+                    ${showcased
+                      .map(
+                        (l) => `
+                      <button class="wiki-chip-card" data-action="enc-open-item" data-item="${esc(l.itemId)}">
+                        <div style="display:flex;align-items:center;gap:6px;">
+                          <img src="${getItemArtworkUrl(l.itemId)}" style="width:22px;height:22px;object-fit:contain;" loading="lazy" decoding="async" />
+                          <b class="tiny">${esc(RESOURCES[l.itemId]?.name ?? l.itemId)} Q${l.quality}</b>
+                        </div>
+                        <span class="mono tiny muted">Qty: ${Math.floor(l.qty).toLocaleString()}</span>
+                      </button>`
+                      )
+                      .join('')}
+                  </div>`
+            }
+            <div class="wiki-section-title" style="margin-top:12px;">Certificates (${(s.certificates ?? []).length}) &amp; Collectibles (${(s.collectibles ?? []).length})</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${(s.certificates ?? []).map((c) => `<span class="tag good">📜 ${esc(c.title)} (${c.tier})</span>`).join('')}
+              ${(s.collectibles ?? []).map((c) => `<span class="tag warn">🎁 ${esc(c.name)} ×${c.ownedQty}</span>`).join('')}
+              ${(s.certificates ?? []).length === 0 && (s.collectibles ?? []).length === 0 ? `<span class="tiny muted">Earn milestones and participate in seasons to collect awards.</span>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div class="wiki-section">
+          <div class="wiki-section-title">Realm ${s.realm} Rankings / Leaderboard</div>
+          <div style="overflow-x:auto;">
+            <table class="wiki-table">
+              <thead><tr><th>Rank</th><th>Corporation</th><th>Focus</th><th>Rating</th><th>Company Value</th><th>Campus</th></tr></thead>
+              <tbody>
+                ${leaderboard
+                  .map(
+                    (e) => `
+                  <tr style="${e.isPlayer ? 'background:rgba(98,177,68,0.14);font-weight:700;' : ''}">
+                    <td class="mono">#${e.rank}</td>
+                    <td>${
+                      e.partnerId
+                        ? `<button class="wiki-link" data-action="view-company" data-partner="${esc(e.partnerId)}">${esc(e.name)}</button>`
+                        : `${esc(e.name)}${e.isPlayer ? ' <span class="tag good">YOU</span>' : ''}`
+                    }</td>
+                    <td class="tiny muted">${esc(e.specialty)}</td>
+                    <td class="mono">${esc(e.rating)}</td>
+                    <td class="mono">${money(e.cv)}</td>
+                    <td>${
+                      e.partnerId
+                        ? `<button class="btn tiny" data-action="view-company" data-partner="${esc(e.partnerId)}">View Built</button>`
+                        : `<span class="tiny muted">—</span>`
+                    }</td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderAuctionsTab(s: GameState): string {
+  const openGov = (s.govOrders ?? []).filter((g) => g.status === 'open');
+  const openSlots = Math.max(0, s.unlockedSlots - s.plots.filter((p) => p.buildingType !== null).length);
+
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <span>Building Auctions &amp; Government Orders</span>
+        <span class="tiny muted">Open Unlocked Plots: <b class="mono">${openSlots}</b></span>
+      </div>
+      <div class="panel-body" data-scroll-id="auctions-body" style="overflow-y:auto;max-height:calc(100vh - 150px);">
+        <div class="wiki-section" style="margin-top:0;">
+          <div class="wiki-section-title">Daily Building Auctions (${s.auctions.length})</div>
+          ${
+            s.auctions.length === 0
+              ? `<div class="tiny muted">All auctions ended. New lots list every day at 00:00 UTC.</div>`
+              : `<div class="wiki-grid-2">
+                  ${s.auctions
+                    .map((auc) => {
+                      const def = BUILDINGS[auc.buildingType];
+                      const nextMinBid = Math.round(auc.currentBidUsd * 1.05);
+                      const timeLeft = Math.max(0, auc.endsTotalHours - s.totalHours);
+                      return `
+                      <div class="ach-card">
+                        <div style="display:flex;align-items:center;gap:10px;">
+                          <img src="${BUILDING_ARTWORK_URL}/${esc(auc.buildingType)}.png" style="width:48px;height:48px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:var(--well-bg);padding:3px;" />
+                          <div style="flex:1;">
+                            <button class="wiki-link" data-action="enc-open-building" data-building="${esc(auc.buildingType)}">${esc(def?.name ?? auc.buildingType)} · Lv.${auc.level}</button>
+                            <div class="tiny muted">${esc(auc.sellerName)} · Ends in ${fmtTimeLeft(timeLeft)}</div>
+                            ${typeof auc.abundance === 'number' ? `<span class="tag warn">${(auc.abundance * 100).toFixed(1)}% Abundance</span>` : ''}
+                          </div>
+                        </div>
+                        <div class="tiny muted">${esc(auc.notes ?? '')}</div>
+                        <div style="display:flex;justify-content:space-between;font-size:12px;">
+                          <span>Current Bid: <b class="mono">${money(auc.currentBidUsd)}</b></span>
+                          <span class="tiny">${auc.playerIsHighest ? '<span class="tag good">YOU LEAD</span>' : esc(auc.highestBidder)}</span>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                          <button class="btn tiny primary" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}">Bid ${money(nextMinBid)}</button>
+                          <button class="btn tiny" data-action="buyout-auction" data-auction="${esc(auc.id)}">Buy Now ${money(auc.buyNowUsd)}</button>
+                        </div>
+                      </div>`;
+                    })
+                    .join('')}
+                </div>`
+          }
+        </div>
+
+        <div class="wiki-section">
+          <div class="wiki-section-title">Government Procurement Orders (${openGov.length} Open)</div>
+          ${
+            openGov.length === 0
+              ? `<div class="tiny muted">No open government tenders right now. New tenders rotate daily at 00:00 UTC.</div>`
+              : `<div style="overflow-x:auto;">
+                  <table class="wiki-table">
+                    <thead><tr><th>Agency</th><th>Item</th><th>Qty</th><th>Your Stock</th><th>Payout / u</th><th>Deadline</th><th></th></tr></thead>
+                    <tbody>
+                      ${openGov
+                        .map((g) => {
+                          const have = Math.floor(getLotQty(s, g.itemId, g.minQuality));
+                          return `
+                          <tr>
+                            <td><b>${esc(g.agencyName)}</b></td>
+                            <td><button class="wiki-link" data-action="enc-open-item" data-item="${esc(g.itemId)}">${esc(RESOURCES[g.itemId]?.name ?? g.itemId)} Q${g.minQuality}+</button></td>
+                            <td class="mono">${g.qty}</td>
+                            <td class="mono ${have >= g.qty ? 'pos' : ''}">${have}</td>
+                            <td class="mono pos">${money(g.rewardPerUnit)} <span class="tag good">+${g.bonusPctOverSpot}%</span></td>
+                            <td class="mono tiny">${fmtTimeLeft(g.deadlineTotalHours - s.totalHours)}</td>
+                            <td><button class="btn tiny primary" data-action="fulfill-gov-order" data-order="${esc(g.id)}">Fulfill</button></td>
+                          </tr>`;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>`
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
+  const ch = draft.selectedChatChannel ?? 'general';
+  const partnerId = draft.selectedPartnerId || PARTNERS[0].id;
+  const activePartner = PARTNERS.find((p) => p.id === partnerId) ?? PARTNERS[0];
+
+  const renderChannelMessages = (channel: 'general' | 'trade' | 'help') => {
+    const msgs = (s.chatMessages ?? []).filter((m) => m.channel === channel);
+    return `
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:310px;overflow-y:auto;padding:4px;">
+        ${msgs
+          .map(
+            (m) => `
+          <div style="padding:8px;border:1px solid var(--border);border-radius:6px;background:${m.isPlayer ? 'rgba(59,130,246,0.1)' : 'var(--well-bg)'};">
+            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px;">
+              <b>${esc(m.authorName)}</b>
+              <span class="mono muted">D${m.day} ${String(m.hour).padStart(2, '0')}:00</span>
+            </div>
+            <div style="font-size:12px;">${esc(m.text)}${
+              m.itemTag
+                ? ` <button class="wiki-link tiny" data-action="enc-open-item" data-item="${esc(m.itemTag)}">[${esc(RESOURCES[m.itemTag]?.name ?? m.itemTag)} Wiki]</button>`
+                : ''
+            }</div>
+          </div>`
+          )
+          .join('')}
+      </div>
+      <div style="display:flex;gap:6px;margin-top:8px;">
+        <input type="text" placeholder="${channel === 'trade' ? 'Advertise with :item_id: (e.g. Selling :apples: Q0)' : 'Write a message...'}" value="${esc(draft.chatDraft ?? '')}" data-draft-input="chatDraft" style="flex:1;padding:6px 8px;font-size:12px;" />
+        <button class="btn primary tiny" data-action="send-chat" data-channel="${channel}">Send</button>
+      </div>
+    `;
+  };
+
+  return `
+    <div class="panel">
+      <div class="panel-head">
+        <span>Chat, Trade Floor &amp; Company Times</span>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          ${(['general', 'trade', 'help', 'newspaper', 'dms'] as const)
+            .map(
+              (c) =>
+                `<button class="btn tiny ${ch === c ? 'primary' : ''}" data-action="select-chat-channel" data-channel="${c}">${
+                  c === 'dms' ? 'Partner DMs' : c === 'newspaper' ? 'Times' : c.toUpperCase()
+                }</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+      <div class="panel-body" data-scroll-id="chat-body" style="overflow-y:auto;max-height:calc(100vh - 160px);">
+        ${
+          ch === 'general' || ch === 'trade' || ch === 'help'
+            ? renderChannelMessages(ch)
+            : ch === 'newspaper'
+              ? `
+                ${(s.newsFeed ?? [])
+                  .map(
+                    (n) => `
+                  <div class="wiki-section" style="margin-top:0;margin-bottom:8px;">
+                    <div class="wiki-section-title"><span>${esc(n.title)}</span><span class="tag">${esc(n.tag)} · D${n.day}</span></div>
+                    <div class="tiny">${esc(n.body)}</div>
+                  </div>`
+                  )
+                  .join('')}`
+              : `
+                <div class="chat-layout">
+                  <div style="display:flex;flex-direction:column;gap:4px;">
+                    ${PARTNERS.map(
+                      (p) => `
+                      <button class="btn tiny ${activePartner.id === p.id ? 'primary' : ''}" style="justify-content:flex-start;text-align:left;" data-action="select-dm-partner" data-partner="${esc(p.id)}">
+                        ${esc(p.name)}
+                      </button>`
+                    ).join('')}
+                  </div>
+                  <div>
+                    <div class="wiki-section" style="margin-top:0;">
+                      <div class="wiki-section-title">
+                        <span>${esc(activePartner.name)}</span>
+                        <span class="tag good">${activePartner.reliability}% Reliable</span>
+                      </div>
+                      <div class="tiny muted" style="margin-bottom:6px;">${esc(activePartner.specialty)}</div>
+                      <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">
+                        ${activePartner.preferredItems
+                          .slice(0, 6)
+                          .map(
+                            (id) =>
+                              `<button class="btn tiny" data-action="enc-open-item" data-item="${esc(id)}">${esc(RESOURCES[id]?.name ?? id)}</button>`
+                          )
+                          .join('')}
+                      </div>
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                        <button class="btn tiny primary" data-action="quick-contract-partner" data-partner="${esc(activePartner.id)}">Send Contract Offer</button>
+                        <button class="btn tiny" data-action="view-company" data-partner="${esc(activePartner.id)}">View Campus &amp; Buildings</button>
+                      </div>
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:6px;max-height:210px;overflow-y:auto;margin-top:8px;">
+                      ${(s.partnerMessages ?? [])
+                        .filter((m) => m.partnerId === activePartner.id)
+                        .map(
+                          (m) => `
+                        <div style="padding:7px;border-radius:6px;border:1px solid var(--border);background:${m.sender === 'player' ? 'rgba(59,130,246,0.1)' : 'var(--well-bg)'};">
+                          <div class="tiny muted"><b>${m.sender === 'player' ? esc(s.companyName) : esc(activePartner.name)}</b> · D${m.day}</div>
+                          <div style="font-size:12px;">${esc(m.text)}</div>
+                        </div>`
+                        )
+                        .join('') || `<div class="tiny muted">No messages with ${esc(activePartner.name)} yet.</div>`}
+                    </div>
+                    <div style="display:flex;gap:6px;margin-top:8px;">
+                      <input type="text" placeholder="Message ${esc(activePartner.name)}..." value="${esc(draft.dmDraft ?? '')}" data-draft-input="dmDraft" style="flex:1;padding:6px 8px;font-size:12px;" />
+                      <button class="btn primary tiny" data-action="send-dm" data-partner="${esc(activePartner.id)}">Send DM</button>
+                    </div>
+                  </div>
+                </div>`
+        }
+      </div>
+    </div>
+  `;
+}

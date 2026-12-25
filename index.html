@@ -1,88 +1,88 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#1c1c1c" id="meta-theme-color">
+  <meta name="theme-color" content="#262626" id="meta-theme-color">
   <title>Apex Supply Tycoon</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Anton&family=Montserrat:wght@400;700&family=Roboto+Condensed:wght@400;700&family=Roboto:wght@400;700&display=swap" rel="stylesheet">
   <style>
     :root {
-      --primary-blue: #337ab7;
-      --primary-blue-hover: #286090;
-      --primary-blue-border: #2e6da4;
+      --primary-blue: #2e7bb5;
+      --primary-blue-hover: #256494;
+      --primary-blue-border: #256494;
       --simco-steel-blue: #3c8cb6;
       --simco-rush-navy: #023f66;
       --simco-green: #62b144;
       --simco-amber: #c15e01;
       --simco-teal: #5bbad5;
-      --success-bg: #5cb85c;
-      --success-border: #4cae4c;
+      --success-bg: #62b144;
+      --success-border: #519637;
       --info-bg: #5bc0de;
       --info-border: #46b8da;
       --warning-bg: #f0ad4e;
       --warning-border: #eea236;
-      --danger-bg: #d9534f;
-      --danger-hover: #c9302c;
-      --danger-border: #d43f3a;
-      --gold-star: #f0ad4e;
-      --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
+      --danger-bg: #c9302c;
+      --danger-hover: #ac2925;
+      --danger-border: #b52b27;
+      --gold-star: #e6a817;
+      --font-ui: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', Oxygen, Ubuntu, Cantarell, sans-serif;
       --font-heading: 'Roboto Condensed', 'Arial Narrow', sans-serif;
       --font-mono: Menlo, Monaco, Consolas, 'Courier New', monospace;
-      --topbar-h: 50px;
+      --topbar-h: 52px;
       --rail-w: 186px;
     }
 
     html[data-theme="dark"] {
-      --chrome-bg: #080808;
-      --app-bg: #1c1c1c;
-      --panel-bg: #212121;
-      --card-bg: #262626;
-      --well-bg: #2a2a2a;
-      --hover-bg: #303030;
-      --input-bg: #181818;
-      --border: #333333;
-      --border-strong: #444444;
-      --text-0: #f2f2f2;
-      --text-1: #d4d4d4;
-      --text-2: #b8b8b8;
+      --chrome-bg: #262626;
+      --app-bg: #181b1e;
+      --panel-bg: #212529;
+      --card-bg: #282c32;
+      --well-bg: #2f343b;
+      --hover-bg: #353b42;
+      --input-bg: #16181b;
+      --border: #363c43;
+      --border-strong: #495057;
+      --text-0: #f2f4f7;
+      --text-1: #d4d8dd;
+      --text-2: #a9b1b9;
       --soft-success-bg: rgba(98, 177, 68, 0.16);
       --soft-success-text: #85d466;
       --soft-info-bg: rgba(91, 192, 222, 0.16);
       --soft-info-text: #7fd4ec;
       --soft-warn-bg: rgba(240, 173, 78, 0.16);
       --soft-warn-text: #f5c678;
-      --soft-danger-bg: rgba(217, 83, 79, 0.18);
+      --soft-danger-bg: rgba(201, 48, 44, 0.18);
       --soft-danger-text: #f08885;
-      --table-head-bg: #191919;
+      --table-head-bg: #1b1e22;
       --modal-backdrop: rgba(0, 0, 0, 0.72);
     }
 
     html[data-theme="light"] {
-      --chrome-bg: #080808;
-      --app-bg: #f5f5f5;
+      --chrome-bg: #262626;
+      --app-bg: #dce2e5;
       --panel-bg: #ffffff;
-      --card-bg: #fcfcfc;
-      --well-bg: #f5f5f5;
-      --hover-bg: #e6e6e6;
+      --card-bg: #f6f7f8;
+      --well-bg: #ebebeb;
+      --hover-bg: #e2e6ea;
       --input-bg: #ffffff;
-      --border: #e5e5e5;
-      --border-strong: #cccccc;
-      --text-0: #333333;
-      --text-1: #4a4a4a;
-      --text-2: #707070;
+      --border: #d5dbe0;
+      --border-strong: #bec6ce;
+      --text-0: #212529;
+      --text-1: #444b52;
+      --text-2: #68727a;
       --soft-success-bg: #dff0d8;
       --soft-success-text: #3c763d;
-      --soft-info-bg: #d9edf7;
-      --soft-info-text: #31708f;
+      --soft-info-bg: #e1f0fa;
+      --soft-info-text: #27648f;
       --soft-warn-bg: #fcf8e3;
       --soft-warn-text: #8a6d3b;
       --soft-danger-bg: #f2dede;
       --soft-danger-text: #a94442;
-      --table-head-bg: #f5f5f5;
-      --modal-backdrop: rgba(0, 0, 0, 0.5);
+      --table-head-bg: #f1f3f5;
+      --modal-backdrop: rgba(15, 23, 30, 0.45);
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1381,6 +1381,852 @@
         color: #ffffff;
       }
     }
+
+    /* ---------- v2 Wiki, Extra Tabs & Micro-Polish Styles ---------- */
+    .nav-rail {
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .nav-rail::-webkit-scrollbar { display: none; }
+    .nav-tab { flex: 0 0 auto; white-space: nowrap; }
+
+    .wiki-link {
+      background: none;
+      border: none;
+      padding: 0;
+      margin: 0;
+      color: var(--primary-blue, #3b82f6);
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      text-align: left;
+    }
+    .wiki-link:hover {
+      text-decoration: underline;
+    }
+
+    .wiki-nav-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--well-bg);
+    }
+    .wiki-breadcrumb {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-1);
+      flex-wrap: wrap;
+    }
+    .wiki-hero {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--card-bg);
+      flex-wrap: wrap;
+    }
+    .wiki-hero-thumb {
+      width: 64px;
+      height: 64px;
+      object-fit: contain;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--well-bg);
+      padding: 4px;
+    }
+    .wiki-section {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--card-bg);
+      padding: 10px 12px;
+      margin-top: 10px;
+    }
+    .wiki-section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-1);
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .wiki-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    .wiki-chip-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 8px;
+    }
+    .wiki-chip-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      background: var(--well-bg);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      text-align: left;
+      color: var(--text-0);
+    }
+    .wiki-chip-card:hover {
+      border-color: var(--primary-blue, #3b82f6);
+    }
+    .wiki-callout {
+      border-left: 3px solid var(--primary-blue, #3b82f6);
+      background: var(--well-bg);
+      padding: 8px 10px;
+      border-radius: 4px;
+      font-size: 12px;
+      color: var(--text-0);
+      margin-top: 8px;
+    }
+    .wiki-calc-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: flex-end;
+      margin-bottom: 10px;
+    }
+    .wiki-calc-controls label {
+      display: flex;
+      flex-direction: column;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-1);
+      gap: 3px;
+    }
+    .wiki-calc-controls input,
+    .wiki-calc-controls select {
+      min-width: 72px;
+      padding: 4px 6px;
+      font-size: 12px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--panel-bg);
+      color: var(--text-0);
+    }
+    .wiki-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+    }
+    .wiki-table th,
+    .wiki-table td {
+      padding: 5px 7px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    .wiki-table th {
+      color: var(--text-1);
+      font-size: 10px;
+      text-transform: uppercase;
+      font-weight: 700;
+      background: var(--well-bg);
+    }
+    .progress-bar-wrap {
+      width: 100%;
+      height: 6px;
+      background: var(--well-bg);
+      border-radius: 4px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-bar-fill {
+      height: 100%;
+      background: var(--simco-green, #62b144);
+    }
+    .profile-logo {
+      width: 58px;
+      height: 58px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      flex-shrink: 0;
+      color: #fff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.2);
+    }
+    .ach-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      background: var(--card-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ach-card.unlocked {
+      border-color: var(--simco-green, #62b144);
+    }
+    .tier-badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      font-family: "Space Mono", monospace;
+      border: 1px solid currentColor;
+    }
+    .chat-layout {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      gap: 10px;
+      min-height: 360px;
+    }
+    @media (max-width: 767px) {
+      .chat-layout { grid-template-columns: 1fr; }
+    }
+
+    /* === Sim Companies Authentic UI Layer === */
+    .hamburger-btn {
+      display: inline-flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 4px;
+      width: 34px;
+      height: 34px;
+      padding: 6px;
+      border-radius: 4px;
+      border: 1px solid #3c3c3c;
+      background: #1d1d1d;
+      cursor: pointer;
+    }
+    .hamburger-btn span {
+      display: block;
+      width: 100%;
+      height: 2px;
+      background: #e5e7eb;
+      border-radius: 1px;
+    }
+    .hamburger-btn:hover { border-color: #58a6d8; background: #2d2d2d; }
+
+    .tb-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 104px;
+    }
+    .tb-cash-btn {
+      padding: 2px 10px;
+      height: 21px;
+      font-size: 13px;
+      line-height: 1;
+      border-radius: 4px;
+      justify-content: center;
+    }
+    .tb-tutorial-pill {
+      padding: 1px 8px;
+      height: 17px;
+      font-size: 10px;
+      border-radius: 4px;
+      justify-content: center;
+      width: 100%;
+    }
+    .tb-boost-pill.dev-on {
+      background: linear-gradient(135deg, #166534, #15803d);
+      border-color: #4ade80;
+      color: #ffffff;
+    }
+    .btn-dev-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 4px;
+      border: 1px solid #4b5563;
+      background: #1c1f24;
+      color: #d1d5db;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-dev-toggle.active {
+      background: #16a34a;
+      border-color: #4ade80;
+      color: #ffffff;
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.35);
+    }
+
+    /* Slide-out Charcoal Drawer (Screenshot 6) */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 180;
+      background: rgba(0, 0, 0, 0.45);
+    }
+    .drawer-backdrop.hidden { display: none; }
+    .simco-drawer {
+      position: fixed;
+      top: var(--topbar-h);
+      left: 0;
+      bottom: 0;
+      width: 260px;
+      max-width: 82vw;
+      background: #262626;
+      color: #f3f4f6;
+      border-right: 1px solid #3a3a3a;
+      padding: 12px 0;
+      overflow-y: auto;
+      z-index: 190;
+      box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
+    }
+    .simco-drawer-sec {
+      padding: 8px 18px 4px;
+      font-family: var(--font-heading);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #4fc3f7;
+    }
+    .simco-drawer-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 10px 20px;
+      border: none;
+      background: transparent;
+      color: #f3f4f6;
+      font-size: 14px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .simco-drawer-item:hover { background: #333333; }
+    .simco-drawer-item.active { background: #2e7bb5; font-weight: 700; }
+
+    /* Floating Go To Map CTA */
+    .floating-go-map {
+      position: fixed;
+      left: 198px;
+      bottom: 16px;
+      z-index: 45;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 16px;
+      border-radius: 5px;
+      background: #4e8fd8;
+      border: 1px solid #3b7bc2;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+    }
+    .floating-go-map:hover { background: #3c7ec8; }
+    @media (max-width: 767px) {
+      .floating-go-map { left: 12px; bottom: 66px; }
+    }
+
+    /* Occupied Building Card & Product Grid (Screenshots 1 & 3) */
+    .simco-bldg-card {
+      position: relative;
+      background: var(--well-bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .simco-bldg-top {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: flex-start;
+    }
+    .simco-sq-toolbar {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .simco-sq-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 36px;
+      height: 32px;
+      padding: 0 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--panel-bg);
+      color: var(--text-0);
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .simco-sq-btn:hover:not(:disabled) { background: var(--hover-bg); border-color: var(--primary-blue); }
+    .simco-sq-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .simco-bldg-art {
+      width: 112px;
+      height: 112px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+    .simco-bldg-title {
+      font-family: var(--font-heading);
+      font-size: 20px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-0);
+      line-height: 1.1;
+      margin-top: 4px;
+    }
+    .simco-bldg-level {
+      font-family: var(--font-heading);
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--text-2);
+      margin-bottom: 8px;
+    }
+    .simco-bldg-stats {
+      font-size: 13px;
+      color: var(--text-1);
+      line-height: 1.55;
+    }
+    .simco-more-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin: 10px 0;
+    }
+    .simco-more-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      padding: 8px 12px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--panel-bg);
+      color: var(--text-0);
+      font-family: var(--font-heading);
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      text-align: left;
+    }
+    .simco-more-row:hover:not(:disabled) { background: var(--hover-bg); border-color: var(--primary-blue); }
+    .simco-more-row:disabled { opacity: 0.5; cursor: not-allowed; }
+    .simco-more-row.danger { color: var(--danger-bg); }
+
+    .simco-prod-section-hdr {
+      font-family: var(--font-heading);
+      font-size: 14px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      text-align: center;
+      color: var(--text-1);
+      margin: 6px 0 8px;
+    }
+    .simco-prod-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .simco-prod-tile {
+      position: relative;
+      border: 2px solid var(--border);
+      border-radius: 3px;
+      background: var(--well-bg);
+      overflow: hidden;
+      cursor: pointer;
+      text-align: center;
+      padding: 0;
+      color: var(--text-0);
+      transition: border-color 0.12s;
+    }
+    .simco-prod-tile:hover { border-color: var(--primary-blue); }
+    .simco-prod-tile.selected { border-color: #2e7bb5; box-shadow: 0 0 0 2px rgba(46, 123, 181, 0.25); }
+    .simco-prod-qty {
+      position: absolute;
+      top: 5px;
+      left: 7px;
+      font-size: 12px;
+      font-style: italic;
+      color: var(--text-2);
+      font-family: var(--font-mono);
+    }
+    .simco-prod-img-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px 8px 8px;
+      min-height: 82px;
+    }
+    .simco-prod-img { width: 58px; height: 58px; object-fit: contain; }
+    .simco-prod-footer {
+      background: var(--panel-bg);
+      border-top: 1px solid var(--border);
+      padding: 5px 6px;
+      font-family: var(--font-heading);
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--text-0);
+    }
+
+    /* Place Building 2-Column Catalog Grid (Screenshot 4) */
+    .simco-build-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 480px) {
+      .simco-build-grid { grid-template-columns: 1fr; }
+    }
+    .simco-build-card {
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: var(--panel-bg);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+      transition: border-color 0.12s, transform 0.1s;
+    }
+    .simco-build-card:hover { border-color: var(--primary-blue); transform: translateY(-1px); }
+    .simco-build-art-box {
+      background: var(--well-bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 6px 4px;
+      min-height: 88px;
+      position: relative;
+    }
+    .simco-build-art-box img { width: 78px; height: 78px; object-fit: contain; }
+    .simco-build-name {
+      text-align: center;
+      font-family: var(--font-heading);
+      font-size: 16px;
+      font-weight: 700;
+      padding: 5px 6px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-bg);
+      color: var(--text-0);
+    }
+    .simco-build-bom {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 3px 6px;
+      padding: 6px 8px 4px;
+      background: var(--well-bg);
+      font-size: 11px;
+      font-family: var(--font-mono);
+    }
+    .simco-bom-cell {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .simco-bom-cell img { width: 16px; height: 16px; object-fit: contain; }
+    .simco-bom-cell.lacking { color: #c9302c; font-weight: 700; }
+    .simco-build-approx {
+      background: var(--well-bg);
+      padding: 2px 6px 6px;
+      text-align: center;
+      font-size: 11px;
+      color: var(--text-2);
+    }
+
+    /* Upgrade / Build Modal Table (Screenshot 2) */
+    .simco-bom-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .simco-bom-table th {
+      background: transparent;
+      border-bottom: 1px solid var(--border-strong);
+      font-size: 12px;
+      text-transform: none;
+      text-align: right;
+      padding: 6px 6px;
+    }
+    .simco-bom-table th:first-child { text-align: left; }
+    .simco-bom-table td {
+      border-bottom: none;
+      padding: 5px 6px;
+      text-align: right;
+      font-family: var(--font-mono);
+    }
+    .simco-bom-table td:first-child {
+      text-align: left;
+      font-family: var(--font-ui);
+    }
+    .simco-summary-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      padding: 2px 0;
+    }
+    .simco-modal-actions {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+      width: 100%;
+    }
+    .simco-changed-mind {
+      background: none;
+      border: none;
+      color: var(--primary-blue);
+      font-size: 13px;
+      cursor: pointer;
+      padding: 2px 4px;
+    }
+    .simco-changed-mind:hover { text-decoration: underline; }
+
+    /* Exchange Ticker Strip & 5-col Tile Grid (Screenshot 5) */
+    .simco-ticker-bar {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      overflow-x: auto;
+      padding: 7px 12px;
+      margin-bottom: 10px;
+      border-radius: 4px;
+      background: #262626;
+      color: #f3f4f6;
+      border: 1px solid #3c3c3c;
+      scrollbar-width: none;
+    }
+    .simco-ticker-bar::-webkit-scrollbar { display: none; }
+    .simco-ticker-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: #f3f4f6;
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      white-space: nowrap;
+      padding: 2px 4px;
+      border-radius: 3px;
+    }
+    .simco-ticker-chip:hover { background: #363636; }
+    .simco-ticker-chip img { width: 20px; height: 20px; object-fit: contain; }
+    .simco-mkt-cat-title {
+      font-family: var(--font-heading);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--text-0);
+      margin: 10px 0 6px;
+    }
+    .simco-mkt-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 6px;
+    }
+    @media (max-width: 520px) {
+      .simco-mkt-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    .simco-mkt-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 4px 6px;
+      border-radius: 3px;
+      border: 2px solid transparent;
+      background: var(--well-bg);
+      cursor: pointer;
+      text-align: center;
+      color: var(--text-0);
+    }
+    .simco-mkt-tile:hover { border-color: var(--primary-blue); }
+    .simco-mkt-tile.selected { border-color: var(--primary-blue); background: var(--soft-info-bg); }
+    .simco-mkt-tile img { width: 42px; height: 42px; object-fit: contain; }
+    .simco-mkt-tile-price { font-family: var(--font-mono); font-size: 10px; font-weight: 700; margin-top: 3px; }
+
+    /* Encyclopedia 4-col Tiles (Screenshot 7) */
+    .simco-enc-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 580px) {
+      .simco-enc-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    .simco-enc-tile {
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--well-bg);
+      overflow: hidden;
+      cursor: pointer;
+      padding: 0;
+      color: var(--text-0);
+    }
+    .simco-enc-tile:hover { border-color: var(--primary-blue); }
+    .simco-enc-tile-top {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px 6px;
+      min-height: 76px;
+    }
+    .simco-enc-tile-top img { width: 52px; height: 52px; object-fit: contain; }
+    .simco-enc-tile-lbl {
+      background: var(--panel-bg);
+      border-top: 1px solid var(--border);
+      padding: 5px 4px;
+      font-family: var(--font-heading);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      text-align: center;
+      width: 100%;
+    }
+
+    /* Library List Rows (Screenshots 8 & 9) */
+    .simco-lib-cat {
+      font-family: var(--font-heading);
+      font-size: 17px;
+      font-weight: 700;
+      margin: 12px 0 6px;
+      color: var(--text-0);
+    }
+    .simco-lib-group {
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--panel-bg);
+      overflow: hidden;
+    }
+    .simco-lib-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      padding: 12px 14px;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-bg);
+      color: var(--text-0);
+      font-size: 14px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .simco-lib-row:last-child { border-bottom: none; }
+    .simco-lib-row:hover { background: var(--hover-bg); }
+    .simco-lib-row .chev { margin-left: auto; color: var(--text-2); font-weight: 700; }
+
+    /* Achievements Diagonal-Striped Amber Cards (Screenshots 10–13) */
+    .simco-ach-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .simco-ach-card {
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--panel-bg);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .simco-ach-card.unlocked { border-left: 4px solid #62b144; }
+    .simco-ach-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .simco-ach-stars {
+      display: flex;
+      gap: 3px;
+      font-size: 15px;
+      color: #f0ad4e;
+    }
+    .simco-ach-reward {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 9px;
+      border-radius: 4px;
+      background: var(--well-bg);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: #2e7bb5;
+    }
+    .simco-stripe-wrap {
+      position: relative;
+      width: 100%;
+      height: 22px;
+      border-radius: 3px;
+      background: var(--well-bg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .simco-stripe-fill {
+      height: 100%;
+      background: repeating-linear-gradient(
+        -45deg,
+        #f2ad4e,
+        #f2ad4e 10px,
+        #e59a32 10px,
+        #e59a32 20px
+      );
+      transition: width 0.25s ease;
+    }
+    .simco-stripe-fill.done {
+      background: repeating-linear-gradient(
+        -45deg,
+        #62b144,
+        #62b144 10px,
+        #519a35 10px,
+        #519a35 20px
+      );
+    }
+    .simco-stripe-txt {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #1f2328;
+      text-shadow: 0 0 3px rgba(255, 255, 255, 0.75);
+    }
+    html[data-theme="dark"] .simco-stripe-txt {
+      color: #ffffff;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    }
   </style>
 </head>
 <body>
@@ -1399,7 +2245,7 @@
         <span class="title-pill">Q0–Q12 Warehouse</span>
         <span class="title-pill">Construction BOM</span>
         <span class="title-pill">Abundance &amp; Robots</span>
-        <span class="title-pill">Dark / Light Mode</span>
+        <span class="title-pill">Dev Mode (∞ Boosts)</span>
       </div>
       <div class="title-actions">
         <button id="btn-start" class="btn btn-primary btn-lg">Launch Operations</button>
@@ -1418,6 +2264,7 @@
     </div>
   </div>
 
+  <div id="drawer-root"></div>
   <div class="modal-backdrop hidden" id="modal-root"></div>
   <div class="toast-stack" id="toast-stack"></div>
 

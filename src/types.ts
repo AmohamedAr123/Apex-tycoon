@@ -112,6 +112,8 @@ export interface ProductionOrder {
   unitCostEstimate: number;
   upfrontWagesPaid?: number;
   batchLevel?: number;
+  targetUnits?: number;
+  isUnitScaled?: boolean;
 }
 
 export interface RetailOrder {
@@ -192,6 +194,9 @@ export interface InventoryLot {
   quality: number; // 0..12
   qty: number;
   avgCost: number;
+  isBlocked?: boolean;
+  isLocked?: boolean;
+  displayOnProfile?: boolean;
 }
 
 export interface OrderBookLevel {
@@ -211,6 +216,13 @@ export interface MarketEntry {
   asks: OrderBookLevel[];
 }
 
+export interface PartnerBuiltPlot {
+  buildingType: BuildingType;
+  level: number;
+  itemId?: ResourceId;
+  abundancePct?: number;
+}
+
 export interface PartnerCompany {
   id: string;
   name: string;
@@ -218,6 +230,15 @@ export interface PartnerCompany {
   preferredItems: ResourceId[];
   reliability: number; // 0..100
   priceBias: number;
+  logoIcon?: string;
+  logoColor?: string;
+  bio?: string;
+  rating?: string;
+  cv?: number;
+  tags?: string[];
+  builtPlots?: PartnerBuiltPlot[];
+  producesItems?: ResourceId[];
+  needsItems?: ResourceId[];
 }
 
 export type ContractDirection = 'buy_from_player' | 'sell_to_player';
@@ -323,11 +344,151 @@ export interface PurchasedBond {
 export interface CompanyValuePoint {
   day: number;
   value: number;
+  cv?: number;
+  cash?: number;
+  bv?: number;
+  inv?: number;
 }
 
 export interface AchievementsState {
   scientist: boolean;
   knowItAll: boolean;
+  millionaire?: boolean;
+  tycoon10m?: boolean;
+  retailer?: boolean;
+  industrialist?: boolean;
+  bondHolder?: boolean;
+  bondIssuer?: boolean;
+  prospector?: boolean;
+  trainer?: boolean;
+  rocketLauncher?: boolean;
+  perfectionistQ5?: boolean;
+  perfectionistQ10?: boolean;
+  fullCampus?: boolean;
+  unlockedDays?: Record<string, number>;
+}
+
+export type TransactionCategory =
+  | 'revenue'
+  | 'expense'
+  | 'trade'
+  | 'bond'
+  | 'tax'
+  | 'exec'
+  | 'rd'
+  | 'construction';
+
+export interface TransactionEntry {
+  id: string;
+  timestampMs: number;
+  day: number;
+  hour: number;
+  category: TransactionCategory;
+  label: string;
+  amountUsd: number;
+  balanceAfterUsd: number;
+  itemId?: ResourceId;
+  qty?: number;
+}
+
+export interface DailyStatementSnapshot {
+  day: number;
+  ledger: AccountingLedger;
+  cashEnd: number;
+  inventoryValueEnd: number;
+  buildingValueEnd: number;
+  patentValueEnd: number;
+  bondsLiabilityEnd: number;
+  netWorthEnd: number;
+  dailyProfit: number;
+  dailyTaxesOverhead: number;
+}
+
+export interface CertificateEntry {
+  id: string;
+  title: string;
+  awardedDay: number;
+  tier: 'bronze' | 'silver' | 'gold' | 'platinum';
+  description: string;
+}
+
+export interface CollectibleEntry {
+  id: string;
+  name: string;
+  season: SeasonId;
+  rarity: 'common' | 'rare' | 'epic' | 'legendary';
+  ownedQty: number;
+  acquiredDay: number;
+  description: string;
+}
+
+export interface BuildingAuction {
+  id: string;
+  buildingType: BuildingType;
+  level: number;
+  abundance?: number | null;
+  currentBidUsd: number;
+  buyNowUsd: number;
+  highestBidder: string;
+  playerIsHighest: boolean;
+  endsTotalHours: number;
+  sellerName: string;
+  notes?: string;
+}
+
+export interface GovernmentOrder {
+  id: string;
+  agencyName: string;
+  itemId: ResourceId;
+  minQuality: number;
+  qty: number;
+  rewardPerUnit: number;
+  bonusPctOverSpot: number;
+  deadlineTotalHours: number;
+  status: 'open' | 'fulfilled' | 'expired';
+}
+
+export interface BondMarketListing {
+  id: string;
+  issuerName: string;
+  rating: CreditRating;
+  principal: number;
+  dailyRatePct: number;
+  maturityDays: number;
+  recoveryPct: number;
+  createdDay: number;
+}
+
+export interface NewspaperIssue {
+  id: string;
+  issueNumber: number;
+  day: number;
+  title: string;
+  summary: string;
+  highlights: string[];
+  phase: EconomyPhase;
+}
+
+export interface PartnerMessage {
+  id: string;
+  partnerId: string;
+  sender: 'player' | 'partner';
+  text: string;
+  day: number;
+  hour: number;
+  channel?: 'general' | 'trade' | 'help' | 'dms';
+  authorName?: string;
+}
+
+export interface PlayerChatMessage {
+  id: string;
+  channel: 'general' | 'trade' | 'help';
+  authorName: string;
+  text: string;
+  day: number;
+  hour: number;
+  isPlayer: boolean;
+  itemTag?: ResourceId;
 }
 
 export interface AccountingLedger {
@@ -377,9 +538,20 @@ export type TabId =
   | 'contracts'
   | 'executives'
   | 'encyclopedia'
+  | 'library'
+  | 'auctions'
+  | 'profile'
   | 'chat';
 
-export type HqSubTab = 'overview' | 'accounting' | 'bonds' | 'rd' | 'economy';
+export type HqSubTab =
+  | 'overview'
+  | 'accounting'
+  | 'transactions'
+  | 'statements'
+  | 'bonds'
+  | 'rd'
+  | 'economy'
+  | 'achievements';
 
 export interface GameState {
   schemaVersion: number;
@@ -396,6 +568,7 @@ export interface GameState {
   activeModifiers: ActiveModifier[];
   cash: number;
   simBoosts: number;
+  devMode?: boolean;
   playerLevel: number;
   playerXp: number;
   unlockedSlots: number;
@@ -441,6 +614,29 @@ export interface GameState {
   lastAccountingOverheadPaid: number;
   lastRealTimestampMs: number;
   lockedInventoryKeys: Record<string, boolean>;
+  // v2 Wiki, Profile, History, Auctions & Social fields (all optional-safe on hydrate)
+  companyBio: string;
+  companyTags: string[];
+  companyLogoColor: string;
+  companyLogoIcon: string;
+  transactions: TransactionEntry[];
+  statementHistory: DailyStatementSnapshot[];
+  certificates: CertificateEntry[];
+  collectibles: CollectibleEntry[];
+  auctions: BuildingAuction[];
+  govOrders: GovernmentOrder[];
+  bondMarketListings: BondMarketListing[];
+  newspaperArchive: NewspaperIssue[];
+  partnerMessages: PartnerMessage[];
+  chatMessages: PlayerChatMessage[];
+  totalRetailUnitsSold: number;
+  totalContractsCompleted: number;
+  totalRocketsLaunched: number;
+  maxAbundanceRolled: number;
+  nextTxSeq: number;
+  nextAuctionSeq: number;
+  nextMsgSeq: number;
+  nextNewspaperSeq: number;
 }
 
 export interface GameHandle {

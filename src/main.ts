@@ -11,6 +11,8 @@ import {
 import { startBackgroundCanvas } from './canvasBg';
 import {
   acceptIncomingContract,
+  buyBondFromListing,
+  buyNowAuction,
   buyNpcBond,
   callIssuedBond,
   cancelExchangeOrder,
@@ -22,24 +24,33 @@ import {
   declineContract,
   deliverSalesOfficeOrder,
   demolishBuilding,
+  dismissApprentice,
   dismissExecutive,
+  fulfillGovOrder,
   getCompanyValue,
   getLotQty,
   getNetWorth,
   getSpotPrice,
+  hireApprentice,
   hireExecutive,
   hydrateState,
   issueBond,
   marketBuy,
   marketSell,
+  placeAuctionBid,
   placeExchangeBuyOrder,
+  postChatMessage,
+  promoteApprenticeToExec,
   reconstructRestaurantStyle,
   refreshCandidates,
   rejectSalesOfficeOrder,
   renameBuilding,
+  resolveExecutiveStrike,
   rollPatents,
   rushPlotJob,
+  sellHeldBond,
   sendOutgoingContract,
+  sendPartnerDm,
   startProduction,
   startQualityResearch,
   startRestaurantCycle,
@@ -49,11 +60,17 @@ import {
   switchRealm,
   syncRealTimeClock,
   toggleInventoryLock,
+  toggleDevMode,
+  toggleLotBlocked,
+  toggleLotLocked,
+  toggleLotShowcase,
   toggleRecreationAutoRenew,
   toggleRobots,
+  trainApprentice,
   trainExecutive,
   unlockExtraStaffSlot,
   unlockPlotWithBoosts,
+  updateCompanyProfile,
   upgradeBuilding,
   type SimCallbacks,
 } from './sim/engine';
@@ -64,6 +81,7 @@ import type {
   ContractDirection,
   CreditRating,
   ExecutiveRole,
+  ExecutiveSkills,
   GameState,
   HqSubTab,
   RealmId,
@@ -72,6 +90,7 @@ import type {
 } from './types';
 import {
   createInitialDraft,
+  renderDrawer,
   renderModal,
   renderNavbar,
   renderOnboarding,
@@ -80,6 +99,7 @@ import {
   resetRenderCaches,
 } from './ui/render';
 import { createCampusMapController, preloadCampusAssets } from './ui/campusMap';
+import { openEncBuildingInDraft, openEncItemInDraft } from './ui/wiki';
 
 const SAVE_KEY = 'apex_supply_tycoon_v1';
 
@@ -100,6 +120,7 @@ const topbarEl = document.getElementById('topbar') as HTMLElement;
 const navbarEl = document.getElementById('navbar') as HTMLElement;
 const onboardingEl = document.getElementById('onboarding') as HTMLElement;
 const workspaceEl = document.getElementById('workspace') as HTMLElement;
+const drawerRootEl = document.getElementById('drawer-root') as HTMLElement;
 const modalRootEl = document.getElementById('modal-root') as HTMLElement;
 const toastStackEl = document.getElementById('toast-stack') as HTMLElement;
 const metaThemeEl = document.getElementById('meta-theme-color') as HTMLMetaElement | null;
@@ -108,6 +129,8 @@ const campusMap = createCampusMapController((plotIndex) => {
   if (state.screen !== 'playing') return;
   unlockAndStartBgm();
   state.selectedPlot = plotIndex;
+  draft.showBuildingMore = false;
+  draft.selectedRecipeId = null;
   playSfx('click');
   uiDirty = true;
   renderAll(true);
@@ -118,7 +141,7 @@ function applyTheme(): void {
   const theme = state.theme === 'light' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', theme);
   if (metaThemeEl) {
-    metaThemeEl.setAttribute('content', theme === 'light' ? '#ffffff' : '#1c1c1c');
+    metaThemeEl.setAttribute('content', '#262626');
   }
 }
 
@@ -201,6 +224,7 @@ function renderAll(forceWorkspace = false): void {
   applyTheme();
   if (state.screen !== 'playing') return;
   renderTopbar(topbarEl, state, isMuted(), isMusicMuted());
+  renderDrawer(drawerRootEl, state, draft, isMuted(), isMusicMuted());
   renderNavbar(navbarEl, state);
   renderOnboarding(onboardingEl, state);
   if (forceWorkspace || !isUserEditingInput()) {
@@ -226,6 +250,9 @@ function enterGame(resumeExisting: boolean): void {
     state = createInitialState();
     draft.modal = null;
   }
+  draft.drawerOpen = false;
+  draft.showBuildingMore = false;
+  draft.selectedRecipeId = null;
   state.screen = 'playing';
   state.speed = 1;
   if (resumeExisting) {
@@ -293,6 +320,40 @@ document.addEventListener('click', (e) => {
       void saveState(SAVE_KEY, state);
       break;
     }
+    case 'toggle-dev-mode': {
+      toggleDevMode(state, simCallbacks);
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'toggle-drawer': {
+      draft.drawerOpen = !draft.drawerOpen;
+      playSfx('click');
+      break;
+    }
+    case 'close-drawer': {
+      draft.drawerOpen = false;
+      playSfx('click');
+      break;
+    }
+    case 'drawer-nav': {
+      const tab = (target.dataset.tab as TabId | undefined) ?? 'map';
+      state.selectedTab = tab;
+      if (tab === 'chat') {
+        state.notificationsRead = state.newsFeed.length;
+      }
+      draft.drawerOpen = false;
+      playSfx('click');
+      break;
+    }
+    case 'drawer-hq': {
+      const sub = (target.dataset.sub as HqSubTab | undefined) ?? 'overview';
+      state.selectedTab = 'hq';
+      state.selectedHqSubTab = sub;
+      draft.companyNameDraft = state.companyName;
+      draft.drawerOpen = false;
+      playSfx('click');
+      break;
+    }
     case 'toggle-guide': {
       state.onboarding.dismissed = !state.onboarding.dismissed;
       playSfx('click');
@@ -350,6 +411,8 @@ document.addEventListener('click', (e) => {
     }
     case 'select-plot': {
       state.selectedPlot = Number(target.dataset.plot);
+      draft.showBuildingMore = false;
+      draft.selectedRecipeId = null;
       playSfx('click');
       break;
     }
@@ -466,11 +529,36 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'set-prod-mode': {
+      const mode = target.dataset.mode;
+      draft.prodInputMode = mode === 'units' ? 'units' : mode === 'hours' ? 'hours' : 'qty';
+      playSfx('click');
+      break;
+    }
     case 'set-prod-preset': {
-      const mode = target.dataset.mode === 'hours' ? 'hours' : 'qty';
-      const val = Math.max(1, Math.min(48, Number(target.dataset.val) || 1));
-      draft.prodInputMode = mode;
-      draft.prodBatches = val;
+      const mode = target.dataset.mode;
+      const val = Math.max(1, Number(target.dataset.val) || 1);
+      if (mode === 'hours') {
+        draft.prodInputMode = 'hours';
+        draft.prodHours = Math.min(48, Math.floor(val));
+        draft.prodMinutes = 0;
+      } else if (mode === 'units') {
+        draft.prodInputMode = 'units';
+        draft.prodUnits = Math.max(1, Math.round(val));
+      } else {
+        draft.prodInputMode = 'qty';
+        draft.prodBatches = Math.max(1, Math.min(48, Math.floor(val)));
+      }
+      playSfx('click');
+      break;
+    }
+    case 'toggle-building-more': {
+      draft.showBuildingMore = !draft.showBuildingMore;
+      playSfx('click');
+      break;
+    }
+    case 'select-recipe': {
+      draft.selectedRecipeId = target.dataset.recipe ?? null;
       playSfx('click');
       break;
     }
@@ -479,7 +567,9 @@ document.addEventListener('click', (e) => {
       const recipe = target.dataset.recipe ?? '';
       const q = Number(target.dataset.quality ?? 0);
       const batches = Number(target.dataset.batches ?? draft.prodBatches) || 1;
-      startProduction(state, plot, recipe, batches, q, simCallbacks);
+      const rawUnits = target.dataset.units;
+      const targetUnits = rawUnits ? Math.max(1, Math.round(Number(rawUnits))) : undefined;
+      startProduction(state, plot, recipe, batches, q, simCallbacks, targetUnits);
       break;
     }
     case 'start-retail': {
@@ -598,6 +688,11 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'market-view': {
+      draft.marketViewMode = target.dataset.mode === 'table' ? 'table' : 'grid';
+      playSfx('click');
+      break;
+    }
     case 'select-market-item': {
       state.selectedMarketItem = target.dataset.item as ResourceId;
       playSfx('click');
@@ -654,7 +749,7 @@ document.addEventListener('click', (e) => {
     }
     case 'roll-patents': {
       const item = target.dataset.item as ResourceId;
-      const units = Number(target.dataset.units ?? 1) || 1;
+      const units = Number(target.dataset.units ?? target.dataset.qty ?? 1) || 1;
       if (rollPatents(state, item, units, simCallbacks)) {
         void saveState(SAVE_KEY, state);
       }
@@ -676,11 +771,105 @@ document.addEventListener('click', (e) => {
     }
     case 'enc-mode': {
       draft.encMode = target.dataset.mode === 'buildings' ? 'buildings' : 'items';
+      draft.encSelectedType = null;
+      draft.encSelectedId = null;
       playSfx('click');
       break;
     }
     case 'enc-cat': {
       draft.encCategory = target.dataset.cat ?? 'all';
+      playSfx('click');
+      break;
+    }
+    case 'enc-open-item': {
+      const item = target.dataset.item ?? '';
+      if (item) {
+        openEncItemInDraft(draft, item);
+        state.selectedTab = 'encyclopedia';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'enc-open-building': {
+      const btype = target.dataset.building ?? '';
+      if (btype) {
+        openEncBuildingInDraft(draft, btype);
+        state.selectedTab = 'encyclopedia';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'enc-back': {
+      if (draft.encHistoryIdx > 0) {
+        draft.encHistoryIdx -= 1;
+        const entry = draft.encHistory[draft.encHistoryIdx];
+        if (entry) {
+          draft.encSelectedType = entry.type;
+          draft.encSelectedId = entry.id;
+          draft.encMode = entry.type === 'building' ? 'buildings' : 'items';
+        }
+        playSfx('click');
+      }
+      break;
+    }
+    case 'enc-forward': {
+      if (draft.encHistoryIdx < draft.encHistory.length - 1) {
+        draft.encHistoryIdx += 1;
+        const entry = draft.encHistory[draft.encHistoryIdx];
+        if (entry) {
+          draft.encSelectedType = entry.type;
+          draft.encSelectedId = entry.id;
+          draft.encMode = entry.type === 'building' ? 'buildings' : 'items';
+        }
+        playSfx('click');
+      }
+      break;
+    }
+    case 'enc-clear': {
+      draft.encSelectedType = null;
+      draft.encSelectedId = null;
+      playSfx('click');
+      break;
+    }
+    case 'jump-market': {
+      const item = target.dataset.item as ResourceId | undefined;
+      if (item) {
+        state.selectedMarketItem = item;
+        state.selectedMarketQuality = 0;
+      }
+      state.selectedTab = 'market';
+      playSfx('click');
+      break;
+    }
+    case 'jump-rd': {
+      state.selectedTab = 'hq';
+      state.selectedHqSubTab = 'rd';
+      playSfx('click');
+      break;
+    }
+    case 'jump-plot': {
+      const idx = Number(target.dataset.plot);
+      if (Number.isFinite(idx) && idx >= 0 && idx < 12) {
+        state.selectedPlot = idx;
+        draft.showBuildingMore = false;
+        draft.selectedRecipeId = null;
+        state.selectedTab = 'map';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'jump-sales-office': {
+      const soPlot = state.plots.find((p) => p.buildingType === 'sales_offices');
+      if (soPlot) {
+        state.selectedPlot = soPlot.index;
+        state.selectedTab = 'map';
+      } else {
+        const emptyIdx = state.plots.findIndex((p, i) => i < state.unlockedSlots && !p.buildingType);
+        state.selectedPlot = emptyIdx >= 0 ? emptyIdx : 0;
+        draft.buildCategory = 'Sales';
+        draft.buildSearch = 'sales';
+        state.selectedTab = 'map';
+      }
       playSfx('click');
       break;
     }
@@ -806,6 +995,250 @@ document.addEventListener('click', (e) => {
       }
       break;
     }
+    // ---------- v2 Warehouse, Bonds, Execs, Apprentices, Auctions, Profile, Chat, Tx ----------
+    case 'wh-toggle-block': {
+      const item = target.dataset.item as ResourceId;
+      const q = Number(target.dataset.quality ?? 0);
+      const blocked = toggleLotBlocked(state, item, q);
+      pushToast(blocked ? 'Lot blocked from production, retail & sales.' : 'Lot unblocked.', 'info');
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'wh-toggle-lock': {
+      const item = target.dataset.item as ResourceId;
+      const q = Number(target.dataset.quality ?? 0);
+      const locked = toggleLotLocked(state, item, q);
+      pushToast(locked ? 'Lot locked against accidental sale.' : 'Lot unlocked.', 'info');
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'wh-toggle-showcase': {
+      const item = target.dataset.item as ResourceId;
+      const q = Number(target.dataset.quality ?? 0);
+      const shown = toggleLotShowcase(state, item, q);
+      pushToast(shown ? 'Featured on Company Profile!' : 'Removed from Company Profile.', 'info');
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'wh-toggle-blocked-only': {
+      draft.whShowBlockedOnly = !draft.whShowBlockedOnly;
+      playSfx('click');
+      break;
+    }
+    case 'issue-bond-custom': {
+      if (
+        issueBond(
+          state,
+          draft.bondCustomPrincipal,
+          simCallbacks,
+          draft.bondCustomRatePct,
+          draft.bondCustomMaturityDays
+        )
+      ) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'buy-bond-listing': {
+      const id = target.dataset.id ?? '';
+      if (buyBondFromListing(state, id, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'sell-held-bond': {
+      const id = target.dataset.id ?? '';
+      if (sellHeldBond(state, id, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'train-exec-course': {
+      const role = target.dataset.role as ExecutiveRole;
+      const course = target.dataset.course as keyof ExecutiveSkills;
+      if (trainExecutive(state, role, simCallbacks, course)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'resolve-exec-strike': {
+      const role = target.dataset.role as ExecutiveRole;
+      if (resolveExecutiveStrike(state, role, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'hire-apprentice': {
+      const role = target.dataset.role as ExecutiveRole;
+      if (hireApprentice(state, role, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'train-apprentice': {
+      const id = target.dataset.id ?? '';
+      const course = target.dataset.course as keyof ExecutiveSkills;
+      if (trainApprentice(state, id, course, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'promote-apprentice': {
+      const id = target.dataset.id ?? '';
+      if (promoteApprenticeToExec(state, id, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'dismiss-apprentice': {
+      const id = target.dataset.id ?? '';
+      dismissApprentice(state, id, simCallbacks);
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'place-auction-bid': {
+      const aucId = target.dataset.auction ?? '';
+      const bid = Number(target.dataset.bid) || 0;
+      if (placeAuctionBid(state, aucId, bid, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'buyout-auction': {
+      const aucId = target.dataset.auction ?? '';
+      if (buyNowAuction(state, aucId, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'fulfill-gov-order': {
+      const ordId = target.dataset.order ?? '';
+      if (fulfillGovOrder(state, ordId, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'tx-cat': {
+      draft.txFilterCategory = target.dataset.cat ?? 'all';
+      playSfx('click');
+      break;
+    }
+    case 'select-library-guide': {
+      draft.librarySelectedGuide = target.dataset.guide ?? 'beginner';
+      playSfx('click');
+      break;
+    }
+    case 'set-profile-icon': {
+      updateCompanyProfile(state, { logoIcon: target.dataset.icon ?? '🏢' }, simCallbacks);
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'set-profile-color': {
+      updateCompanyProfile(state, { logoColor: target.dataset.color ?? '#2f7bb5' }, simCallbacks);
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'toggle-profile-tag': {
+      const tag = target.dataset.tag ?? '';
+      if (tag) {
+        const cur = [...(state.companyTags ?? [])];
+        const idx = cur.indexOf(tag);
+        if (idx >= 0) cur.splice(idx, 1);
+        else if (cur.length < 5) cur.push(tag);
+        updateCompanyProfile(state, { tags: cur }, simCallbacks);
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'save-profile': {
+      updateCompanyProfile(
+        state,
+        {
+          name: draft.companyNameDraft || state.companyName,
+          bio: draft.profileBioDraft || state.companyBio,
+        },
+        simCallbacks
+      );
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'select-chat-channel': {
+      const ch = target.dataset.channel as typeof draft.selectedChatChannel;
+      if (ch) {
+        draft.selectedChatChannel = ch;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'send-chat': {
+      const ch = (target.dataset.channel as 'general' | 'trade' | 'help') || 'general';
+      if (postChatMessage(state, ch, draft.chatDraft, simCallbacks)) {
+        draft.chatDraft = '';
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'select-dm-partner': {
+      draft.selectedPartnerId = target.dataset.partner ?? null;
+      playSfx('click');
+      break;
+    }
+    case 'open-partner-dm': {
+      draft.modal = null;
+      draft.selectedPartnerId = target.dataset.partner ?? null;
+      draft.selectedChatChannel = 'dms';
+      state.selectedTab = 'chat';
+      playSfx('click');
+      break;
+    }
+    case 'send-dm': {
+      const pid = target.dataset.partner ?? draft.selectedPartnerId ?? '';
+      if (pid && sendPartnerDm(state, pid, draft.dmDraft, simCallbacks)) {
+        draft.dmDraft = '';
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'quick-contract-partner': {
+      const pid = target.dataset.partner ?? '';
+      if (pid) {
+        draft.modal = null;
+        draft.contractPartner = pid;
+        state.selectedTab = 'contracts';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'browse-companies': {
+      draft.modal = { kind: 'companies', plotIndex: -1 };
+      playSfx('click');
+      break;
+    }
+    case 'view-company': {
+      const pid = target.dataset.partner ?? '';
+      if (pid) {
+        draft.modal = { kind: 'company', plotIndex: -1, partnerId: pid };
+        playSfx('click');
+      }
+      break;
+    }
+    case 'company-quick-deal': {
+      const pid = target.dataset.partner ?? '';
+      const dir = (target.dataset.dir === 'sell_to_player' ? 'sell_to_player' : 'buy_from_player') as ContractDirection;
+      const itemId = target.dataset.item as ResourceId;
+      if (pid && itemId) {
+        draft.modal = null;
+        draft.contractPartner = pid;
+        draft.contractDirection = dir;
+        draft.contractItem = itemId;
+        draft.contractQuality = 0;
+        const spot = getSpotPrice(state, itemId, 0);
+        draft.contractPrice = Math.round(spot * (dir === 'sell_to_player' ? 0.94 : 1.04) * 100) / 100;
+        state.selectedTab = 'contracts';
+        playSfx('click');
+      }
+      break;
+    }
   }
 
   uiDirty = true;
@@ -821,14 +1254,36 @@ document.addEventListener('change', (e) => {
     renderAll(true);
     return;
   }
+  if (el.dataset.wikiCalc) {
+    const wc = el.dataset.wikiCalc;
+    if (wc === 'level') draft.encCalcLevel = Math.max(1, Math.min(100, Number(el.value) || 1));
+    else if (wc === 'quality') draft.encCalcQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
+    else if (wc === 'source') draft.encCalcSourceMode = el.value === 'own' ? 'own' : 'spot';
+    else if (wc === 'channel') {
+      draft.encCalcChannel = el.value === 'contract' ? 'contract' : el.value === 'retail' ? 'retail' : 'exchange';
+    } else if (wc === 'robots') {
+      draft.encCalcRobots = (el as HTMLInputElement).checked;
+    }
+    renderAll(true);
+    return;
+  }
   const key = el.dataset.draft;
   if (!key) return;
   switch (key) {
     case 'prodBatches':
       draft.prodBatches = Math.max(1, Math.min(48, Number(el.value) || 1));
       break;
+    case 'prodUnits':
+      draft.prodUnits = Math.max(1, Math.min(50000, Math.round(Number(el.value) || 1)));
+      break;
+    case 'prodHours':
+      draft.prodHours = Math.max(0, Math.min(48, Math.floor(Number(el.value) || 0)));
+      break;
+    case 'prodMinutes':
+      draft.prodMinutes = Math.max(0, Math.min(59, Math.floor(Number(el.value) || 0)));
+      break;
     case 'prodInputMode':
-      draft.prodInputMode = el.value === 'hours' ? 'hours' : 'qty';
+      draft.prodInputMode = el.value === 'units' ? 'units' : el.value === 'hours' ? 'hours' : 'qty';
       break;
     case 'prodQuality':
       draft.prodQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
@@ -881,6 +1336,15 @@ document.addEventListener('change', (e) => {
     case 'contractPrice':
       draft.contractPrice = Math.max(0.05, Number(el.value) || 0.05);
       break;
+    case 'bondCustomPrincipal':
+      draft.bondCustomPrincipal = Math.max(1000, Number(el.value) || 5000);
+      break;
+    case 'bondCustomRatePct':
+      draft.bondCustomRatePct = Math.max(0.25, Math.min(3.5, Number(el.value) || 0.75));
+      break;
+    case 'bondCustomMaturityDays':
+      draft.bondCustomMaturityDays = [7, 14, 30].includes(Number(el.value)) ? Number(el.value) : 14;
+      break;
     case 'renameValue':
       draft.renameValue = el.value;
       return;
@@ -894,6 +1358,20 @@ document.addEventListener('change', (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target as HTMLInputElement | null;
   if (!el) return;
+  const di = el.dataset.draftInput;
+  if (di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft') {
+    const selStart = el.selectionStart ?? el.value.length;
+    draft[di] = el.value;
+    if (di === 'encSearch' || di === 'txSearch') {
+      renderAll(true);
+      const restored = workspaceEl.querySelector(`input[data-draft-input="${di}"]`) as HTMLInputElement | null;
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(selStart, selStart);
+      }
+    }
+    return;
+  }
   const key = el.dataset.draft;
   if (el.type === 'range' && key === 'retailPrice') {
     draft.retailPrice = Math.max(0.1, Number(el.value) || 1);
@@ -928,12 +1406,17 @@ document.addEventListener('input', (e) => {
   }
 });
 
-// Keyboard shortcuts (Escape = close modal)
+// Keyboard shortcuts (Escape = close modal or drawer)
 window.addEventListener('keydown', (e) => {
   if (state.screen !== 'playing') return;
-  if (e.key === 'Escape' && draft.modal) {
-    draft.modal = null;
-    renderModal(modalRootEl, state, draft);
+  if (e.key === 'Escape') {
+    if (draft.modal) {
+      draft.modal = null;
+      renderModal(modalRootEl, state, draft);
+    } else if (draft.drawerOpen) {
+      draft.drawerOpen = false;
+      renderDrawer(drawerRootEl, state, draft, isMuted(), isMusicMuted());
+    }
   }
 });
 
@@ -961,7 +1444,7 @@ async function boot(): Promise<void> {
   const saved = await loadState<GameState | null>(SAVE_KEY, null);
   if (
     saved &&
-    (saved.schemaVersion === 1 || saved.schemaVersion === 2) &&
+    (saved.schemaVersion === 1 || saved.schemaVersion === 2 || saved.schemaVersion === 3) &&
     Number.isFinite(saved.cash)
   ) {
     state = hydrateState(saved);
