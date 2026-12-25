@@ -767,10 +767,28 @@ export function createCampusMapController(
       drawBuildingEffects(c, btype, drawX, drawY, drawW, drawH);
     }
 
-    // Diegetic Level Badge
+    // Diegetic Level Badge with visual progression across tiers [1, 2, 3, 6, 10, 15]
+    const LEVEL_TIERS = [1, 2, 3, 6, 10, 15];
+    let tier = 0;
+    for (const threshold of LEVEL_TIERS) {
+      if (plot.level >= threshold) tier++;
+    }
+    const tierColors = ['#94a3b8', '#38bdf8', '#34d399', '#a78bfa', '#fbbf24', '#f43f5e'];
+    const tierColor = tierColors[Math.max(0, Math.min(tierColors.length - 1, tier - 1))];
+    if (tier >= 2) {
+      c.save();
+      drawIsoDiamond(c, px + 0.01, py + 0.01, 0.98, 0.98);
+      c.strokeStyle = tierColor;
+      c.globalAlpha = 0.25 + Math.min(0.45, tier * 0.07);
+      c.lineWidth = Math.min(2.6, 1 + tier * 0.25);
+      c.stroke();
+      c.restore();
+    }
+
     const lvAnchor = toScreen(px + 0.92, py + 0.65);
     const badgeFont = Math.max(9, Math.min(11, Math.round(u * 0.145)));
-    const lvText = `Lv.${plot.level}`;
+    const stars = tier >= 3 ? ` ${'★'.repeat(Math.min(4, tier - 2))}` : '';
+    const lvText = `Lv.${plot.level}${stars}`;
     c.save();
     c.font = `700 ${badgeFont}px "Space Mono", monospace`;
     const tw = c.measureText(lvText).width;
@@ -782,11 +800,11 @@ export function createCampusMapController(
     roundRect(c, bx, by, bw, bh, 4);
     c.fillStyle = 'rgba(7, 13, 26, 0.92)';
     c.fill();
-    c.strokeStyle = isSelected ? '#22d3ee' : def.color;
-    c.lineWidth = 1.2;
+    c.strokeStyle = isSelected ? '#22d3ee' : tier >= 2 ? tierColor : def.color;
+    c.lineWidth = tier >= 4 ? 1.7 : 1.2;
     c.stroke();
 
-    c.fillStyle = '#f1f5f9';
+    c.fillStyle = tier >= 4 ? tierColor : '#f1f5f9';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     c.fillText(lvText, bx + bw * 0.5, by + bh * 0.5 + 0.5);

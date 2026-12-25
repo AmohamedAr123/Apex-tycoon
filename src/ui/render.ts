@@ -1,34 +1,61 @@
 import { BUILDING_ARTWORK_URL, ITEM_ARTWORK_URL } from '../config';
 import {
   ABUNDANCE_SPECS,
+  ACCOUNTING_OVERHEAD_TIERS,
   AVERAGE_SALARY,
+  BONDS_UNLOCK_LEVEL,
   BUILDING_LIST,
   BUILDINGS,
+  BUY_ORDER_UNLOCK_LEVEL,
+  CONTRACT_UNLOCK_LEVEL,
+  CREDIT_RATINGS,
   ECONOMY_PHASE_META,
+  EXEC_MAX_TRAININGS,
+  EXEC_TRAINING_COST_USD,
+  EXECUTIVES_UNLOCK_LEVEL,
+  FEATURE_UNLOCK_MILESTONES,
+  NON_EXCHANGEABLE_ITEMS,
   PARTNERS,
+  PATENTS_PER_QUALITY,
+  RECREATION_BUILDINGS,
+  RECREATION_UPKEEP_BOOSTS,
+  RESEARCH_TYPE_CV,
   RESOURCE_LIST,
   RESOURCES,
+  RESTAURANT_MENU_CATEGORIES,
   ROLE_META,
   SEASONAL_CALENDAR,
+  SIMBOOST_EXTRA_STAFF_SLOTS,
   UTC_TICKS_SCHEDULE,
-  qualityMultiplier,
+  getRequiredResearchItem,
+  getResearchTypeForItem,
   researchCostForQuality,
 } from '../data/catalog';
 import { buildingIconSvg, resourceIconSvg, sparklineSvg } from '../icons';
 import {
   estimateContractAcceptance,
   estimateRetailUnitsPerHour,
+  getAcademyApprenticeSlots,
   getAcademyExecBonus,
+  getAccountingOverheadBreakdown,
   getBankUpkeepReduction,
   getBaseAoPct,
+  getBondsPurchasedTotal,
+  getBondsSoldTotal,
   getBuildingValue,
   getCompanyValue,
   getConstructionBreakdown,
+  getContractBreakEvenPrice,
+  getCreditRating,
   getDayOfWeekLabel,
+  getEffectiveAccountingSkill,
   getEffectiveAoPct,
+  getEffectiveCommunicationSkill,
   getEffectiveHourlyWage,
   getEffectiveManagementSkill,
   getEffectiveProductionSpeed,
+  getEffectiveScienceSkill,
+  getExchangeBreakEvenPrice,
   getInventoryValue,
   getItemSpeedModifierPct,
   getLotQty,
@@ -36,6 +63,9 @@ import {
   getMaxQueueHours,
   getNetWorth,
   getNextSlotBoostCost,
+  getPartnerLastContractPrice,
+  getPatentCompanyValue,
+  getPatentProbability,
   getProductionSpeedMult,
   getRdCostMult,
   getRdSpeedMult,
@@ -49,6 +79,7 @@ import {
   getTotalResearchPoints,
   getTransportCost,
   getUpkeepMult,
+  isInventoryLocked,
   xpForNextLevel,
 } from '../sim/engine';
 import type {
@@ -213,6 +244,7 @@ let lastNavbarKey = '';
 let lastOnboardingKey = '';
 let lastInspectorKey = '';
 let lastModalKey = '';
+let lastWorkspaceKey = '';
 
 export function resetRenderCaches(): void {
   lastTopbarKey = '';
@@ -220,6 +252,96 @@ export function resetRenderCaches(): void {
   lastOnboardingKey = '';
   lastInspectorKey = '';
   lastModalKey = '';
+  lastWorkspaceKey = '';
+}
+
+function renderEconomyBannerHtml(s: GameState): string {
+  const phaseMeta = ECONOMY_PHASE_META[s.economyPhase];
+  const dayIdx = (s.day - 1) % 7; // Friday = 4 at 15:00 UTC
+  let hoursToFri = ((4 - dayIdx + 7) % 7) * 24 + (15 - s.hour);
+  if (hoursToFri <= 0) hoursToFri += 168;
+  const hh = Math.floor(hoursToFri);
+  const mm = Math.floor((hoursToFri - hh) * 60);
+  const ss = Math.floor(((hoursToFri - hh) * 60 - mm) * 60);
+  const countdown = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  const waveColor = s.economyPhase === 'boom' ? '#62b144' : s.economyPhase === 'recession' ? '#d9534f' : '#58a6d8';
+  return `
+    <div class="econ-banner">
+      <svg class="econ-skyline-svg" viewBox="0 0 800 180" preserveAspectRatio="xMidYMax slice" fill="#3a5f78">
+        <rect x="0" y="130" width="800" height="50"/>
+        <rect x="30" y="80" width="44" height="100"/><rect x="82" y="52" width="38" height="128"/>
+        <rect x="130" y="95" width="52" height="85"/><rect x="200" y="65" width="32" height="115"/>
+        <rect x="242" y="42" width="48" height="138"/><rect x="302" y="88" width="60" height="92"/>
+        <rect x="382" y="58" width="42" height="122"/><rect x="436" y="72" width="55" height="108"/>
+        <rect x="505" y="48" width="40" height="132"/><rect x="556" y="84" width="64" height="96"/>
+        <rect x="636" y="60" width="46" height="120"/><rect x="694" y="92" width="76" height="88"/>
+      </svg>
+      <div class="econ-banner-inner">
+        <div class="econ-banner-sub">Current economy phase</div>
+        <div class="econ-banner-phase ${s.economyPhase}">${phaseMeta.label.toUpperCase()}</div>
+        <div class="econ-split-row">
+          <span>Production</span>
+          <span class="econ-wave-badge" title="${phaseMeta.summary}">
+            <svg width="26" height="16" viewBox="0 0 26 16" fill="none">
+              <path d="M2 10 C7 2, 11 14, 15 8 C19 2, 22 10, 24 6" stroke="${waveColor}" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+            <span style="font-size:10px;opacity:0.75;">?</span>
+          </span>
+          <span>Selling</span>
+        </div>
+        <div class="econ-countdown">Possible phase change expected in <span class="mono">${countdown}</span></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderCvAreaChartHtml(s: GameState): string {
+  const ptsRaw = [...s.cvHistory, { day: s.day, value: getCompanyValue(s) }];
+  const vals = ptsRaw.map((p) => p.value);
+  const minV = Math.max(0, Math.min(...vals) * 0.92);
+  const maxV = Math.max(minV + 1000, Math.max(...vals) * 1.06);
+  const w = 520;
+  const h = 148;
+  const padL = 62;
+  const padR = 14;
+  const padT = 14;
+  const padB = 26;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+  const coords = ptsRaw.map((p, i) => {
+    const x = padL + (ptsRaw.length === 1 ? innerW / 2 : (i / (ptsRaw.length - 1)) * innerW);
+    const y = padT + innerH - ((p.value - minV) / Math.max(1, maxV - minV)) * innerH;
+    return { x, y, p };
+  });
+  const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+  const areaPath = `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${(padT + innerH).toFixed(1)} L${coords[0].x.toFixed(1)},${(padT + innerH).toFixed(1)} Z`;
+  const last = coords[coords.length - 1];
+  return `
+    <div class="cv-chart-card">
+      <div class="cv-chart-head">
+        <span>Company value</span>
+        <strong class="mono pos">${fmtMoney(getCompanyValue(s))}</strong>
+      </div>
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block;">
+        <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="var(--border)" stroke-dasharray="3,3"/>
+        <line x1="${padL}" y1="${padT + innerH / 2}" x2="${w - padR}" y2="${padT + innerH / 2}" stroke="var(--border)" stroke-dasharray="3,3"/>
+        <line x1="${padL}" y1="${padT + innerH}" x2="${w - padR}" y2="${padT + innerH}" stroke="var(--border-strong)"/>
+        <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" font-size="10" fill="var(--text-2)" font-family="Menlo,monospace">${fmtMoney(maxV)}</text>
+        <text x="${padL - 6}" y="${padT + innerH / 2 + 4}" text-anchor="end" font-size="10" fill="var(--text-2)" font-family="Menlo,monospace">${fmtMoney((maxV + minV) / 2)}</text>
+        <text x="${padL - 6}" y="${padT + innerH + 4}" text-anchor="end" font-size="10" fill="var(--text-2)" font-family="Menlo,monospace">${fmtMoney(minV)}</text>
+        <path d="${areaPath}" fill="rgba(125, 178, 87, 0.28)"/>
+        <path d="${linePath}" fill="none" stroke="#7db257" stroke-width="2.5" stroke-linejoin="round"/>
+        ${coords.map((c) => `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="2.6" fill="#7db257"/>`).join('')}
+        <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4.5" fill="#62b144" stroke="#fff" stroke-width="1.5"/>
+        <text x="${coords[0].x.toFixed(1)}" y="${h - 6}" text-anchor="start" font-size="10" fill="var(--text-2)">Day ${ptsRaw[0].day}</text>
+        <text x="${last.x.toFixed(1)}" y="${h - 6}" text-anchor="end" font-size="10" fill="var(--text-2)">Day ${last.p.day}</text>
+      </svg>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;flex-wrap:wrap;gap:8px;">
+        <span class="panel-sub">Includes Cash + Buildings + Warehouse + Patents CV + Net Bonds</span>
+        <button class="go-map-btn" data-action="select-tab" data-tab="map">↓ Go to the map</button>
+      </div>
+    </div>
+  `;
 }
 
 export function renderTopbar(
@@ -232,7 +354,7 @@ export function renderTopbar(
   const xpNeed = xpForNextLevel(s.playerLevel);
   const xpPct = Math.min(100, Math.round((s.playerXp / Math.max(1, xpNeed)) * 100));
   const unreadNews = Math.max(0, s.newsFeed.length - s.notificationsRead);
-  const structKey = `${s.speed}:${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.economyPhase}:${s.theme}:${s.playerLevel}:${s.companyName}:${unreadNews > 0 ? 1 : 0}`;
+  const structKey = `${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.economyPhase}:${s.theme}:${s.playerLevel}:${s.companyName}:${unreadNews > 0 ? 1 : 0}`;
   if (lastTopbarKey === structKey && el.querySelector('#tb-cash')) {
     const cashEl = el.querySelector('#tb-cash');
     const boostEl = el.querySelector('#tb-boosts');
@@ -266,11 +388,8 @@ export function renderTopbar(
         ${phaseMeta.label}
       </span>
       <div class="clock-box" id="tb-clock">${fmtClock(s.day, s.hour)}</div>
-      <div class="speed-group" role="group" aria-label="Simulation Speed">
-        <button class="speed-btn paused ${s.speed === 0 ? 'active' : ''}" data-action="set-speed" data-speed="0" title="Pause">II</button>
-        <button class="speed-btn ${s.speed === 1 ? 'active' : ''}" data-action="set-speed" data-speed="1" title="1x">1x</button>
-        <button class="speed-btn ${s.speed === 2 ? 'active' : ''}" data-action="set-speed" data-speed="2" title="2x">2x</button>
-        <button class="speed-btn ${s.speed === 4 ? 'active' : ''}" data-action="set-speed" data-speed="4" title="4x">4x</button>
+      <div class="speed-group" aria-label="1:1 Real-Time Sync">
+        <span class="speed-btn active" title="1 real second = 1 in-game second">1x LIVE</span>
       </div>
     </div>
 
@@ -298,7 +417,7 @@ export function renderTopbar(
       <button class="tb-icon-btn" data-action="select-tab" data-tab="chat" title="News & Notifications">
         <span>🔔</span>${unreadNews > 0 ? `<span style="color:#f0ad4e">•</span>` : ''}
       </button>
-      <button class="tb-icon-btn" data-action="toggle-guide" title="Quick-Start Guide">?</button>
+      <button class="tb-tutorial-pill" data-action="toggle-guide" title="Show/Hide Advisor Tutorial">TUTORIAL</button>
       <button class="tb-avatar-pill" data-action="jump-hq" data-sub="overview" title="Headquarters">
         <span class="tb-avatar-circle">${s.companyName.slice(0, 1).toUpperCase()}</span>
         <span class="tb-avatar-name">${s.companyName.slice(0, 14)}</span>
@@ -351,15 +470,28 @@ export function renderOnboarding(el: HTMLElement, s: GameState): void {
     return;
   }
   el.classList.remove('hidden');
+
+  const nextTask = !ob.startedProduction
+    ? { label: 'Queue your first production', target: 'map' }
+    : !ob.startedRetail
+      ? { label: 'Stock a retail store to sell goods', target: 'map' }
+      : !ob.tradedSpot
+        ? { label: 'Sell or buy goods on the Exchange', target: 'market' }
+        : { label: 'Sign a B2B contract', target: 'contracts' };
+
   el.innerHTML = `
-    <div class="onboarding-steps">
-      <strong>QUICK-START ($2.5k each):</strong>
-      <span class="ob-step ${ob.startedProduction ? 'done' : ''}">${ob.startedProduction ? '✓' : '1.'} Queue Production</span>
-      <span class="ob-step ${ob.startedRetail ? 'done' : ''}">${ob.startedRetail ? '✓' : '2.'} Stock Retail</span>
-      <span class="ob-step ${ob.tradedSpot ? 'done' : ''}">${ob.tradedSpot ? '✓' : '3.'} Trade Exchange</span>
-      <span class="ob-step ${ob.signedContract ? 'done' : ''}">${ob.signedContract ? '✓' : '4.'} Sign Contract</span>
+    <div class="advisor-strip" data-action="select-tab" data-tab="${nextTask.target}" style="cursor:pointer;" title="Go to next step">
+      <div class="advisor-avatar">A</div>
+      <span class="advisor-arrow">→</span>
+      <span class="advisor-task">${nextTask.label}</span>
     </div>
-    <button class="btn btn-xs" data-action="dismiss-guide">Dismiss</button>
+    <div class="advisor-progress">
+      <span class="ob-step ${ob.startedProduction ? 'done' : ''}">${ob.startedProduction ? '✓' : '1'} Prod</span>
+      <span class="ob-step ${ob.startedRetail ? 'done' : ''}">${ob.startedRetail ? '✓' : '2'} Retail</span>
+      <span class="ob-step ${ob.tradedSpot ? 'done' : ''}">${ob.tradedSpot ? '✓' : '3'} Market</span>
+      <span class="ob-step ${ob.signedContract ? 'done' : ''}">${ob.signedContract ? '✓' : '4'} Contract</span>
+      <button class="btn btn-xs" data-action="dismiss-guide" title="Dismiss Advisor">✕</button>
+    </div>
   `;
 }
 
@@ -377,7 +509,7 @@ function computeInspectorKey(s: GameState, plotIndex: number, draft: UiDraft): s
   }
   const def = BUILDINGS[plot.buildingType];
   if (plot.production) {
-    return `prod:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.production.recipeId}:${plot.production.quality}:${plot.production.batchesTotal}`;
+    return `prod:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${plot.production.recipeId}:${plot.production.quality}:${plot.production.batchesTotal}`;
   }
   if (plot.retail) {
     return `retail:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.retail.itemId}:${plot.retail.quality}:${plot.retail.unitPrice}`;
@@ -390,10 +522,11 @@ function computeInspectorKey(s: GameState, plotIndex: number, draft: UiDraft): s
       .join(',');
     return `retail_idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${draft.retailItemKey}:${draft.retailQty}:${draft.retailPrice}:${lotsSig}`;
   }
+  const reqInputQ = Math.max(0, draft.prodQuality - 1);
   const invSig = def?.recipes
-    .flatMap((r) => r.inputs.map((i) => `${i.itemId}:${Math.floor(getStockQty(s, i.itemId, 0))}`))
+    .flatMap((r) => r.inputs.map((i) => `${i.itemId}:${Math.floor(getStockQty(s, i.itemId, reqInputQ))}`))
     .join(',');
-  return `idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${draft.prodBatches}:${draft.prodQuality}:${draft.prodInputMode}:${s.economyPhase}:${Math.floor(s.cash / 50)}:${invSig}`;
+  return `idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${draft.prodBatches}:${draft.prodQuality}:${draft.prodInputMode}:${s.economyPhase}:${Math.floor(s.cash / 50)}:${invSig}`;
 }
 
 function renderMapTabShell(s: GameState, draft: UiDraft): string {
@@ -596,16 +729,104 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         </button>
       </div>
     `;
+  } else if (plot.buildingType === 'sales_offices') {
+    const so = plot.salesOffice ?? { searching: false, searchHoursElapsed: 0, searchHoursTotal: 47, orders: [] };
+    const pct = so.searching ? Math.min(100, Math.round((so.searchHoursElapsed / 47) * 100)) : 0;
+    const openOrders = so.orders.filter((o) => o.status === 'open');
+    const searchWages = Math.round(getEffectiveHourlyWage(s, plot) * 47);
+    bodyHtml = `
+      <div class="sub-card highlight">
+        <div style="font-weight:700;">Aerospace Sales Office (${plot.level} order slot${plot.level > 1 ? 's' : ''})</div>
+        <div class="panel-sub">47h search cycle · Wages only during search · XP: ${Math.round(564 / Math.max(1, plot.level))} per delivered order</div>
+        ${
+          so.searching
+            ? `<div class="progress-track"><div class="progress-fill blue" style="width:${pct}%"></div></div>
+               <div class="mono" style="font-size:12px;">Searching: ${fmtRemainingHrs(Math.max(0, 47 - so.searchHoursElapsed))} remaining</div>`
+            : `<button class="btn btn-primary btn-sm" ${s.cash >= searchWages ? '' : 'disabled'} data-action="so-search" data-plot="${plotIndex}">Start 47h Search (${fmtMoney(searchWages)})</button>`
+        }
+        ${openOrders
+          .map(
+            (o) => `<div class="sub-card" style="margin-top:4px;font-size:12px;">
+              <div style="display:flex;justify-content:space-between;">
+                <span class="item-cell"><span class="item-ico">${resourceIconSvg(o.itemId, 20)}</span>${o.qty}× ${RESOURCES[o.itemId]?.name ?? o.itemId} Q${o.quality}</span>
+                <strong class="mono pos">${fmtMoney(o.qty * o.rewardPerUnit)}</strong>
+              </div>
+              <div style="display:flex;gap:4px;">
+                <button class="btn btn-xs btn-success" ${getLotQty(s, o.itemId, o.quality) >= o.qty ? '' : 'disabled'} data-action="so-deliver" data-plot="${plotIndex}" data-id="${o.id}">Deliver</button>
+                <button class="btn btn-xs" data-action="so-reject" data-plot="${plotIndex}" data-id="${o.id}">Reject</button>
+              </div>
+            </div>`
+          )
+          .join('')}
+      </div>
+    `;
+  } else if (plot.buildingType === 'restaurant') {
+    const rest = plot.restaurant ?? {
+      style: 'economy' as const,
+      rating: 0,
+      activeCycle: false,
+      cycleHoursElapsed: 0,
+      cycleHoursTotal: 12,
+      expectedRevenue: 0,
+      lastOccupancyPct: 0,
+      menu: { saladItemId: 'salad', mainItemId: 'steak', drinkItemId: 'coffee', menuPrice: 140, qualityMode: 'low' as const, autoRenew: false },
+    };
+    const seats = (rest.style === 'economy' ? 1000 : 500) * Math.max(1, plot.level);
+    const itemsNeed = Math.max(1, Math.ceil(seats / 25));
+    const reconstructCost = Math.round(plot.level * 3450 * Math.max(1, def.constructionUnits ?? 4) * 0.15);
+    bodyHtml = `
+      <div class="sub-card highlight">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>Restaurant (${rest.style.toUpperCase()})</strong>
+          <span class="q-badge">★ ${rest.rating.toFixed(2)} · ${seats} seats</span>
+        </div>
+        ${
+          rest.reconstructingTo
+            ? `<div class="panel-sub">Reconstructing to <strong>${rest.reconstructingTo}</strong> (${fmtRemainingHrs(Math.max(0, (rest.reconstructHoursTotal ?? 1) - (rest.reconstructHoursElapsed ?? 0)))} left)</div>`
+            : rest.activeCycle
+              ? `<div class="progress-track"><div class="progress-fill amber" style="width:${Math.min(100, Math.round((rest.cycleHoursElapsed / 12) * 100))}%"></div></div>
+                 <div class="mono" style="font-size:12px;">Open (Non-cancellable) · ${fmtRemainingHrs(Math.max(0, 12 - rest.cycleHoursElapsed))} left · Occ ${rest.lastOccupancyPct}% · Est ${fmtMoney(rest.expectedRevenue)}</div>`
+              : `<div class="panel-sub">12h cycle commits ${itemsNeed} of each menu category (spoilage applies).</div>
+                 <div class="form-row">
+                   <div class="field"><label>Salad</label><select id="rest-salad">${RESTAURANT_MENU_CATEGORIES.salad.map((id) => `<option value="${id}" ${rest.menu.saladItemId === id ? 'selected' : ''}>${RESOURCES[id]?.name ?? id} (${Math.floor(getStockQty(s, id))})</option>`).join('')}</select></div>
+                   <div class="field"><label>Main</label><select id="rest-main">${RESTAURANT_MENU_CATEGORIES.main.map((id) => `<option value="${id}" ${rest.menu.mainItemId === id ? 'selected' : ''}>${RESOURCES[id]?.name ?? id} (${Math.floor(getStockQty(s, id))})</option>`).join('')}</select></div>
+                   <div class="field"><label>Drink</label><select id="rest-drink">${RESTAURANT_MENU_CATEGORIES.drink.map((id) => `<option value="${id}" ${rest.menu.drinkItemId === id ? 'selected' : ''}>${RESOURCES[id]?.name ?? id} (${Math.floor(getStockQty(s, id))})</option>`).join('')}</select></div>
+                 </div>
+                 <div class="form-row">
+                   <div class="field"><label>Menu Price ($60–$350)</label><input type="number" id="rest-price" min="60" max="350" value="${rest.menu.menuPrice}" /></div>
+                   <div class="field"><label>Quality Mode</label><select id="rest-qmode"><option value="low" ${rest.menu.qualityMode === 'low' ? 'selected' : ''}>Low (Q0↑)</option><option value="high" ${rest.menu.qualityMode === 'high' ? 'selected' : ''}>High (Q12↓)</option></select></div>
+                 </div>
+                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                   <button class="btn btn-success btn-sm" data-action="rest-open" data-plot="${plotIndex}">Open 12h Cycle</button>
+                   <button class="btn btn-sm" ${s.cash >= reconstructCost ? '' : 'disabled'} data-action="rest-reconstruct" data-plot="${plotIndex}">Convert to ${rest.style === 'economy' ? 'Luxury' : 'Economy'} (${fmtMoney(reconstructCost)})</button>
+                 </div>`
+        }
+      </div>
+    `;
+  } else if (RECREATION_BUILDINGS.has(plot.buildingType)) {
+    const rec = plot.recreation ?? { cycleHoursElapsed: 0, cycleHoursTotal: 168, autoRenew: true, active: true };
+    const pct = Math.min(100, Math.round((rec.cycleHoursElapsed / rec.cycleHoursTotal) * 100));
+    bodyHtml = `
+      <div class="sub-card highlight">
+        <div style="font-weight:700;">Recreation Facility · 7-Day XP Cycle</div>
+        <div class="panel-sub">+${Math.round((def.speedBonusPerLevel ?? 0) * plot.level * 100)}% speed bonus · 120 XP/hr (20,160 XP paid after 7 days) · Upkeep: ${RECREATION_UPKEEP_BOOSTS} Boosts/wk</div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+          <span class="mono">${fmtRemainingHrs(Math.max(0, rec.cycleHoursTotal - rec.cycleHoursElapsed))} left (${pct}%)</span>
+          <button class="btn btn-xs ${rec.autoRenew ? 'btn-success' : ''}" data-action="rec-toggle-renew" data-plot="${plotIndex}">Auto-Renew: ${rec.autoRenew ? 'ON' : 'OFF'}</button>
+        </div>
+      </div>
+    `;
   } else if (def.isRetail) {
     bodyHtml = renderRetailPanel(s, plotIndex, draft, def);
   } else if (def.recipes.length === 0) {
     let bonusLine = def.description;
     if (def.speedBonusPerLevel) {
-      bonusLine = `Active Bonus: +${Math.round(def.speedBonusPerLevel * plot.level * 100)}% company-wide production & retail speed (Total: +${Math.round(getRecreationSpeedBonus(s) * 100)}%).`;
+      bonusLine = `Active Bonus: +${Math.round(def.speedBonusPerLevel * plot.level * 100)}% company-wide production speed (Total: +${Math.round(getRecreationSpeedBonus(s) * 100)}%).`;
     } else if (def.upkeepReductionPerLevel) {
       bonusLine = `Active Bonus: -${Math.round(def.upkeepReductionPerLevel * plot.level * 100)}% facility upkeep & accounting overhead (Total: -${Math.round(getBankUpkeepReduction(s) * 100)}%).`;
     } else if (def.execBonusPerLevel) {
-      bonusLine = `Active Bonus: +${Math.round(def.execBonusPerLevel * plot.level * 100)}% executive effectiveness (Total: +${Math.round(getAcademyExecBonus(s) * 100)}%).`;
+      bonusLine = `Active Bonus: +${Math.round(def.execBonusPerLevel * plot.level * 100)}% executive effectiveness · Apprentice slots unlocked: ${getAcademyApprenticeSlots(s)}/4 (1 per 5 combined Academy levels).`;
     }
     bodyHtml = `<div class="sub-card highlight"><div style="font-weight:700">Passive Facility Active</div><div style="font-size:13px">${bonusLine}</div></div>`;
   } else if (plot.production) {
@@ -658,24 +879,29 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         if (!outDef) return '';
         const maxQ = isForest ? 12 : (s.qualityUnlocks[rec.outputId] ?? 0);
         const useQ = Math.min(draft.prodQuality, maxQ);
+        const requiredInputQ = useQ >= 1 ? useQ - 1 : 0;
         const effSpeed = getEffectiveProductionSpeed(s, plot, rec.outputId);
         const modPct = getItemSpeedModifierPct(s, rec.outputId);
-        const batchHrsEff = rec.hoursPerBatch / Math.max(0.2, effSpeed);
-        const maxByQueue = Math.max(1, Math.floor(maxQueueHrs / Math.max(0.05, batchHrsEff)));
+        const baseBatchHrs = isForest ? round2(rec.hoursPerBatch * (1 + useQ * 0.25)) : rec.hoursPerBatch;
+        const batchHrsEff = baseBatchHrs / Math.max(0.2, effSpeed);
+        const maxByQueueRaw = Math.max(1, Math.floor(maxQueueHrs / Math.max(0.05, batchHrsEff)));
+        const maxByQueue = plot.buildingType === 'launch_pad' ? Math.min(30, maxByQueueRaw) : maxByQueueRaw;
         const batches = Math.max(1, Math.min(maxByQueue, draft.prodInputMode === 'hours' ? Math.max(1, Math.floor(draft.prodBatches / Math.max(0.05, batchHrsEff))) : draft.prodBatches));
-        const totalOut = Math.round(rec.outputQty * plot.level * batches * 100) / 100;
-        const aoMult = 1 + getEffectiveAoPct(s) / 100;
-        const robotMult = plot.hasRobots ? 0.97 : 1.0;
-        const wage = Math.round(rec.wageCostPerBatch * plot.level * batches * aoMult * robotMult * (1 + useQ * 0.06));
+        const totalOut = Math.max(1, Math.round(rec.outputQty * plot.level * batches));
+        const wage = Math.max(1, Math.round(hourlyWage * baseBatchHrs * batches));
         const estHrs = batches * batchHrsEff;
 
         let canProduce = s.cash >= wage && estHrs <= maxQueueHrs + 0.05;
         const inpPills = rec.inputs
           .map((inp) => {
-            const need = Math.max(1, Math.ceil(inp.qty * plot.level * batches));
-            const have = getStockQty(s, inp.itemId, 0);
+            const need =
+              plot.buildingType === 'general_contractor' && inp.itemId === 'bulldozers'
+                ? Math.max(1, Math.ceil(totalOut * 0.125))
+                : Math.max(1, Math.ceil(inp.qty * plot.level * batches));
+            const have = getStockQty(s, inp.itemId, requiredInputQ);
             if (have < need) canProduce = false;
-            return `<span class="mono ${have >= need ? '' : 'neg'}" style="font-size:11px;font-weight:${have >= need ? 400 : 700};margin-right:8px;">${RESOURCES[inp.itemId]?.name ?? inp.itemId}: ${Math.floor(have)}/${need}</span>`;
+            const qSuffix = requiredInputQ > 0 ? ` (Q${requiredInputQ}+)` : '';
+            return `<span class="mono ${have >= need ? '' : 'neg'}" style="font-size:11px;font-weight:${have >= need ? 400 : 700};margin-right:8px;">${RESOURCES[inp.itemId]?.name ?? inp.itemId}${qSuffix}: ${Math.floor(have)}/${need}</span>`;
           })
           .join('');
 
@@ -689,7 +915,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
                 ${modPct !== 0 ? `<span class="mod-chip ${modPct > 0 ? 'pos' : 'neg'}">${modPct > 0 ? '+' : ''}${modPct}% Event</span>` : ''}
               </div>
               <div style="font-size:11px;color:var(--text-2);">
-                Rate: <strong class="mono">${((rec.outputQty / rec.hoursPerBatch) * plot.level * effSpeed).toFixed(1)} u/hr</strong> ·
+                Rate: <strong class="mono">${((rec.outputQty / baseBatchHrs) * plot.level * effSpeed).toFixed(1)} u/hr</strong> ·
                 Wages: <strong class="mono">${fmtMoney(wage)}</strong> ·
                 Duration: <strong class="mono">${estHrs.toFixed(1)}h</strong>
               </div>
@@ -753,11 +979,11 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
           ${typeof plot.abundance === 'number' ? ` · Abundance: <strong class="mono ${plot.abundance >= 0.85 ? 'pos' : plot.abundance < 0.45 ? 'neg' : 'warn'}">${(plot.abundance * 100).toFixed(1)}%</strong>` : ''}
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;">
-          <button class="btn btn-primary btn-sm" ${plot.construction || plot.level >= maxLvl ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}">
+          <button class="btn btn-primary btn-sm" ${plot.construction || plot.production || plot.retail || plot.level >= maxLvl ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}">
             ${plot.level >= maxLvl ? 'Max Lv' : `Upgrade Lv.${plot.level + 1}…`}
           </button>
-          ${def.eligibleForRobots ? `<button class="btn btn-sm ${plot.hasRobots ? 'btn-success' : ''}" data-action="toggle-robots" data-plot="${plotIndex}">${plot.hasRobots ? 'Robots ON (-3%)' : `Robots (${fmtMoney(robotCost)})`}</button>` : ''}
-          <button class="btn btn-danger btn-sm" data-action="demolish" data-plot="${plotIndex}" title="Scrap and recover Q0 construction materials">Scrap</button>
+          ${def.eligibleForRobots ? `<button class="btn btn-sm ${plot.hasRobots ? 'btn-success' : ''}" data-action="toggle-robots" data-plot="${plotIndex}">${plot.hasRobots ? 'Robots ON (-3%)' : plot.robotsInstalled ? 'Robots OFF (Installed)' : `Robots (${fmtMoney(robotCost)})`}</button>` : ''}
+          <button class="btn btn-danger btn-sm" ${plot.construction || plot.production || plot.retail ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="Scrap and recover Q0 construction materials">Scrap</button>
         </div>
       </div>
     </div>
@@ -852,51 +1078,89 @@ function renderRetailPanel(s: GameState, plotIndex: number, draft: UiDraft, def:
   `;
 }
 
-// ---------- Tab 2: Warehouse (Q0-Q12 Card Grid + Inline Exchange Widget) ----------
+// ---------- Tab 2: Warehouse (Sim Companies Grouped Horizontal Rows + Inline Exchange Widget) ----------
 
 function renderWarehouseTab(s: GameState, draft: UiDraft): string {
   const invVal = getInventoryValue(s);
   const query = draft.whSearch.trim().toLowerCase();
 
-  type WhCardRow = { itemId: ResourceId; quality: number; qty: number; avgCost: number };
-  const ownedRows: WhCardRow[] = s.inventory.filter((l) => {
-    const def = RESOURCES[l.itemId];
-    if (!def) return false;
-    if (draft.whCategory !== 'all' && def.category !== draft.whCategory) return false;
-    if (query && !def.name.toLowerCase().includes(query)) return false;
-    return true;
-  });
+  type WhCardRow = { itemId: ResourceId; quality: number; qty: number; avgCost: number; category: ResourceCategory };
+  const ownedRows: WhCardRow[] = s.inventory
+    .filter((l) => {
+      const def = RESOURCES[l.itemId];
+      if (!def) return false;
+      if (draft.whCategory !== 'all' && def.category !== draft.whCategory) return false;
+      if (query && !def.name.toLowerCase().includes(query)) return false;
+      return true;
+    })
+    .map((l) => ({ ...l, category: RESOURCES[l.itemId].category }));
 
-  let cardsData: WhCardRow[] = ownedRows;
+  let allRows: WhCardRow[] = ownedRows;
   if (draft.whShowAll) {
     const ownedSet = new Set(ownedRows.map((r) => r.itemId));
-    const missingRows = RESOURCE_LIST.filter((r) => {
+    const missingRows: WhCardRow[] = RESOURCE_LIST.filter((r) => {
       if (ownedSet.has(r.id)) return false;
       if (draft.whCategory !== 'all' && r.category !== draft.whCategory) return false;
       if (query && !r.name.toLowerCase().includes(query)) return false;
       return true;
-    }).map((r) => ({ itemId: r.id, quality: 0, qty: 0, avgCost: 0 }));
-    cardsData = [...ownedRows, ...missingRows];
+    }).map((r) => ({ itemId: r.id, quality: 0, qty: 0, avgCost: 0, category: r.category }));
+    allRows = [...ownedRows, ...missingRows];
   }
 
-  const cardsHtml =
-    cardsData.length === 0
-      ? `<div class="muted" style="padding:20px;grid-column:1/-1;text-align:center;">No items match the current filter. Toggle "Show All" to browse all 153 commodities.</div>`
-      : cardsData
-          .map((row) => {
-            const def = RESOURCES[row.itemId];
-            const key = `${row.itemId}:${row.quality}`;
-            const selected = draft.whSelectedKey === key;
+  // Group into Sim Companies–style category rows
+  const grouped = new Map<string, WhCardRow[]>();
+  for (const row of allRows) {
+    const cat = row.category === 'raw' ? 'resources' : row.category;
+    const list = grouped.get(cat) ?? [];
+    list.push(row);
+    grouped.set(cat, list);
+  }
+  const catOrder = ['agriculture', 'construction', 'resources', 'food', 'materials', 'electronics', 'automotive', 'aerospace', 'fashion', 'seasonal', 'research'];
+  const orderedCats = [...grouped.keys()].sort((a, b) => {
+    const ia = catOrder.indexOf(a);
+    const ib = catOrder.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+
+  const sectionsHtml =
+    orderedCats.length === 0
+      ? `<div class="muted" style="padding:24px;text-align:center;">No items match the current filter. Click "Show all" to browse all 153 commodities.</div>`
+      : orderedCats
+          .map((cat) => {
+            const rows = grouped.get(cat) ?? [];
+            const tiles = rows
+              .map((row) => {
+                const def = RESOURCES[row.itemId];
+                const key = `${row.itemId}:${row.quality}`;
+                const selected = draft.whSelectedKey === key;
+                const locked = isInventoryLocked(s, row.itemId, row.quality);
+                return `
+                  <div class="wh-tile ${row.qty <= 0 ? 'empty' : ''} ${selected ? 'selected' : ''}" data-action="wh-select-card" data-key="${key}">
+                    ${row.quality > 0 ? `<span class="wh-tile-q">${qualityStars(row.quality)}</span>` : ''}
+                    ${locked ? `<span class="wh-tile-q" style="right:4px;left:auto;background:var(--warning-bg);color:#111;">🔒</span>` : ''}
+                    <div class="wh-tile-top">
+                      <img class="wh-tile-img" src="${ITEM_ARTWORK_URL}/${encodeURIComponent(row.itemId)}.png" alt="${def.name}" loading="lazy" />
+                      <div class="wh-tile-stats">
+                        <div class="wh-tile-cost">${row.qty > 0 ? fmtMoney(row.avgCost) : fmtMoney(getSpotPrice(s, row.itemId, 0))}</div>
+                        <div class="wh-tile-qty">${row.qty > 0 ? Math.floor(row.qty).toLocaleString() : '0'}</div>
+                      </div>
+                    </div>
+                    <div class="wh-tile-name">${def.name}</div>
+                  </div>
+                `;
+              })
+              .join('');
             return `
-              <div class="wh-card ${row.qty <= 0 ? 'empty' : ''} ${selected ? 'selected' : ''}" data-action="wh-select-card" data-key="${key}">
-                <span class="quality-indicator">${qualityStars(row.quality)}</span>
-                <img class="wh-card-img" src="${ITEM_ARTWORK_URL}/${encodeURIComponent(row.itemId)}.png" alt="${def.name}" loading="lazy" />
-                <div class="wh-card-name">${def.name}</div>
-                <div class="wh-card-qty">${row.qty > 0 ? row.qty.toLocaleString() : '0'}</div>
-                <div class="wh-card-cost">${row.qty > 0 ? `${fmtMoney(row.avgCost)}/u` : `Spot ${fmtMoney(getSpotPrice(s, row.itemId, 0))}`}</div>
-                <div class="wh-card-actions">
-                  <button class="btn btn-xs btn-primary" data-action="wh-goto-market" data-item="${row.itemId}" title="Open on Exchange">⇄</button>
-                  <button class="btn btn-xs" data-action="wh-goto-enc" data-item="${row.itemId}" title="Encyclopedia">?</button>
+              <div class="wh-section">
+                <div class="wh-cat-header">
+                  <span class="wh-cat-title">${cat}</span>
+                  <button class="wh-show-all-link" data-action="wh-toggle-show-all">${draft.whShowAll ? 'Hide empty' : 'Show all'}</button>
+                </div>
+                <div class="wh-row-wrap">
+                  <div class="wh-row-scroll" data-scroll-id="wh-row-${cat}">
+                    ${tiles}
+                    ${rows.length >= 3 ? `<div class="wh-swipe-hint">SWIPE</div>` : ''}
+                  </div>
                 </div>
               </div>
             `;
@@ -919,27 +1183,32 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
       const fee = gross * feeRate;
       const trUnits = getTransportCost(selItem, qty, false);
       const trHave = Math.floor(getStockQty(s, 'transport', 0));
+      const blocked = NON_EXCHANGEABLE_ITEMS.has(selItem);
+      const locked = isInventoryLocked(s, selItem, selQ);
       inlineMarketHtml = `
         <div class="warehouse-market">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
             <div class="item-cell">
               <span class="item-ico item-ico-lg">${resourceIconSvg(selItem, 40)}</span>
               <div>
-                <div style="font-size:15px;">${def.name} <span class="q-badge q${selQ}">${qualityStars(selQ)} Q${selQ}</span></div>
+                <div style="font-size:15px;">${def.name} <span class="q-badge q${selQ}">${qualityStars(selQ)} Q${selQ}</span> ${blocked ? '<span class="mod-chip neg">Sales Office Only</span>' : ''} ${locked ? '<span class="mod-chip neg">🔒 Locked</span>' : ''}</div>
                 <div class="panel-sub">Owned: <strong class="mono">${lotQty}</strong> · Spot: <strong class="mono">${fmtMoney(spot)}</strong> · Transport: <strong class="mono">${trUnits}</strong> (have ${trHave})</div>
               </div>
             </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
               <div class="input-group">
                 <input type="number" min="1" value="${qty}" data-draft="whSellQty" title="Quantity" />
                 <input type="number" min="0.05" step="0.05" value="${price.toFixed(2)}" data-draft="whSellPrice" title="Unit Price" />
-                <button class="btn btn-primary" ${lotQty >= qty ? '' : 'disabled'} data-action="wh-sell-exchange" data-item="${selItem}" data-quality="${selQ}">Sell on Exchange</button>
+                <button class="btn btn-primary" ${lotQty >= qty && !blocked && !locked ? '' : 'disabled'} data-action="wh-sell-exchange" data-item="${selItem}" data-quality="${selQ}">Sell on Exchange</button>
               </div>
-              <button class="btn btn-amber" ${lotQty >= qty ? '' : 'disabled'} data-action="quick-b2b" data-item="${selItem}" data-quality="${selQ}" data-qty="${qty}">Send Contract</button>
+              <button class="btn btn-amber" ${lotQty >= qty && !locked ? '' : 'disabled'} data-action="quick-b2b" data-item="${selItem}" data-quality="${selQ}" data-qty="${qty}">Contract</button>
+              <button class="btn btn-xs ${locked ? 'btn-amber' : ''}" data-action="toggle-inv-lock" data-item="${selItem}" data-quality="${selQ}" title="Lock/Unlock item against accidental sale">${locked ? '🔒 Unlock' : '🔓 Lock'}</button>
+              <button class="btn btn-xs" data-action="wh-goto-market" data-item="${selItem}" title="Open on Exchange">⇄ Market</button>
+              <button class="btn btn-xs" data-action="wh-goto-enc" data-item="${selItem}" title="Encyclopedia">?</button>
             </div>
           </div>
           <div style="font-size:12px;color:var(--text-2);">
-            Exchange Fee (${(feeRate * 100).toFixed(2)}%): <span class="mono neg">-${fmtMoney(fee)}</span> ·
+            Fee (${(feeRate * 100).toFixed(2)}%): <span class="mono neg">-${fmtMoney(fee)}</span> ·
             Est. Net Proceeds: <strong class="mono pos">${fmtMoney(Math.max(0, gross - fee))}</strong>
           </div>
         </div>
@@ -951,19 +1220,19 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
     <section class="panel">
       <div class="panel-header">
         <div>
-          <div class="panel-title">Warehouse Inventory (Q0–Q12)</div>
-          <div class="panel-sub">${s.inventory.length} Owned SKUs · Total Valuation: <strong class="mono pos">${fmtMoney(invVal)}</strong> · Transport Stock: <strong class="mono">${Math.floor(getStockQty(s, 'transport', 0))}</strong></div>
+          <div class="panel-title">Warehouse</div>
+          <div class="panel-sub">${s.inventory.length} Owned SKUs · Valuation: <strong class="mono pos">${fmtMoney(invVal)}</strong> · Transport: <strong class="mono">${Math.floor(getStockQty(s, 'transport', 0))}</strong></div>
         </div>
         <button class="btn btn-sm ${draft.whShowAll ? 'btn-primary' : ''}" data-action="wh-toggle-show-all">
-          ${draft.whShowAll ? 'Show All (On)' : 'Hide Unavailable'}
+          ${draft.whShowAll ? 'Show all (On)' : 'Show all'}
         </button>
       </div>
       <div class="filter-row">
         ${MARKET_CATS.map((c) => `<button class="btn btn-xs ${draft.whCategory === c.id ? 'btn-primary' : ''}" data-action="wh-cat" data-cat="${c.id}">${c.label}</button>`).join('')}
       </div>
       <input type="text" class="search-input" placeholder="Search warehouse items..." value="${draft.whSearch.replace(/"/g, '&quot;')}" data-draft="whSearch" />
-      <div class="warehouse-grid">${cardsHtml}</div>
       ${inlineMarketHtml}
+      <div style="margin-top:10px;">${sectionsHtml}</div>
     </section>
   `;
 }
@@ -986,10 +1255,12 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
   const feeRate = getMarketFeeRate(s);
   const ownedQ = getLotQty(s, selId, selQ);
   const qty = Math.max(1, draft.marketQty);
-  const buyTotal = unitPrice * qty * (1 + feeRate);
+  // ECON-01: Buyers pay 0% Exchange fee; only sellers pay fee
+  const buyTotal = unitPrice * qty;
   const sellTotal = unitPrice * qty * (1 - feeRate);
   const trNeed = getTransportCost(selId, qty, false);
   const pctChange = ((selEntry.price - selEntry.prevPrice) / Math.max(0.01, selEntry.prevPrice)) * 100;
+  const lockedSel = isInventoryLocked(s, selId, selQ);
 
   const listRows =
     items.length === 0
@@ -1009,14 +1280,15 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
                     ${modPct !== 0 ? `<span class="mod-chip ${modPct > 0 ? 'pos' : 'neg'}">${modPct > 0 ? '+' : ''}${modPct}%</span>` : ''}
                   </div>
                 </td>
-                <td class="mono">${fmtMoney(m.price)}</td>
-                <td class="mono ${chg >= 0 ? 'pos' : 'neg'}">${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%</td>
-                <td class="mono muted">${getStockQty(s, r.id, 0)}</td>
+                <td class="mono" data-mkt-price="${r.id}">${fmtMoney(m.price)}</td>
+                <td class="mono ${chg >= 0 ? 'pos' : 'neg'}" data-mkt-chg="${r.id}">${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%</td>
+                <td class="mono muted" data-mkt-owned="${r.id}">${Math.floor(getStockQty(s, r.id, 0))}</td>
               </tr>
             `;
           })
           .join('');
 
+  const qScale = unitPrice / Math.max(0.01, selEntry.price);
   const bidsHtml = selEntry.bids
     .map(
       (b, idx) =>
@@ -1024,7 +1296,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           <span class="q-badge q${selQ}">${qualityStars(selQ)}</span>
           <span class="mono">${b.qty}</span>
           <span class="muted">${b.seller ?? `Buyer #${idx + 1}`}</span>
-          <span class="mono pos"><strong>${fmtMoney(b.price * qualityMultiplier(selQ))}</strong></span>
+          <span class="mono pos"><strong>${fmtMoney(b.price * qScale)}</strong></span>
         </div>`
     )
     .join('');
@@ -1036,7 +1308,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           <span class="q-badge q${selQ}">${qualityStars(selQ)}</span>
           <span class="mono">${a.qty}</span>
           <span class="muted">${a.seller ?? `Seller #${idx + 1}`}</span>
-          <span class="mono neg"><strong>${fmtMoney(a.price * qualityMultiplier(selQ))}</strong></span>
+          <span class="mono neg"><strong>${fmtMoney(a.price * qScale)}</strong></span>
         </div>`
     )
     .join('');
@@ -1068,7 +1340,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           ${MARKET_CATS.map((c) => `<button class="btn btn-xs ${draft.marketCategory === c.id ? 'btn-primary' : ''}" data-action="market-cat" data-cat="${c.id}">${c.label}</button>`).join('')}
         </div>
         <input type="text" class="search-input" placeholder="Search commodities..." value="${draft.marketSearch.replace(/"/g, '&quot;')}" data-draft="marketSearch" />
-        <div class="table-wrap scroll-list" style="max-height:470px;">
+        <div class="table-wrap scroll-list market-scroll" data-scroll-id="market-list" style="max-height:470px;">
           <table>
             <thead><tr><th>Commodity</th><th>Q0 Spot</th><th>1h Chg</th><th>Owned</th></tr></thead>
             <tbody>${listRows}</tbody>
@@ -1097,7 +1369,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
         ${retailPreview}
 
         <div class="sub-card" style="margin-bottom:8px;flex-direction:row;justify-content:space-between;align-items:center;">
-          <span class="panel-sub">24h Price History (Q0 Base)</span>
+          <span class="panel-sub">Price History (${selEntry.history.length}h Q0 Base)</span>
           ${sparklineSvg(selEntry.history, pctChange >= 0)}
         </div>
 
@@ -1125,12 +1397,34 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
               <input type="number" min="1" max="5000" value="${qty}" data-draft="marketQty" />
             </div>
           </div>
-          <div class="panel-sub" style="margin-bottom:6px;">Transport required to sell: <strong class="mono">${trNeed}</strong> units (owned: ${Math.floor(getStockQty(s, 'transport', 0))})</div>
+          <div class="panel-sub" style="margin-bottom:6px;">
+            Buyer Fee: <strong class="mono pos">0%</strong> · Seller Fee: <strong class="mono">${(feeRate * 100).toFixed(2)}%</strong> ·
+            Sell Transport: <strong class="mono">${trNeed}</strong> (have ${Math.floor(getStockQty(s, 'transport', 0))}) ·
+            Break-Even: <strong class="mono">${fmtMoney(getExchangeBreakEvenPrice(s, selId, unitPrice))}</strong> Exch / <strong class="mono">${fmtMoney(getContractBreakEvenPrice(s, selId, unitPrice))}</strong> Ctr
+          </div>
+          ${NON_EXCHANGEABLE_ITEMS.has(selId) ? `<div class="mod-chip neg" style="margin-bottom:6px;">Aerospace end product — sell via Sales Office or Contracts only</div>` : ''}
+          ${lockedSel ? `<div class="mod-chip neg" style="margin-bottom:6px;">🔒 Lot Q${selQ} is locked in Warehouse</div>` : ''}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-            <button class="btn btn-primary" ${s.cash >= buyTotal ? '' : 'disabled'} data-action="market-buy">Buy · ${fmtMoney(buyTotal)}</button>
-            <button class="btn btn-amber" ${ownedQ >= qty ? '' : 'disabled'} data-action="market-sell">Sell · ${fmtMoney(sellTotal)}</button>
+            <button class="btn btn-primary" ${s.cash >= buyTotal && !NON_EXCHANGEABLE_ITEMS.has(selId) ? '' : 'disabled'} data-action="market-buy">Buy · ${fmtMoney(buyTotal)}</button>
+            <button class="btn btn-amber" ${ownedQ >= qty && !NON_EXCHANGEABLE_ITEMS.has(selId) && !lockedSel ? '' : 'disabled'} data-action="market-sell">Sell · ${fmtMoney(sellTotal)}</button>
+          </div>
+          <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span class="panel-sub">Limit Buy Orders unlock Lv.${BUY_ORDER_UNLOCK_LEVEL} (◆ 1 Boost)</span>
+            <button class="btn btn-xs" ${s.playerLevel >= BUY_ORDER_UNLOCK_LEVEL && !NON_EXCHANGEABLE_ITEMS.has(selId) ? '' : 'disabled'} data-action="place-buy-order" data-item="${selId}" data-quality="${selQ}">Post Buy Order</button>
           </div>
         </div>
+
+        ${s.exchangeOrders.filter((o) => o.status === 'OPEN').length > 0 ? `
+          <div class="sub-card" style="margin-top:8px;">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-2);">Your Open Orders</div>
+            ${s.exchangeOrders.filter((o) => o.status === 'OPEN').map((o) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+                <span class="mono">${o.type} ${o.quantity}× ${RESOURCES[o.itemId]?.name ?? o.itemId} Q${o.quality} @ ${fmtMoney(o.unitPrice)}</span>
+                <button class="btn btn-xs btn-danger" data-action="cancel-exch-order" data-id="${o.id}">Cancel</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
       </aside>
     </div>
   `;
@@ -1140,9 +1434,10 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
 
 function renderHqTab(s: GameState, draft: UiDraft): string {
   const subTabs: Array<{ id: HqSubTab; label: string }> = [
-    { id: 'overview', label: 'Overview & AO' },
+    { id: 'overview', label: 'Overview & CV Chart' },
     { id: 'accounting', label: 'Accounting' },
-    { id: 'rd', label: 'R&D & Quality (Q0–Q12)' },
+    { id: 'bonds', label: `Bonds (${getCreditRating(s).rating})` },
+    { id: 'rd', label: 'R&D & Patents' },
     { id: 'economy', label: 'Economy & Modifiers' },
   ];
 
@@ -1155,26 +1450,31 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
     const mgmtSkill = getEffectiveManagementSkill(s);
     const effAo = getEffectiveAoPct(s);
     const xpNeed = xpForNextLevel(s.playerLevel);
+    const aoTier = getAccountingOverheadBreakdown(s);
     body = `
+      ${renderEconomyBannerHtml(s)}
+      ${renderCvAreaChartHtml(s)}
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">Company Value</div><div class="kpi-value pos">${fmtMoney(getCompanyValue(s))}</div></div>
         <div class="kpi-card"><div class="kpi-label">Cash Balance</div><div class="kpi-value pos">${fmtMoney(s.cash)}</div></div>
         <div class="kpi-card"><div class="kpi-label">Building Assets</div><div class="kpi-value">${fmtMoney(getBuildingValue(s))}</div></div>
         <div class="kpi-card"><div class="kpi-label">Warehouse Value</div><div class="kpi-value">${fmtMoney(getInventoryValue(s))}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Player Level</div><div class="kpi-value">Lv.${s.playerLevel} <span style="font-size:12px;color:var(--text-2)">(${s.playerXp}/${xpNeed} XP)</span></div></div>
-        <div class="kpi-card"><div class="kpi-label">Max Queue Limit</div><div class="kpi-value">${getMaxQueueHours(s.playerLevel)}h</div></div>
+        <div class="kpi-card"><div class="kpi-label">Patents CV</div><div class="kpi-value">${fmtMoney(getPatentCompanyValue(s))}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Player Level</div><div class="kpi-value">Lv.${s.playerLevel} <span style="font-size:12px;color:var(--text-2)">(${s.playerXp.toLocaleString()}/${xpNeed.toLocaleString()})</span></div></div>
       </div>
 
       <div class="split-2">
         <div class="sub-card">
-          <div style="font-weight:700;font-size:14px;">Administration Overhead (AO) Breakdown</div>
-          <div class="panel-sub">Formula: <span class="mono">baseAO = ((totalLevels − 1) / 170) × 100</span></div>
+          <div style="font-weight:700;font-size:14px;">Admin &amp; Accounting Overhead</div>
+          <div class="panel-sub">Wage AO: <span class="mono">((totalLevels − 1) / 170) × 100</span></div>
           <div style="display:flex;flex-direction:column;gap:5px;font-size:13px;">
-            <div>Total Building Levels: <strong class="mono">${totalLvls}</strong></div>
-            <div>Base AO: <strong class="mono">${baseAo.toFixed(2)}%</strong></div>
-            <div>Effective Management Skill: <strong class="mono pos">${mgmtSkill.toFixed(1)}</strong> (diminishing returns above 60 / 80)</div>
-            <div>Effective AO applied to wages: <strong class="mono ${effAo > 20 ? 'neg' : 'pos'}">${effAo.toFixed(2)}%</strong></div>
-            <div>Average Salary Constant: <strong class="mono">$${AVERAGE_SALARY}/hr</strong></div>
+            <div>Total Levels: <strong class="mono">${totalLvls}</strong> · Base AO: <strong class="mono">${baseAo.toFixed(2)}%</strong></div>
+            <div>Effective Mgmt (COO+25% others): <strong class="mono pos">${mgmtSkill.toFixed(1)}</strong> · Applied AO: <strong class="mono ${effAo > 20 ? 'neg' : 'pos'}">${effAo.toFixed(2)}%</strong></div>
+            <div>Daily Acct Overhead: <strong class="mono warn">${fmtMoney(aoTier.dailyFee)}/day</strong> (CFO Lift: ${fmtMoney(aoTier.cfoLift)})</div>
+            <div>Queue Limit: <strong class="mono">${getMaxQueueHours(s.playerLevel)}h</strong> · Avg Salary: <strong class="mono">$${AVERAGE_SALARY}/hr</strong></div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">
+            ${FEATURE_UNLOCK_MILESTONES.map((m) => `<span class="mod-chip ${s.playerLevel >= m.level ? 'pos' : 'neg'}">Lv.${m.level} ${m.label}</span>`).join('')}
           </div>
         </div>
 
@@ -1198,23 +1498,26 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
     const a = s.accounting;
     const y = s.accountingYesterday;
     const revToday = a.retailRevenue + a.exchangeRevenue + a.contractRevenue;
-    const expToday = a.wagesExpense + a.constructionLoss + a.marketFees + a.transportCosts + a.executiveSalaries + a.upkeepAndBondInterest + a.rdExpense;
+    const expToday = a.cogs + a.wagesExpense + a.constructionLoss + a.marketFees + a.transportCosts + a.executiveSalaries + a.recruitingFees + a.upkeepAndBondInterest + a.rdExpense;
     const revYest = y.retailRevenue + y.exchangeRevenue + y.contractRevenue;
-    const expYest = y.wagesExpense + y.constructionLoss + y.marketFees + y.transportCosts + y.executiveSalaries + y.upkeepAndBondInterest + y.rdExpense;
+    const expYest = y.cogs + y.wagesExpense + y.constructionLoss + y.marketFees + y.transportCosts + y.executiveSalaries + y.recruitingFees + y.upkeepAndBondInterest + y.rdExpense;
+    const aoInfo = getAccountingOverheadBreakdown(s);
     const rows: Array<[string, number, number, boolean]> = [
       ['Retail Revenue', a.retailRevenue, y.retailRevenue, true],
       ['Exchange Revenue', a.exchangeRevenue, y.exchangeRevenue, true],
-      ['Contract Revenue', a.contractRevenue, y.contractRevenue, true],
-      ['Worker Wages (upfront)', -a.wagesExpense, -y.wagesExpense, false],
+      ['Contract / Interest Revenue', a.contractRevenue, y.contractRevenue, true],
+      ['Cost of Goods Sold (COGS)', -a.cogs, -y.cogs, false],
+      ['Worker Wages (upfront / retail)', -a.wagesExpense, -y.wagesExpense, false],
       ['Construction Costs (L3+ loss / robots)', -a.constructionLoss, -y.constructionLoss, false],
       ['Exchange Market Fees', -a.marketFees, -y.marketFees, false],
       ['Transport Costs', -a.transportCosts, -y.transportCosts, false],
-      ['Executive Salaries & Signing', -a.executiveSalaries, -y.executiveSalaries, false],
-      ['Upkeep & Bond Interest', -a.upkeepAndBondInterest, -y.upkeepAndBondInterest, false],
+      ['Executive Salaries & Training', -a.executiveSalaries, -y.executiveSalaries, false],
+      ['Recruiting & Signing Fees', -a.recruitingFees, -y.recruitingFees, false],
+      ['Upkeep, AO & Bond Interest', -a.upkeepAndBondInterest, -y.upkeepAndBondInterest, false],
       ['R&D Expense', -a.rdExpense, -y.rdExpense, false],
     ];
     body = `
-      <div class="table-wrap">
+      <div class="table-wrap" style="margin-bottom:10px;">
         <table>
           <thead><tr><th>Line Item</th><th>Today (Day ${s.day})</th><th>Yesterday</th></tr></thead>
           <tbody>
@@ -1227,12 +1530,72 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
           </tbody>
         </table>
       </div>
+      <div class="sub-card">
+        <div style="font-weight:700;font-size:13px;">Progressive Accounting Overhead Brackets (00:00 UTC)</div>
+        <div class="panel-sub">Taxable Base: <strong class="mono">${fmtMoney(aoInfo.base)}</strong> · CFO Lift: <strong class="mono pos">${fmtMoney(aoInfo.cfoLift)}</strong> · Est. Fee: <strong class="mono warn">${fmtMoney(aoInfo.dailyFee)}/day</strong></div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;">
+          ${ACCOUNTING_OVERHEAD_TIERS.map((t) => `<span class="q-badge">${t.min / 1e6}M–${t.max ? `${t.max / 1e6}M` : '∞'}: ${(t.rate * 100).toFixed(1)}%</span>`).join('')}
+        </div>
+      </div>
+    `;
+  } else if (s.selectedHqSubTab === 'bonds') {
+    const cr = getCreditRating(s);
+    const bv = getBuildingValue(s);
+    const maxIssue = Math.max(0, Math.floor((bv * 0.65) / 5000) * 5000);
+    const debt = getBondsSoldTotal(s);
+    const assets = getBondsPurchasedTotal(s);
+    const unlocked = s.playerLevel >= BONDS_UNLOCK_LEVEL;
+    body = `
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">Credit Rating</div><div class="kpi-value">${cr.rating}</div><div class="panel-sub">Fair rate ${cr.fairRatePct}%/day · Rec. ${(cr.recoveryPct * 100).toFixed(0)}%</div></div>
+        <div class="kpi-card"><div class="kpi-label">Bonds Issued (Debt)</div><div class="kpi-value neg">${fmtMoney(debt)}</div><div class="panel-sub">Limit ${fmtMoney(maxIssue)} (65% BV)</div></div>
+        <div class="kpi-card"><div class="kpi-label">Bonds Owned (Asset)</div><div class="kpi-value pos">${fmtMoney(assets)}</div><div class="panel-sub">Paid daily at 00:00 UTC</div></div>
+        <div class="kpi-card"><div class="kpi-label">Missed Interest Days</div><div class="kpi-value ${s.missedInterestDays > 0 ? 'neg' : 'pos'}">${s.missedInterestDays} / 3</div></div>
+      </div>
+      ${!unlocked ? `<div class="sub-card warn-card">Corporate Bonds unlock at Company Level ${BONDS_UNLOCK_LEVEL}. Current: Lv.${s.playerLevel}.</div>` : `
+        <div class="split-2">
+          <div class="sub-card">
+            <strong>Issue Your Bonds ($5k increments)</strong>
+            <div class="panel-sub">14-day maturity lock before calling · Scrap floor protects 80% BV</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" data-action="issue-bond" data-amt="5000">Issue $5,000</button>
+              <button class="btn btn-primary btn-sm" data-action="issue-bond" data-amt="25000">Issue $25,000</button>
+            </div>
+            ${s.issuedBonds.map((b) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;border-top:1px solid var(--border);padding-top:4px;">
+                <span class="mono">${b.id}: ${fmtMoney(b.principal)} @ ${b.dailyRatePct}%/d (Call D${b.maturityCallDay})</span>
+                <button class="btn btn-xs" ${s.day >= b.maturityCallDay && s.cash >= b.principal ? '' : 'disabled'} data-action="call-bond" data-id="${b.id}">Call</button>
+              </div>
+            `).join('')}
+          </div>
+          <div class="sub-card">
+            <strong>Buy Corporate Bonds</strong>
+            <div class="panel-sub">Single-issuer cap: ${s.playerLevel >= 21 ? '5%' : s.playerLevel >= 16 ? '3%' : '1%'} of Net Worth</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+              <span>Verdant Agro (AA · 0.68%/d)</span>
+              <button class="btn btn-xs btn-success" data-action="buy-bond" data-issuer="Verdant Agro" data-rate="0.68" data-rating="AA">Buy $5k</button>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+              <span>Ironclad Mining (BBB · 1.21%/d)</span>
+              <button class="btn btn-xs btn-success" data-action="buy-bond" data-issuer="Ironclad Mining" data-rate="1.21" data-rating="BBB">Buy $5k</button>
+            </div>
+            ${s.purchasedBonds.map((b) => `<div class="mono" style="font-size:11px;color:var(--simco-green);">${b.id}: ${b.issuerName} ${fmtMoney(b.principal)} @ ${b.dailyRatePct}%/d</div>`).join('')}
+          </div>
+        </div>
+      `}
+      <div class="sub-card" style="margin-top:8px;">
+        <div style="font-size:12px;font-weight:700;">Credit Rating Scale (AAA–D)</div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;">
+          ${CREDIT_RATINGS.map((r) => `<span class="q-badge" style="${r.rating === cr.rating ? 'border-color:var(--primary-blue);color:var(--primary-blue);' : ''}">${r.rating} ${r.fairRatePct}%</span>`).join('')}
+        </div>
+      </div>
     `;
   } else if (s.selectedHqSubTab === 'rd') {
     body = renderRdContent(s, draft);
   } else {
     const phaseMeta = ECONOMY_PHASE_META[s.economyPhase];
     body = `
+      ${renderEconomyBannerHtml(s)}
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">Current Economy</div><div class="kpi-value" style="color:${phaseMeta.color}">${phaseMeta.label}</div><div class="panel-sub">${phaseMeta.summary}</div></div>
         <div class="kpi-card"><div class="kpi-label">Active Realm</div><div class="kpi-value">Realm ${s.realm}</div><div class="panel-sub">${s.realm === 0 ? 'Magnates' : 'Entrepreneurs'}</div></div>
@@ -1307,11 +1670,17 @@ function renderRdContent(s: GameState, draft: UiDraft): string {
       const curQ = s.qualityUnlocks[r.id] ?? 0;
       const isMax = curQ >= 12;
       const nextQ = curQ + 1;
+      const reqResId = getRequiredResearchItem(r.id);
+      const reqResDef = RESOURCES[reqResId];
+      const reqOwned = Math.floor(getStockQty(s, reqResId, 0));
+      const patCount = s.patents[r.id] ?? 0;
+      let cumNeed = 0;
+      for (let l = 1; l <= Math.min(12, nextQ); l++) cumNeed += PATENTS_PER_QUALITY[l] ?? 10000;
       const req = researchCostForQuality(nextQ);
       const cashCost = Math.round(req.cash * costMult);
       const rpCost = Math.max(1, Math.round(req.researchPts * costMult));
-      const missingRp = Math.max(0, rpCost - rpOwned);
-      const totalCashIfDirect = cashCost + Math.round(missingRp * getSpotPrice(s, 'research', 0) * 1.05);
+      const missingRp = Math.max(0, rpCost - reqOwned);
+      const totalCashIfDirect = cashCost + Math.round(missingRp * getSpotPrice(s, reqResId, 0) * 1.05);
       const canStart = !s.activeResearch && !isMax && s.cash >= totalCashIfDirect;
       return `
         <div class="sub-card">
@@ -1319,17 +1688,33 @@ function renderRdContent(s: GameState, draft: UiDraft): string {
             <div class="item-cell"><span class="item-ico">${resourceIconSvg(r.id)}</span><span>${r.name}</span></div>
             <span class="q-badge q${curQ}">${qualityStars(curQ)} Q${curQ}</span>
           </div>
-          <div class="panel-sub">Value Mult: <strong class="mono pos">${(qualityMultiplier(curQ) * 100).toFixed(0)}%</strong></div>
-          ${isMax ? `<button class="btn btn-xs" disabled>Max Q12</button>` : `<div style="font-size:11px;">Q${nextQ}: <span class="mono">${fmtMoney(cashCost)}</span> + ${rpCost} RP${missingRp > 0 ? ` (${fmtMoney(totalCashIfDirect)} buyout)` : ''}</div><button class="btn btn-xs btn-primary" ${canStart ? '' : 'disabled'} data-action="start-research" data-item="${r.id}">Research Q${nextQ}</button>`}
+          <div class="panel-sub">Spot Q${curQ}: <strong class="mono">${fmtMoney(getSpotPrice(s, r.id, curQ))}</strong> · Patents: <strong class="mono pos">${patCount.toLocaleString()}${isMax ? '' : `/${cumNeed.toLocaleString()}`}</strong></div>
+          <div style="font-size:11px;color:var(--text-2);">Req: <strong>${reqResDef?.name ?? reqResId}</strong> (<span class="mono">${reqOwned}</span> owned)</div>
+          ${
+            isMax
+              ? `<button class="btn btn-xs" disabled>Max Q12</button>`
+              : `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:2px;">
+                   <button class="btn btn-xs btn-success" ${reqOwned >= 1 ? '' : 'disabled'} data-action="roll-patents" data-item="${r.id}" data-units="1">Roll 1 RP</button>
+                   <button class="btn btn-xs btn-success" ${reqOwned >= 16 ? '' : 'disabled'} data-action="roll-patents" data-item="${r.id}" data-units="16">Roll 16 RP</button>
+                   <button class="btn btn-xs btn-primary" ${canStart ? '' : 'disabled'} data-action="start-research" data-item="${r.id}">Timed Q${nextQ} (${fmtMoney(totalCashIfDirect)})</button>
+                 </div>`
+          }
         </div>
       `;
     })
     .join('');
 
+  const patProb = (getPatentProbability(s) * 100).toFixed(2);
+  const patCv = getPatentCompanyValue(s);
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
-      <div class="panel-sub">CTO Speed: <strong class="mono pos">${(speedMult * 100).toFixed(0)}%</strong> · Research Points Owned: <strong class="mono">${rpOwned} RP</strong></div>
+      <div class="panel-sub">Patent Prob: <strong class="mono pos">${patProb}%</strong> (base 6.25% + CTO) · Patents CV: <strong class="mono pos">${fmtMoney(patCv)}</strong> · CTO Speed: <strong class="mono">${(speedMult * 100).toFixed(0)}%</strong> · RP: <strong class="mono">${rpOwned}</strong></div>
+      <div style="display:flex;gap:4px;">
+        <span class="mod-chip ${s.achievements.scientist ? 'pos' : 'neg'}">Scientist ${s.achievements.scientist ? '✓' : 'Locked'}</span>
+        <span class="mod-chip ${s.achievements.knowItAll ? 'pos' : 'neg'}">Know-it-all ${s.achievements.knowItAll ? '✓' : 'Locked'}</span>
+      </div>
     </div>
+    <div class="panel-sub" style="margin-bottom:6px;">Input Quality Cap: output ≤ min(researched, minInputQ + 1). Patents required: Q1=12, Q2=50, Q3=500, Q4=2k, Q5=5k, Q6–10=10k, Q11–12=50k.</div>
     ${activeHtml}
     <div class="filter-row">${MARKET_CATS.filter((c) => c.id !== 'research').map((c) => `<button class="btn btn-xs ${draft.rdCategory === c.id ? 'btn-primary' : ''}" data-action="rd-cat" data-cat="${c.id}">${c.label}</button>`).join('')}</div>
     <input type="text" class="search-input" placeholder="Search products to research (Q0–Q12)..." value="${draft.rdSearch.replace(/"/g, '&quot;')}" data-draft="rdSearch" />
@@ -1361,7 +1746,11 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
                   <div class="item-cell"><span class="item-ico">${resourceIconSvg(c.itemId)}</span><span>${c.qty} × ${RESOURCES[c.itemId]?.name ?? c.itemId} <span class="q-badge q${c.quality}">Q${c.quality}</span></span></div>
-                  <div class="mono"><strong>${fmtMoney(c.unitPrice)}</strong>/u · <span class="${isSellToAi ? 'pos' : 'warn'}">${fmtMoney(total)}</span></div>
+                  <div class="mono"><strong class="${(() => {
+                    const lastP = getPartnerLastContractPrice(s, c.partnerId, c.itemId, c.quality);
+                    if (lastP === null) return '';
+                    return c.unitPrice > lastP ? 'price-higher' : c.unitPrice < lastP ? 'price-lower' : 'price-same';
+                  })()}">${fmtMoney(c.unitPrice)}</strong>/u · <span class="${isSellToAi ? 'pos' : 'warn'}">${fmtMoney(total)}</span></div>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                   <span class="panel-sub">${c.id} · ${Math.max(1, Math.round(c.expiresInHours))}h · 0% fee${trNeed > 0 ? ` · ${trNeed} tr (50% discount)` : ''}</span>
@@ -1396,7 +1785,7 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
           <span class="q-badge">${incoming.length} Open</span>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">${incomingHtml}</div>
-        ${outgoing.length > 0 ? `<div style="margin-top:10px;font-weight:700;font-size:12px;">PENDING OUTGOING</div>${outgoing.map((c) => `<div class="sub-card" style="margin-top:4px;font-size:12px;"><strong>${c.id}</strong> — ${c.qty} × ${RESOURCES[c.itemId]?.name ?? c.itemId} @ ${fmtMoney(c.unitPrice)} (${Math.max(0.1, c.expiresInHours).toFixed(1)}h)</div>`).join('')}` : ''}
+        ${outgoing.length > 0 ? `<div style="margin-top:10px;font-weight:700;font-size:12px;">PENDING OUTGOING</div>${outgoing.map((c) => `<div class="sub-card" style="margin-top:4px;font-size:12px;flex-direction:row;justify-content:space-between;align-items:center;"><span><strong>${c.id}</strong> — ${c.qty} × ${RESOURCES[c.itemId]?.name ?? c.itemId} @ ${fmtMoney(c.unitPrice)} (${Math.max(0.1, c.expiresInHours).toFixed(1)}h)</span><button class="btn btn-xs btn-danger" data-action="cancel-outgoing" data-id="${c.id}">Cancel</button></div>`).join('')}` : ''}
       </section>
 
       <aside class="panel">
@@ -1427,18 +1816,34 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
 
 function renderExecutivesTab(s: GameState): string {
   const roles: ExecutiveRole[] = ['COO', 'CFO', 'CMO', 'CTO'];
+  const effSkills = {
+    COO: getEffectiveManagementSkill(s),
+    CFO: getEffectiveAccountingSkill(s),
+    CMO: getEffectiveCommunicationSkill(s),
+    CTO: getEffectiveScienceSkill(s),
+  };
+  const nextStaffCost = SIMBOOST_EXTRA_STAFF_SLOTS[s.extraStaffSlots];
   const slotsHtml = roles
     .map((role) => {
       const meta = ROLE_META[role];
       const ex = s.executives[role];
       if (!ex) {
-        return `<div class="sub-card" style="border-style:dashed;"><div style="display:flex;justify-content:space-between;"><strong style="color:${meta.color}">${role}</strong><span class="muted">VACANT</span></div><div style="font-size:12px;font-weight:700">${meta.title}</div><div class="panel-sub">${meta.shortEffect}</div></div>`;
+        return `<div class="sub-card" style="border-style:dashed;"><div style="display:flex;justify-content:space-between;"><strong style="color:${meta.color}">${role}</strong><span class="muted">VACANT</span></div><div style="font-size:12px;font-weight:700">${meta.title}</div><div class="panel-sub">${meta.shortEffect}</div><div class="panel-sub">Cross-slot effective: <strong class="mono">${effSkills[role].toFixed(1)}</strong></div></div>`;
       }
+      const sk = ex.skills ?? { management: role === 'COO' ? ex.skill : 1, accounting: role === 'CFO' ? ex.skill : 1, communication: role === 'CMO' ? ex.skill : 1, science: role === 'CTO' ? ex.skill : 1 };
+      const training = (ex.trainingHoursLeft ?? 0) > 0;
       return `
         <div class="sub-card highlight">
-          <div style="display:flex;justify-content:space-between;"><strong style="color:${meta.color}">${role} · ${ex.name}</strong><span class="q-badge">Lv.${ex.skill}</span></div>
-          <div class="panel-sub">${meta.shortEffect} · Days: ${ex.daysEmployed ?? 0} · XP: ${ex.xp ?? 0}/100</div>
-          <div style="display:flex;justify-content:space-between;align-items:center;"><span class="mono warn" style="font-size:12px;">${fmtMoney(ex.dailySalary)}/day (paid 04:00 UTC)</span><button class="btn btn-xs btn-danger" data-action="dismiss-exec" data-role="${role}">Dismiss</button></div>
+          <div style="display:flex;justify-content:space-between;"><strong style="color:${meta.color}">${role} · ${ex.name}</strong><span class="q-badge">Lv.${ex.skill}${ex.onStrike ? ' · STRIKE' : ''}</span></div>
+          <div class="mono" style="font-size:11px;">MGMT ${sk.management} · ACCT ${sk.accounting} · COMM ${sk.communication} · SCI ${sk.science}</div>
+          <div class="panel-sub">Eff. ${role}: <strong class="mono pos">${effSkills[role].toFixed(1)}</strong> · Age ${ex.age ?? 30} · Train ${ex.trainingsUsed ?? 0}/${EXEC_MAX_TRAININGS} · Days ${ex.daysEmployed ?? 0}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
+            <span class="mono warn" style="font-size:11px;">${fmtMoney(ex.dailySalary)}/d</span>
+            <div style="display:flex;gap:4px;">
+              <button class="btn btn-xs btn-primary" ${training || s.cash < EXEC_TRAINING_COST_USD || (ex.trainingsUsed ?? 0) >= EXEC_MAX_TRAININGS ? 'disabled' : ''} data-action="train-exec" data-role="${role}">${training ? `Training ${Math.ceil(ex.trainingHoursLeft ?? 0)}h` : 'Train $10k'}</button>
+              <button class="btn btn-xs btn-danger" data-action="dismiss-exec" data-role="${role}">Dismiss</button>
+            </div>
+          </div>
         </div>
       `;
     })
@@ -1460,7 +1865,13 @@ function renderExecutivesTab(s: GameState): string {
 
   return `
     <section class="panel">
-      <div class="panel-header"><div><div class="panel-title">Executives / Board</div><div class="panel-sub">Effective Management Skill reduces Administration Overhead (AO) · Paid daily at 04:00 UTC</div></div></div>
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">Executives / Board ${s.playerLevel < EXECUTIVES_UNLOCK_LEVEL ? `<span class="mod-chip neg">Recommended Lv.${EXECUTIVES_UNLOCK_LEVEL}</span>` : ''}</div>
+          <div class="panel-sub">Cross-slot 25% skill share · Diminishing returns 60/80 · Academy apprentices: ${getAcademyApprenticeSlots(s)}/4 · Extra staff slots: ${s.extraStaffSlots}</div>
+        </div>
+        ${nextStaffCost ? `<button class="btn btn-sm" ${s.simBoosts >= nextStaffCost ? '' : 'disabled'} data-action="unlock-staff-slot">+Staff Slot (◆ ${nextStaffCost})</button>` : ''}
+      </div>
       <div class="grid-cards">${slotsHtml}</div>
     </section>
     <section class="panel">
@@ -1669,15 +2080,79 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
   `;
 }
 
-export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): void {
+function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
   switch (s.selectedTab) {
-    case 'map':
-      if (el.querySelector('#campus-canvas')) {
-        updateMapTabInPlace(el, s, draft);
-      } else {
-        el.innerHTML = renderMapTabShell(s, draft);
-      }
-      break;
+    case 'warehouse':
+      return `wh:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.length}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}`).join(',')}:${Object.keys(s.lockedInventoryKeys ?? {}).sort().join(',')}:${Math.floor(s.cash / 50)}`;
+    case 'market':
+      // IMPORTANT: exclude volatile prices from structural key so scrolling the 153-item list never teleports!
+      return `mkt:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}`;
+    case 'hq': {
+      const totalPatents = Object.values(s.patents).reduce((a, b) => a + b, 0);
+      return `hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${Math.floor(s.cash / 50)}:${s.day}`;
+    }
+    case 'contracts':
+      return `ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
+    case 'executives':
+      return `exec:${s.extraStaffSlots}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
+    case 'encyclopedia':
+      return `enc:${draft.encMode}:${draft.encCategory}:${draft.encSearch}`;
+    case 'chat':
+      return `chat:${s.newsFeed.length}:${s.notificationsRead}`;
+    default:
+      return '';
+  }
+}
+
+function updateMarketPricesInPlace(el: HTMLElement, s: GameState): void {
+  el.querySelectorAll<HTMLElement>('[data-mkt-price]').forEach((cell) => {
+    const id = cell.dataset.mktPrice;
+    if (!id || !s.market[id]) return;
+    const m = s.market[id];
+    cell.textContent = fmtMoney(m.price);
+    const chgCell = el.querySelector<HTMLElement>(`[data-mkt-chg="${id}"]`);
+    if (chgCell) {
+      const chg = ((m.price - m.prevPrice) / Math.max(0.01, m.prevPrice)) * 100;
+      chgCell.textContent = `${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`;
+      chgCell.className = `mono ${chg >= 0 ? 'pos' : 'neg'}`;
+    }
+    const ownedCell = el.querySelector<HTMLElement>(`[data-mkt-owned="${id}"]`);
+    if (ownedCell) {
+      ownedCell.textContent = `${Math.floor(getStockQty(s, id, 0))}`;
+    }
+  });
+}
+
+export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): void {
+  if (s.selectedTab === 'map') {
+    lastWorkspaceKey = 'map';
+    if (el.querySelector('#campus-canvas')) {
+      updateMapTabInPlace(el, s, draft);
+    } else {
+      el.innerHTML = renderMapTabShell(s, draft);
+    }
+    return;
+  }
+
+  const nextKey = computeNonMapWorkspaceKey(s, draft);
+  if (nextKey === lastWorkspaceKey) {
+    if (s.selectedTab === 'market') {
+      updateMarketPricesInPlace(el, s);
+    }
+    return;
+  }
+
+  // Preserve scroll positions across re-renders (prevents market list teleport bug!)
+  const mainScroll = el.scrollTop;
+  const scrollMap: Record<string, { top: number; left: number }> = {};
+  el.querySelectorAll<HTMLElement>('[data-scroll-id]').forEach((node) => {
+    const sid = node.dataset.scrollId;
+    if (sid) scrollMap[sid] = { top: node.scrollTop, left: node.scrollLeft };
+  });
+
+  lastWorkspaceKey = nextKey;
+
+  switch (s.selectedTab) {
     case 'warehouse':
       el.innerHTML = renderWarehouseTab(s, draft);
       break;
@@ -1700,6 +2175,16 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       el.innerHTML = renderChatTab(s);
       break;
   }
+
+  el.scrollTop = mainScroll;
+  el.querySelectorAll<HTMLElement>('[data-scroll-id]').forEach((node) => {
+    const sid = node.dataset.scrollId;
+    const prev = sid ? scrollMap[sid] : undefined;
+    if (prev) {
+      node.scrollTop = prev.top;
+      node.scrollLeft = prev.left;
+    }
+  });
 }
 
 function round2(n: number): number {

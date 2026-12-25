@@ -46,7 +46,7 @@ const ITEM_ID_ALIASES: Record<string, string> = {
   Oranges: 'oranges',
   Grapes: 'grapes',
   'Coffee beans': 'coffee_beans',
-  Sugarcane: 'sugar_cane',
+  Sugarcane: 'sugarcane',
   Cocoa: 'cocoa',
   Flour: 'flour',
   Sugar: 'sugar',
@@ -54,7 +54,7 @@ const ITEM_ID_ALIASES: Record<string, string> = {
   'Apple juice': 'apple_juice',
   'Coffee powder': 'coffee',
   Chocolate: 'chocolate',
-  'Agri-Research': 'research',
+  'Agri-Research': 'agri_research',
 };
 
 export function toItemId(name: string): ResourceId {
@@ -2397,7 +2397,7 @@ export function buildCatalogData(): {
     // Scale inputs proportionally to outputQty so 1 batch consumes outputQty * recipeInputs
     const batchInputs: RecipeInput[] = it.inputs.map((inp) => ({
       itemId: inp.itemId,
-      qty: Math.max(1, Math.round(inp.qty * outputQty)),
+      qty: Math.max(0.001, Math.round(inp.qty * outputQty * 1000) / 1000),
     }));
     const recipe: ProductionRecipe = {
       id: `make_${it.id}`,
@@ -2405,7 +2405,7 @@ export function buildCatalogData(): {
       outputQty,
       inputs: batchInputs,
       hoursPerBatch,
-      wageCostPerBatch: Math.max(40, Math.round(wageHr * hoursPerBatch * 0.45)),
+      wageCostPerBatch: Math.max(40, Math.round(wageHr * hoursPerBatch)),
       l1UnitsPerHour: it.l1UnitsPerHour,
     };
     const arr = recipesByBuilding.get(it.buildingId) ?? [];
@@ -2425,7 +2425,7 @@ export function buildCatalogData(): {
     },
     {
       id: 'grow_sugar_cane',
-      outputId: 'sugar_cane',
+      outputId: 'sugarcane',
       outputQty: 140,
       inputs: [
         { itemId: 'water', qty: 90 },

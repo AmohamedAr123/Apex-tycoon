@@ -11,11 +11,16 @@ import {
 import { startBackgroundCanvas } from './canvasBg';
 import {
   acceptIncomingContract,
+  buyNpcBond,
+  callIssuedBond,
+  cancelExchangeOrder,
+  cancelOutgoingContract,
   cancelProduction,
   cancelRetail,
   constructBuilding,
   createInitialState,
   declineContract,
+  deliverSalesOfficeOrder,
   demolishBuilding,
   dismissExecutive,
   getCompanyValue,
@@ -24,18 +29,30 @@ import {
   getSpotPrice,
   hireExecutive,
   hydrateState,
+  issueBond,
   marketBuy,
   marketSell,
+  placeExchangeBuyOrder,
+  reconstructRestaurantStyle,
   refreshCandidates,
+  rejectSalesOfficeOrder,
   renameBuilding,
+  rollPatents,
   rushPlotJob,
   sendOutgoingContract,
   startProduction,
   startQualityResearch,
+  startRestaurantCycle,
   startRetail,
+  startSalesOfficeSearch,
   stepSimulation,
   switchRealm,
+  syncRealTimeClock,
+  toggleInventoryLock,
+  toggleRecreationAutoRenew,
   toggleRobots,
+  trainExecutive,
+  unlockExtraStaffSlot,
   unlockPlotWithBoosts,
   upgradeBuilding,
   type SimCallbacks,
@@ -45,6 +62,7 @@ import type {
   BuildingCategory,
   BuildingType,
   ContractDirection,
+  CreditRating,
   ExecutiveRole,
   GameState,
   HqSubTab,
@@ -152,12 +170,12 @@ function syncWindowGame(): void {
       syncWindowGame();
     },
     pause() {
-      state.speed = 0;
-      uiDirty = true;
-      renderAll(true);
+      // Locked at 1x real-time UTC
+      state.speed = 1;
     },
     resume() {
-      if (state.speed === 0) state.speed = 1;
+      state.speed = 1;
+      syncRealTimeClock(state, simCallbacks);
       uiDirty = true;
       renderAll(true);
     },
@@ -209,6 +227,12 @@ function enterGame(resumeExisting: boolean): void {
     draft.modal = null;
   }
   state.screen = 'playing';
+  state.speed = 1;
+  if (resumeExisting) {
+    syncRealTimeClock(state, simCallbacks);
+  } else {
+    state.lastRealTimestampMs = Date.now();
+  }
   draft.companyNameDraft = state.companyName;
   applyTheme();
   resetRenderCaches();
@@ -242,10 +266,15 @@ document.addEventListener('click', (e) => {
   const action = target.dataset.action;
 
   switch (action) {
-    case 'set-speed': {
-      const sp = Number(target.dataset.speed) as 0 | 1 | 2 | 4;
-      state.speed = sp;
-      playSfx('click');
+    case 'toggle-inv-lock': {
+      const item = target.dataset.item as ResourceId;
+      const q = Number(target.dataset.quality ?? 0);
+      if (item) {
+        const nowLocked = toggleInventoryLock(state, item, q);
+        playSfx('click');
+        pushToast(nowLocked ? `Locked ${item} (Q${q}) against sale.` : `Unlocked ${item} (Q${q}).`, 'info');
+        void saveState(SAVE_KEY, state);
+      }
       break;
     }
     case 'toggle-music-mute': {
@@ -623,6 +652,14 @@ document.addEventListener('click', (e) => {
       startQualityResearch(state, item, simCallbacks);
       break;
     }
+    case 'roll-patents': {
+      const item = target.dataset.item as ResourceId;
+      const units = Number(target.dataset.units ?? 1) || 1;
+      if (rollPatents(state, item, units, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
     case 'hire-exec': {
       const id = target.dataset.id ?? '';
       hireExecutive(state, id, simCallbacks);
@@ -659,6 +696,114 @@ document.addEventListener('click', (e) => {
     case 'mark-news-read': {
       state.notificationsRead = state.newsFeed.length;
       playSfx('click');
+      break;
+    }
+    case 'place-buy-order': {
+      const item = target.dataset.item as ResourceId;
+      const q = Number(target.dataset.quality ?? 0);
+      if (placeExchangeBuyOrder(state, item, q, draft.marketQty, getSpotPrice(state, item, q), simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'cancel-exch-order': {
+      const id = target.dataset.id ?? '';
+      cancelExchangeOrder(state, id, simCallbacks);
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'cancel-outgoing': {
+      const id = target.dataset.id ?? '';
+      cancelOutgoingContract(state, id, simCallbacks);
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'issue-bond': {
+      const amt = Number(target.dataset.amt) || 5000;
+      if (issueBond(state, amt, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'call-bond': {
+      const id = target.dataset.id ?? '';
+      if (callIssuedBond(state, id, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'buy-bond': {
+      const issuer = target.dataset.issuer ?? 'NPC Corp';
+      const rate = Number(target.dataset.rate) || 0.7;
+      const rating = (target.dataset.rating as CreditRating) ?? 'BBB';
+      if (buyNpcBond(state, issuer, 5000, rate, rating, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'so-search': {
+      const plot = Number(target.dataset.plot);
+      if (startSalesOfficeSearch(state, plot, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'so-deliver': {
+      const plot = Number(target.dataset.plot);
+      const id = target.dataset.id ?? '';
+      if (deliverSalesOfficeOrder(state, plot, id, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'so-reject': {
+      const plot = Number(target.dataset.plot);
+      const id = target.dataset.id ?? '';
+      rejectSalesOfficeOrder(state, plot, id, simCallbacks);
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'rest-open': {
+      const plot = Number(target.dataset.plot);
+      const saladEl = document.getElementById('rest-salad') as HTMLSelectElement | null;
+      const mainEl = document.getElementById('rest-main') as HTMLSelectElement | null;
+      const drinkEl = document.getElementById('rest-drink') as HTMLSelectElement | null;
+      const priceEl = document.getElementById('rest-price') as HTMLInputElement | null;
+      const qmodeEl = document.getElementById('rest-qmode') as HTMLSelectElement | null;
+      const saladItem = (saladEl?.value ?? 'apples') as ResourceId;
+      const mainItem = (mainEl?.value ?? 'steaks') as ResourceId;
+      const drinkItem = (drinkEl?.value ?? 'water') as ResourceId;
+      const menuPrice = Number(priceEl?.value ?? 120) || 120;
+      const qMode: 'low' | 'high' = qmodeEl?.value === 'high' ? 'high' : 'low';
+      if (startRestaurantCycle(state, plot, menuPrice, saladItem, mainItem, drinkItem, qMode, false, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'rest-reconstruct': {
+      const plot = Number(target.dataset.plot);
+      if (reconstructRestaurantStyle(state, plot, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'rec-toggle-renew': {
+      const plot = Number(target.dataset.plot);
+      toggleRecreationAutoRenew(state, plot, simCallbacks);
+      void saveState(SAVE_KEY, state);
+      break;
+    }
+    case 'train-exec': {
+      const role = target.dataset.role as ExecutiveRole;
+      if (trainExecutive(state, role, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
+      break;
+    }
+    case 'unlock-staff-slot': {
+      if (unlockExtraStaffSlot(state, simCallbacks)) {
+        void saveState(SAVE_KEY, state);
+      }
       break;
     }
   }
@@ -783,29 +928,25 @@ document.addEventListener('input', (e) => {
   }
 });
 
-// Keyboard shortcuts (Escape = close modal, Space = toggle pause, 1/2/3 = speed)
+// Keyboard shortcuts (Escape = close modal)
 window.addEventListener('keydown', (e) => {
   if (state.screen !== 'playing') return;
   if (e.key === 'Escape' && draft.modal) {
     draft.modal = null;
     renderModal(modalRootEl, state, draft);
-    return;
   }
-  if (isUserEditingInput()) return;
-  if (e.code === 'Space') {
-    e.preventDefault();
-    state.speed = state.speed === 0 ? 1 : 0;
-    uiDirty = true;
-    renderAll(true);
-  } else if (e.key === '1') {
-    state.speed = 1;
-    renderAll(true);
-  } else if (e.key === '2') {
-    state.speed = 2;
-    renderAll(true);
-  } else if (e.key === '3') {
-    state.speed = 4;
-    renderAll(true);
+});
+
+// Catch up wall-clock offline/backgrounded time when player returns to tab
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.screen === 'playing') {
+    const caughtUp = syncRealTimeClock(state, simCallbacks);
+    if (caughtUp >= 1) {
+      uiDirty = true;
+      renderAll(true);
+      syncWindowGame();
+      void saveState(SAVE_KEY, state);
+    }
   }
 });
 
@@ -843,7 +984,9 @@ async function boot(): Promise<void> {
     lastTs = now;
 
     if (state.screen === 'playing') {
+      state.speed = 1;
       stepSimulation(state, dt, simCallbacks);
+      state.lastRealTimestampMs = Date.now();
     }
 
     // Expire toasts

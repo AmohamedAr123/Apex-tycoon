@@ -1,0 +1,307 @@
+{
+  "meta": {
+    "target_repo": "https://github.com/AmohamedAr123/Apex-tycoon",
+    "title": "Apex Tycoon -> Sim Companies Parity & Bugfix Specification",
+    "purpose": "Complete list of verified code differences, internal bugs, and concrete implementation solutions for Google AI Studio.",
+    "hard_constraints": [
+      "REAL TIME (1:1): 1 second in the game MUST equal 1 real-world second (HOURS_PER_REAL_SEC = 1 / 3600). Remove fast-forward speed multipliers (or lock speed to 1x) and compute elapsed time using real wall-clock timestamps (Date.now()) so offline progress catches up accurately when the player returns.",
+      "DO NOT REMOVE ANY ADDITIONAL BUILDINGS OR ITEMS: Keep all 56 buildings (including plantation, rd_lab, academy, bank) and all 153 items (including Apple juice, Agri-Research). Only fix broken ID references (like sugar_cane -> sugarcane) and align mechanics around them.",
+      "Preserve TypeScript strict typing (npm run lint must pass) and build cleanly (npm run build)."
+    ]
+  },
+  "global_time_requirement": {
+    "id": "TIME-01",
+    "severity": "critical",
+    "category": "Game Clock & Real-Time Sync",
+    "file_and_lines": "src/sim/engine.ts:44-45, 1863-1875; src/types.ts:272; src/main.ts",
+    "current_behavior": "HOURS_PER_REAL_SEC is set to 1 / 1.5 (1 in-game hour = 1.5 real seconds, 1 day = 36s at 1x, 9s at 4x). Game only ticks while tab is open and supports speed toggles 0 | 1 | 2 | 4. Day 1 starts on Mon 08:00 decoupled from real UTC.",
+    "sim_companies_target": "1 real second = 1 in-game second (1 in-game hour = 3600 real seconds, 1 day = 86400 real seconds). Production, construction, research, retail, contracts, and UTC daily/weekly events run continuously against real wall-clock UTC time.",
+    "solution": [
+      "Set export const HOURS_PER_REAL_SEC = 1 / 3600; in src/sim/engine.ts.",
+      "Lock speed to 1 (real time). Remove speed 0/2/4 fast-forward buttons from UI and force s.speed = 1 in createInitialState() and hydrateState().",
+      "Add lastRealTimestampMs: number to GameState (default Date.now()). On load/hydrate and on visibilitychange/resume, compute realDtSeconds = Math.max(0, (Date.now() - s.lastRealTimestampMs) / 1000) and run catch-up simulation in safe chunks (e.g., 60s or hourly steps so UTC tick events at 00:00, 04:00, 08:00, 14:00, Fri 15:00, Thu 16:00 fire accurately in exact chronological order).",
+      "Align s.day, s.hour, and getDayOfWeekLabel() to real UTC clock (new Date()) so Thursday 16:00 UTC newspaper and Friday 15:00 UTC economy phase roll happen on real UTC days/hours."
+    ]
+  },
+  "differences": [
+    {
+      "id": "BUG-01",
+      "severity": "critical",
+      "category": "Repo Bug - R&D Pricing",
+      "file_and_lines": "src/sim/engine.ts:1679",
+      "current_behavior": "startQualityResearch() prices missing research points using getSpotPrice(s, 'research', 0). Because 'research' does not exist in RAW_ITEMS, RESOURCES['research']?.basePrice ?? 1 silently falls back to $1.00, making missing RP cost only $1.05 each instead of ~$85-$420.",
+      "sim_companies_target": "Every product requires its specific industry research unit (plant_research, energy_research, mining_research, electronics_research, breeding_research, chemistry_research, fashion_research, materials_research, automotive_research, aerospace_research, recipes, software, or agri_research for custom items). Players must own or buy that exact research type.",
+      "solution": "Map every item category/itemId to its exact required research itemId via a helper getRequiredResearchItem(itemId). Replace getSpotPrice(s, 'research', 0) with getSpotPrice(s, requiredResearchId, 0) and consume only that matching research item (or disallow buyout unless the player purchases it from the Exchange)."
+    },
+    {
+      "id": "BUG-02",
+      "severity": "critical",
+      "category": "Repo Bug - Broken Item ID",
+      "file_and_lines": "src/data/industryData.ts:2428; src/data/catalog.ts:25",
+      "current_behavior": "The canonical item ID in RAW_ITEMS is 'sugarcane', but the Bio-Greenhouse (plantation) recipe 'grow_sugar_cane' outputs 'sugar_cane' and partner Verdant Agro Holdings lists 'sugar_cane'. Because addInventory() silently returns early when !RESOURCES[itemId], running 'grow_sugar_cane' consumes water & seeds and destroys the output.",
+      "sim_companies_target": "All custom buildings and items (keep plantation, rd_lab, academy, bank, Apple juice, Agri-Research!) must reference valid item IDs.",
+      "solution": "Keep the Bio-Greenhouse ('plantation') building and its recipe, and change outputId: 'sugar_cane' -> outputId: 'sugarcane' in src/data/industryData.ts:2428 and 'sugar_cane' -> 'sugarcane' in src/data/catalog.ts:25."
+    },
+    {
+      "id": "BUG-03",
+      "severity": "high",
+      "category": "Repo Bug - UI/Engine Mismatch",
+      "file_and_lines": "src/data/catalog.ts:118-142 vs src/sim/engine.ts:705-753",
+      "current_behavior": "ROLE_META tooltips advertise stronger bonuses than engine.ts applies: COO UI +7% vs engine +5%; CFO UI -14% fees / -5% upkeep vs engine -10% / -4%; CMO UI +9% retail speed vs engine +7%; CTO UI +12% R&D speed / -6% cost vs engine +10% / -5%.",
+      "sim_companies_target": "UI tooltips must exactly match live engine formulas (see EXEC-01 for target Sim Companies executive formulas).",
+      "solution": "Derive all executive description strings in ROLE_META dynamically from the same exported numeric constants used by engine.ts so UI and simulation can never drift."
+    },
+    {
+      "id": "BUG-04",
+      "severity": "high",
+      "category": "Repo Bug - Contracts Transport",
+      "file_and_lines": "src/sim/engine.ts:1964-1976 vs 1514-1534",
+      "current_behavior": "acceptIncomingContract() deducts 50% transport units on 'buy_from_player' sales, whereas accepted outgoing 'buy_from_player' contracts in stepSimulation() deduct zero transport units.",
+      "sim_companies_target": "All B2B contract sales (both incoming and outgoing) charge the seller 50% of standard transport units.",
+      "solution": "Extract a shared fulfillContractSale(s, c, cb) helper used by both acceptIncomingContract() and stepSimulation() so both paths consistently calculate, consume, and account for 50% transport units."
+    },
+    {
+      "id": "BUG-05",
+      "severity": "high",
+      "category": "Repo Bug - Mid-Production Upgrade Exploit",
+      "file_and_lines": "src/sim/engine.ts:1030, 1900",
+      "current_behavior": "upgradeBuilding() only checks if (plot.construction), not plot.production or plot.retail. When an upgrade finishes mid-production, plot.level jumps up and multiplies outputQty of the already-paid-for batch (recipe.outputQty * plot.level).",
+      "sim_companies_target": "A building cannot be upgraded while actively producing or retailing (or the production/retail batch must snapshot its level at queue start).",
+      "solution": "Block upgradeBuilding() if plot.production || plot.retail (with a clear toast message), and snapshot batchLevel: plot.level on ProductionOrder for extra safety."
+    },
+    {
+      "id": "BUG-06",
+      "severity": "high",
+      "category": "Repo Bug - Demolish Busy Building",
+      "file_and_lines": "src/sim/engine.ts:1154-1182",
+      "current_behavior": "demolishBuilding() lets you scrap a building while it is under construction, upgrading, producing, or retailing—silently wiping queued inputs, upfront wages, active upgrade materials, and shelf stock with zero refund.",
+      "sim_companies_target": "Prevent scrapping while active orders/retail/construction are running (or cancel and refund/return stock first).",
+      "solution": "Require canceling production/retail/construction first before scrapping, or automatically return unsold retail stock and abort demolition when plot.construction !== null."
+    },
+    {
+      "id": "BUG-07",
+      "severity": "medium",
+      "category": "Repo Bug - Robot Toggle Double Charge",
+      "file_and_lines": "src/sim/engine.ts:1199-1217",
+      "current_behavior": "Toggling robots off sets hasRobots = false with zero refund; toggling them back on charges $940 * plot.level again.",
+      "sim_companies_target": "Robots are physical installed equipment—once installed, they remain installed unless scrapped/removed.",
+      "solution": "Track robotsInstalledLevel: number (or robotsInstalled: boolean) separately from any enabled/disabled toggle so toggling off/on does not re-charge the installation cost."
+    },
+    {
+      "id": "BUG-08",
+      "severity": "medium",
+      "category": "Repo Bug - Rush Production Math & XP",
+      "file_and_lines": "src/sim/engine.ts:1098-1120, 1904",
+      "current_behavior": "Rush cost uses raw remaining hours without dividing by effSpeed (overcharging fast factories), ignores partial elapsed progress in the current batch, and awards Math.round(remHrs * 6) XP vs normal completion's Math.round(totalHrs * 2.5) XP (2.4x exploit).",
+      "sim_companies_target": "Rush cost should reflect actual remaining wall-clock time at current effSpeed, and XP should match normal completion.",
+      "solution": "Compute realRemHrs = (remBatches * ord.hoursPerBatch - ord.hoursElapsed) / Math.max(0.1, effSpeed), credit partial progress appropriately, and use the exact same XP formula as normal completion."
+    },
+    {
+      "id": "BUG-09",
+      "severity": "medium",
+      "category": "Repo Bug - Unreachable Slot Costs",
+      "file_and_lines": "src/sim/engine.ts:337, 921-924; src/data/catalog.ts:215",
+      "current_behavior": "createInitialState() starts unlockedSlots at 10, while SIMBOOST_EXTRA_BUILDING_SLOTS = [50, 100, 500, 500] and extraIdx = unlockedSlots - 8. Costs 50 and 100 are unreachable on a new game.",
+      "sim_companies_target": "Slot unlock cost progression should start from the first slot above the starting unlocked count.",
+      "solution": "Either start new companies with fewer unlocked plots (e.g., 8) or index SIMBOOST_EXTRA_BUILDING_SLOTS relative to the starting extra-slot threshold so every tier [50, 100, 500, 500] is reachable."
+    },
+    {
+      "id": "BUG-10",
+      "severity": "medium",
+      "category": "Repo Bug - Accounting Ledger Drift",
+      "file_and_lines": "src/sim/engine.ts:1391, 1719, 1752-1753, 1800-1804, 1820-1824, 1928-1932",
+      "current_behavior": "Multiple ledger mismatches: (1) retail sales never increment lifetimeProfit; (2) marketBuy adds entire inventory purchase to dailyExpenses immediately instead of COGS on sale; (3) 00:00 UTC upkeep and 04:00 UTC executive salaries omit dailyExpenses; (4) hireExecutive signing bonus is dumped into executiveSalaries; (5) refreshCandidates $1,500 fee logs to no ledger field.",
+      "sim_companies_target": "Accurate accrual/cash-flow accounting statement where Revenue - COGS - Expenses = Profit consistently across retail, exchange, contracts, upkeep, wages, and execs.",
+      "solution": "Store costBasis on RetailOrder and increment lifetimeProfit += (rev - unitCostBasis * wholeSold) in stepSimulation(); stop adding inventory purchases to dailyExpenses (track COGS on sale); add upkeep & salaries to dailyExpenses; add separate signingBonus/recruitingFee handling in AccountingLedger."
+    },
+    {
+      "id": "ECON-01",
+      "severity": "critical",
+      "category": "Exchange & Market Fees",
+      "file_and_lines": "src/sim/engine.ts:1383, 1450",
+      "current_behavior": "Both marketBuy() AND marketSell() charge a 3% exchange fee, double-taxing every round-trip at 6%.",
+      "sim_companies_target": "Only the SELLER pays the 3% exchange fee (and transport units). Buyers pay 0% fee and 0 transport on the Exchange.",
+      "solution": "Set buyer fee to 0 in marketBuy() (totalCost = unitPrice * count). Keep the 3% fee and transport deduction on marketSell() only (remove or adjust CFO fee discount accordingly)."
+    },
+    {
+      "id": "ECON-02",
+      "severity": "high",
+      "category": "Exchange Order Book & Price Discovery",
+      "file_and_lines": "src/sim/engine.ts:79-100, 1761-1779, 1399, 1463",
+      "current_behavior": "Order book bids/asks are fake generated rows around mid * (1 ± i * 0.008). Hourly prices mean-revert 8% to basePrice and clamp to [0.60x, 1.55x]. Trade price impact uses count / 18000 regardless of item value. History is capped at 24 points.",
+      "sim_companies_target": "Dynamic order book with persistent listings by quality level, realistic value-scaled liquidity/price impact, longer historical price chart (e.g., 7-30 days), and natural supply/demand drift tied to economy phase.",
+      "solution": "Make order book levels persistent per quality tier (Q0-Q12) and deduct bought quantities from asks. Scale price impact by tradeValue / itemLiquidity rather than raw unit count. Expand entry.history cap from 24 to 168+ (7+ days hourly) and seed initial history realistically."
+    },
+    {
+      "id": "ECON-03",
+      "severity": "high",
+      "category": "Economy Phase Multipliers",
+      "file_and_lines": "src/data/catalog.ts:217-245; src/sim/engine.ts:479-484",
+      "current_behavior": "Applies a flat global prodMult (+8% recession, -7% boom) to every building and item identically.",
+      "sim_companies_target": "Repo's own API sample shows economy phase affects products differently based on labor vs input share (e.g., Power: +8.3% recession / -7.2% boom; Apples: +2.01% recession / -1.85% boom).",
+      "solution": "Compute per-item/building economy phase speed multiplier using its labor cost share vs input cost share (or add optional recessionSpeedMult/boomSpeedMult per building/item)."
+    },
+    {
+      "id": "ECON-04",
+      "severity": "medium",
+      "category": "21-Day Temporary Modifiers",
+      "file_and_lines": "src/sim/engine.ts:522-546; src/data/catalog.ts:196, 247-273",
+      "current_behavior": "rotateExpiredModifiers() refills all expired slots up to 9 simultaneously, picks uniformly across all 153 items, and uses 25% positive / 75% negative roll. PRODUCTION_SPEED_MODIFIER_RESOURCES = 3 is unused.",
+      "sim_companies_target": "3 new resources receive 21-day speed modifiers per weekly wave (rotating staggered waves so 9 total are active across 3 overlapping waves).",
+      "solution": "Rotate in explicit waves of PRODUCTION_SPEED_MODIFIER_RESOURCES (3 items) every 7 days with a 21-day duration, and track wave sinceDay/untilDay cleanly."
+    },
+    {
+      "id": "ECON-05",
+      "severity": "medium",
+      "category": "Seasonal Market Windows",
+      "file_and_lines": "src/sim/engine.ts:207-211, 1807",
+      "current_behavior": "activeSeason rotates every 14 days (starting 'xmas'), but neither startRetail(), estimateRetailUnitsPerHour(), nor startProduction() ever checks activeSeason. Holiday markets work identically year-round.",
+      "sim_companies_target": "Seasonal items/buildings enjoy boosted demand or are active only during their corresponding seasonal window.",
+      "solution": "Wire activeSeason into estimateRetailUnitsPerHour() (e.g., boost demand during matching season and reduce/disable off-season) and optionally align seasonal windows with real calendar months/events."
+    },
+    {
+      "id": "PROD-01",
+      "severity": "critical",
+      "category": "Quality Input Cap Rule",
+      "file_and_lines": "src/sim/engine.ts:1246-1269",
+      "current_behavior": "startProduction() uses consumeInventoryAnyQuality() with minQuality = 0. Players can craft Q12 outputs using Q0 inputs.",
+      "sim_companies_target": "Strict Sim Companies rule: outputQuality <= lowest_input_quality + 1. To craft Q(n) (for n >= 1), every input ingredient must be at least Q(n - 1).",
+      "solution": "For target quality q >= 1, set requiredInputQ = q - 1. Verify getStockQty(s, inp.itemId, requiredInputQ) >= need for every ingredient, and consume exact/lowest qualifying lots with quality >= requiredInputQ."
+    },
+    {
+      "id": "PROD-02",
+      "severity": "high",
+      "category": "Production Wages & Quality",
+      "file_and_lines": "src/sim/engine.ts:1257; src/data/industryData.ts:2408",
+      "current_behavior": "wageCostPerBatch is discounted to 45% of wageHr * hoursPerBatch, and startProduction() multiplies wages by (1 + q * 0.06) (+6% per quality level).",
+      "sim_companies_target": "Base wage equals building's full l1_wage_per_hr * hoursPerBatch * level * (1 + effectiveAO / 100) * (hasRobots ? 0.97 : 1.0). Quality does NOT increase worker wages.",
+      "solution": "Remove the 0.45 discount in industryData.ts:2408 (or compute wages dynamically from getEffectiveHourlyWage(s, plot) * hours) and remove * (1 + q * 0.06) from startProduction()."
+    },
+    {
+      "id": "PROD-03",
+      "severity": "high",
+      "category": "Batching vs Continuous Production & Rounding",
+      "file_and_lines": "src/data/industryData.ts:2391-2409; src/sim/engine.ts:1248, 1266",
+      "current_behavior": "Converts l1UnitsPerHour into fixed 2-6h discrete batches, allows fractional outputs (1 decimal if < 10), and uses Math.ceil on inputs.",
+      "sim_companies_target": "Player selects exact integer unit quantity (or duration up to 48h queue cap at Lv.15+). Duration = (qty / effectiveUnitsPerHour) * 3600 seconds. Produces max integer units consuming whole integer ingredients and shortens run time accordingly.",
+      "solution": "Allow players to enter exact output quantity (integer) and compute duration directly from effectiveUnitsPerHour. Enforce integer units produced and exact integer input consumption with adjusted duration."
+    },
+    {
+      "id": "PROD-04",
+      "severity": "medium",
+      "category": "Special Building Rules",
+      "file_and_lines": "src/sim/engine.ts:1234-1235; src/data/industryData.ts:2400",
+      "current_behavior": "(1) Forest Nursery allows instant Q12 selection with zero extra time and no +4%/level research speed boost. (2) General Contractor rounds away the 0.125x Bulldozer multiples-of-8 penalty. (3) Launch Pad has no 30-rocket queue limit.",
+      "sim_companies_target": "Match Aspect 4 special building rules documented in repo's own JSON.",
+      "solution": "Forest Nursery: derive tree quality from production duration (and add +4% speed per quality research level). General Contractor: compute Bulldozers needed as Math.ceil(constructionUnitsOutput * 0.125) instead of rounding per unit. Launch Pad: enforce max 30 rockets in queue (while keeping maxLevel: 10)."
+    },
+    {
+      "id": "PROD-05",
+      "severity": "medium",
+      "category": "Robots Automation Mechanics",
+      "file_and_lines": "src/sim/engine.ts:657, 1191-1218, 1256",
+      "current_behavior": "Robots cost flat cash ($940 * plot.level) without consuming the physical 'robots' item.",
+      "sim_companies_target": "Installing robots reduces labor cost by 3% and consumes physical Robots item (or tracks robot asset value).",
+      "solution": "Allow installing robots using warehouse 'robots' inventory (or optional cash buyout from Exchange) and keep the -3% wage reduction (0.97 multiplier)."
+    },
+    {
+      "id": "PROD-06",
+      "severity": "medium",
+      "category": "Abundance & Prospecting",
+      "file_and_lines": "src/sim/engine.ts:1007-1013",
+      "current_behavior": "Grants prospecting XP (146 / 110 XP) immediately upon clicking construct, and rolls abundance once at build start before construction finishes.",
+      "sim_companies_target": "Prospecting is an explicit exploration/build-scrap cycle on Mine/Oil Rig/Quarry; daily decay is 0.032% per day even while idle.",
+      "solution": "Grant prospecting XP upon completing construction (not on click), keep the 0.032%/day decay at 00:00 UTC, and keep abundance visible clearly in plot UI."
+    },
+    {
+      "id": "PROD-07",
+      "severity": "low",
+      "category": "Recreation Building Scope",
+      "file_and_lines": "src/sim/engine.ts:667-677, 708, 735",
+      "current_behavior": "Lake, Park, and Temple apply speedBonusPerLevel to BOTH production speed and retail speed.",
+      "sim_companies_target": "Recreation buildings boost production speed only (not retail speed).",
+      "solution": "Remove getRecreationSpeedBonus(s) from getRetailSpeedMult(s) in engine.ts:735 while keeping it in getProductionSpeedMult(s)."
+    },
+    {
+      "id": "RD-01",
+      "severity": "critical",
+      "category": "R&D Patent RNG vs Timer",
+      "file_and_lines": "src/sim/engine.ts:1652-1704; src/data/catalog.ts:174-185",
+      "current_behavior": "Single global timed R&D queue (6 + q*3 hours), consumes ANY research category, and charges an extra cash fee (4500 * 1.68^(q-1)).",
+      "sim_companies_target": "Instant patent rolling (no global timer), default 6.25% patent probability per research unit (16 units/patent avg, boosted by CTO), NO extra cash fee. Patents required: Q1=12, Q2=+50, Q3=+500, Q4=+2000, scaling up.",
+      "solution": "Add itemPatents: Record<ResourceId, number> to GameState. Let player apply N units of the exact matching research item to any item immediately; roll each unit at patentProb = 0.0625 + ctoBonus, increment patents, unlock next quality when threshold reached, and add patent value to Company Value."
+    },
+    {
+      "id": "RD-02",
+      "severity": "high",
+      "category": "Quality Price Multiplier",
+      "file_and_lines": "src/data/catalog.ts:170-172; src/sim/engine.ts:757-761, 1362",
+      "current_behavior": "Hardcodes linear qualityMultiplier(q) = 1 + q * 0.18 (+18% spot price per star) and +10% retail demand bonus per star.",
+      "sim_companies_target": "No fixed linear +18%/star spot price multiplier. Quality improves retail sales velocity / optimal retail price non-linearly depending on product demand, while Exchange prices vary freely by quality.",
+      "solution": "Store separate market entries or quality price curves per (itemId, quality) instead of blindly multiplying base spot by 1 + q * 0.18, and tune retail quality impact via demand saturation formula."
+    },
+    {
+      "id": "RETAIL-01",
+      "severity": "high",
+      "category": "Retail Wages, Curve & Level Scaling",
+      "file_and_lines": "src/sim/engine.ts:1349-1369, 1915-1940",
+      "current_behavior": "Retail stores pay zero wages while selling (only idle daily upkeep). Level scaling is sub-linear (1 + (level-1)*0.65). fairPrice is spot * 1.18 * retailMarginBonus with power-law slopes 1.35 / 2.8.",
+      "sim_companies_target": "Retail buildings pay hourly worker wages (scaled by AO) during active selling, scale linearly with building level (1 * level), and use product-specific retail demand/saturation curves.",
+      "solution": "Deduct hourly retail wages scaled by AO during retail selling (and eliminate fake idle dailyUpkeep if matching SimCo strictly), change levelMult to plotLevel (linear), and add per-item saturation/demand parameters."
+    },
+    {
+      "id": "RETAIL-02",
+      "severity": "medium",
+      "category": "Retail Cancel Cost Basis",
+      "file_and_lines": "src/sim/engine.ts:1337-1347",
+      "current_behavior": "cancelRetail() overwrites unsold inventory's avgCost to getSpotPrice(...) * 0.8.",
+      "sim_companies_target": "Returning unsold stock from retail to warehouse preserves its original unit cost basis.",
+      "solution": "Store unitCostBasis on RetailOrder in startRetail() and pass r.unitCostBasis to addInventory() inside cancelRetail()."
+    },
+    {
+      "id": "EXEC-01",
+      "severity": "high",
+      "category": "Executives & AO Management",
+      "file_and_lines": "src/sim/engine.ts:632-648, 705-753, 1708-1757, 1810-1847",
+      "current_behavior": "4 flat C-suite slots with custom linear bonuses, free playerLevel * 0.4 AO discount, fixed +25 XP/day at 14:00 UTC, 5% retirement chance after 30 days, replacement candidates capped at skill 1..5, only 12 recycled names, no staff slots, no training courses, no poaching.",
+      "sim_companies_target": "Executives unlock at Lv.15: 4 C-suite + 4 Staff slots (staff contribute partial skill). Skills are Management (AO -1%/pt with diminishing returns >60/>80), Accounting (cash tax threshold), Communication (retail sales speed), Science (patent probability). Trainable via courses, poachable, with retirements and salary negotiations.",
+      "solution": "Expand executive model to 4 skill stats + 4 staff slots contributing 25% of skill. Remove free playerLevel * 0.4 AO discount so COO/management drives AO reduction. Tie CMO to retail speed (without flat +3% margin bonus), CFO to accounting tax threshold, and CTO to patent probability. Add training actions and expand candidate name pool."
+    },
+    {
+      "id": "VAL-01",
+      "severity": "medium",
+      "category": "Company Valuation & Missing Systems",
+      "file_and_lines": "src/sim/engine.ts:763-789, 1784-1804",
+      "current_behavior": "Company Value = cash + buildingValue + inventoryAtSpotPrice (ignoring patent value, bond liabilities, construction inflation/savings, and cash accounting tax). Zero implementation of Bonds/Credit Ratings, Government Orders, Building Auctions, Sales Offices aerospace order bidding, Restaurants custom menus, Collectibles/Certificates/Achievements, or Warehouse item blocking/display.",
+      "sim_companies_target": "Full Sim Companies ecosystem features.",
+      "solution": "Implement incrementally in priority order: (1) Bonds issuing/buying/interest/default at 00:00 UTC + credit rating; (2) Accounting overhead cash-tax threshold (mitigated by CFO); (3) Warehouse item block/lock flag; (4) Sales Offices aerospace B2B order system; (5) Government Orders & Auctions; (6) Restaurants custom menu/staff; (7) Achievements, Certificates, Collectibles."
+    },
+    {
+      "id": "ONB-01",
+      "severity": "low",
+      "category": "Onboarding Constants vs Spec",
+      "file_and_lines": "src/sim/engine.ts:333-357, 904-917",
+      "current_behavior": "Starts with $75,000, Level 5, 150 boosts, 90 apples, 300 seeds, 4x$2,500 milestone bonuses ($10,000 total), and no 12x tutorial acceleration.",
+      "sim_companies_target": "Repo's Aspect 3 spec lists TUTORIAL_BONUS=$12,000, 50 apples @ $7, 150 seeds, 35 apples, ONBOARDING_ACCELERATION=12.",
+      "solution": "Align starting cash/items/grants with Aspect 3 onboarding constants if strict Sim Companies start is desired (keeping all custom buildings/items available in the build menu)."
+    },
+    {
+      "id": "UI-01",
+      "severity": "low",
+      "category": "Visual Tiers & Dead Constants",
+      "file_and_lines": "src/ui/render.ts; src/ui/campusMap.ts; src/data/catalog.ts:190-199",
+      "current_behavior": "5 exported spec constants in catalog.ts (SALARY_MID, PRODUCTION_SPEED_MODIFIER_RESOURCES, MIN_WEATHER_SPEED_MULTIPLIER, MAX_WEATHER_SPEED_MULTIPLIER, TAG_EXPIRY_DAYS) are dead/unused. Building visuals do not evolve at level_image_tiers [1, 2, 3, 6, 10, 15].",
+      "sim_companies_target": "Buildings show visual evolution across level tiers and spec constants are actively wired into simulation.",
+      "solution": "Wire PRODUCTION_SPEED_MODIFIER_RESOURCES and TAG_EXPIRY_DAYS into engine.ts (and remove unused placeholders only if not planned for weather/tags). Add visual tier badges/details on campusMap.ts at levels [1, 2, 3, 6, 10, 15]."
+    },
+    {
+      "id": "DATA-01",
+      "severity": "low",
+      "category": "Preserve Custom Content",
+      "file_and_lines": "src/data/industryData.ts",
+      "current_behavior": "Apex Tycoon adds 2 custom buildings (plantation / Bio-Greenhouse, rd_lab / Agri-R&D Lab) plus academy & bank, and 2 custom items (Apple juice, Agri-Research).",
+      "sim_companies_target": "USER EXPLICIT REQUIREMENT: DO NOT REMOVE any of these additional buildings or items.",
+      "solution": "Keep all 56 buildings and 153 items intact. Ensure Agri-Research maps cleanly to rd_lab and plantation's sugar_cane typo is fixed to sugarcane (see BUG-02)."
+    }
+  ]
+}

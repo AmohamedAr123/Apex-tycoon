@@ -1,20 +1,50 @@
 import {
   ABUNDANCE_SPECS,
+  ACCOUNTING_OVERHEAD_TIERS,
   AVERAGE_SALARY,
+  BASE_PATENT_PROBABILITY,
   BASE_ROBOT_COST,
+  BONDS_UNLOCK_LEVEL,
   BUILDINGS,
+  BUY_ORDER_BOOST_COST,
+  BUY_ORDER_UNLOCK_LEVEL,
+  CREDIT_RATINGS,
   ECONOMY_PHASE_META,
+  EXEC_ACCOUNTING_TAX_THRESHOLD_PER_POINT,
+  EXEC_COMMUNICATION_RETAIL_SPEED_PER_POINT,
+  EXEC_MANAGEMENT_AO_REDUCTION_PER_POINT,
+  EXEC_MAX_TRAININGS,
+  EXEC_SCIENCE_PATENT_PROB_PER_POINT,
+  EXEC_SEVERANCE_DAYS,
+  EXEC_TRAINING_COST_USD,
+  EXEC_TRAINING_HOURS,
+  EXCHANGE_FEE_REFUND_DELAY_HOURS,
+  LEVEL_XP_TABLE,
   MATERIALS_PER_COST_UNIT,
+  NON_EXCHANGEABLE_ITEMS,
   PARTNERS,
+  PATENTS_PER_QUALITY,
   PRODUCTION_SPEED_MODIFIER_DAYS,
+  PRODUCTION_SPEED_MODIFIER_RESOURCES,
   REALM_MODIFIER_SNAPSHOTS,
+  RECREATION_BUILDINGS,
+  RECREATION_CYCLE_HOURS,
+  RECREATION_UPKEEP_BOOSTS,
+  RECREATION_XP_PER_HOUR,
   REF_PRICES_Q0,
+  RESEARCH_TYPE_CV,
   RESOURCE_LIST,
   RESOURCES,
+  RESTAURANT_MENU_CATEGORIES,
+  SALES_OFFICE_PRODUCTS,
   SEASONAL_CALENDAR,
   SIMBOOST_EXTRA_BUILDING_SLOTS,
+  SIMBOOST_EXTRA_STAFF_SLOTS,
+  TAG_EXPIRY_DAYS,
   createExecutiveCandidate,
-  qualityMultiplier,
+  getRequiredResearchItem,
+  getResearchTypeForItem,
+  getRetailCurveForItem,
   researchCostForQuality,
 } from '../data/catalog';
 import type {
@@ -23,9 +53,12 @@ import type {
   B2BContract,
   BuildingType,
   ContractDirection,
+  CreditRating,
   EconomyPhase,
+  ExchangeOrder,
   Executive,
   ExecutiveRole,
+  ExecutiveSkills,
   GameState,
   MarketEntry,
   NewsEntry,
@@ -41,8 +74,8 @@ export interface SimCallbacks {
   onSfx?: (sfx: 'click' | 'cash' | 'build' | 'contract' | 'research' | 'error') => void;
 }
 
-// 1 in-game hour = 1.5 real seconds at 1x speed (1 day = 36s at 1x, 9s at 4x)
-export const HOURS_PER_REAL_SEC = 1 / 1.5;
+// 1 real second = 1 game second (1 hour = 3600 seconds)
+export const HOURS_PER_REAL_SEC = 1 / 3600;
 
 const SELLER_NAMES = [
   'Verdant Agro',
@@ -73,6 +106,8 @@ function emptyLedger(): AccountingLedger {
     executiveSalaries: 0,
     upkeepAndBondInterest: 0,
     rdExpense: 0,
+    cogs: 0,
+    recruitingFees: 0,
   };
 }
 
@@ -102,7 +137,7 @@ function buildOrderBook(mid: number, baseQty: number): {
 function createMarketEntryFor(r: { id: ResourceId; basePrice: number; volatility: number }): MarketEntry {
   const history: number[] = [];
   let p = r.basePrice;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 72; i++) {
     const drift =
       (r.basePrice - p) * 0.12 +
       Math.sin(i * 0.7 + r.basePrice) * r.volatility * r.basePrice * 0.25;
@@ -167,8 +202,19 @@ function addNews(s: GameState, tag: NewsEntry['tag'], title: string, body: strin
   if (s.newsFeed.length > 40) s.newsFeed.pop();
 }
 
+function defaultExecSkills(role: ExecutiveRole, primarySkill: number): ExecutiveSkills {
+  const base = Math.max(1, Math.floor(primarySkill * 0.35));
+  return {
+    management: role === 'COO' ? primarySkill : base,
+    accounting: role === 'CFO' ? primarySkill : base,
+    communication: role === 'CMO' ? primarySkill : base,
+    science: role === 'CTO' ? primarySkill : base,
+  };
+}
+
 export function xpForNextLevel(level: number): number {
-  return Math.round(180 + level * level * 42);
+  if (level >= 24) return 400_000;
+  return LEVEL_XP_TABLE[Math.max(1, Math.floor(level))] ?? 400_000;
 }
 
 export function getMaxQueueHours(playerLevel: number): number {
@@ -317,24 +363,31 @@ export function createInitialState(): GameState {
     },
   ];
 
+  const now = new Date();
+  const utcDayOfWeek = (now.getUTCDay() + 6) % 7; // 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun
+  const utcHour = now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600;
+  const initialDay = utcDayOfWeek + 1;
+  const initialHour = round2(utcHour);
+  const initialTotalHours = round2(utcDayOfWeek * 24 + utcHour);
+
   return {
     schemaVersion: 2,
     screen: 'title',
     companyName: 'Apex Supply Corp',
     realm: 0,
     theme: 'dark',
-    day: 1,
-    hour: 8,
-    totalHours: 8,
+    day: initialDay,
+    hour: initialHour,
+    totalHours: initialTotalHours,
     speed: 1,
     economyPhase: 'normal',
     activeSeason: 'xmas',
-    activeModifiers: getModifiersForRealm(0, 1),
+    activeModifiers: getModifiersForRealm(0, initialDay),
     cash: 75000,
     simBoosts: 150,
     playerLevel: 5,
     playerXp: 120,
-    unlockedSlots: 10,
+    unlockedSlots: 8,
     lifetimeRevenue: 0,
     lifetimeProfit: 0,
     dailyRevenue: 0,
@@ -365,16 +418,16 @@ export function createInitialState(): GameState {
     newsFeed: [
       {
         id: 'NEWS-1',
-        day: 1,
-        hour: 8,
+        day: initialDay,
+        hour: Math.floor(initialHour),
         tag: 'TIMES',
         title: 'Markets Open in Normal Economy Phase',
         body: 'Analysts expect balanced retail demand and baseline production speeds ahead of Friday 15:00 UTC economy phase roll. Watch active 21-day speed modifiers in HQ → Economy.',
       },
       {
         id: 'NEWS-2',
-        day: 1,
-        hour: 8,
+        day: initialDay,
+        hour: Math.floor(initialHour),
         tag: 'SEASON',
         title: 'Holiday Xmas Market Window Active',
         body: 'Seasonal markets are open! Xmas crackers, ornaments, and Forest Nursery trees enjoy strong seasonal demand.',
@@ -395,6 +448,31 @@ export function createInitialState(): GameState {
     nextContractSeq: 104,
     nextNewsSeq: 3,
     notificationsRead: 0,
+    // Aspects 5–11 defaults
+    exchangeOrders: [],
+    marketSaturation: (() => {
+      const sat: Record<ResourceId, number> = {};
+      for (const r of RESOURCE_LIST) {
+        sat[r.id] = getRetailCurveForItem(r.id, r.basePrice, r.retailBaseDemandPerHr).defaultS;
+      }
+      return sat;
+    })(),
+    patents: {},
+    achievements: { scientist: false, knowItAll: false },
+    issuedBonds: [],
+    purchasedBonds: [],
+    missedInterestDays: 0,
+    extraStaffSlots: 0,
+    apprentices: [],
+    cvHistory: [
+      { day: initialDay, value: 92000 },
+    ],
+    lastPartnerContractPrice: {},
+    nextOrderSeq: 1,
+    nextBondSeq: 1,
+    lastAccountingOverheadPaid: 0,
+    lastRealTimestampMs: Date.now(),
+    lockedInventoryKeys: {},
   };
 }
 
@@ -471,14 +549,52 @@ export function hydrateState(raw: unknown): GameState {
     selectedMarketItem,
     selectedHqSubTab: r.selectedHqSubTab ?? 'overview',
     selectedTab: r.selectedTab ?? 'map',
+    exchangeOrders: Array.isArray(r.exchangeOrders) ? r.exchangeOrders : [],
+    marketSaturation: r.marketSaturation ? { ...base.marketSaturation, ...r.marketSaturation } : base.marketSaturation,
+    patents: r.patents && typeof r.patents === 'object' ? { ...r.patents } : {},
+    achievements: r.achievements ? { ...base.achievements, ...r.achievements } : base.achievements,
+    issuedBonds: Array.isArray(r.issuedBonds) ? r.issuedBonds : [],
+    purchasedBonds: Array.isArray(r.purchasedBonds) ? r.purchasedBonds : [],
+    missedInterestDays: Number.isFinite(r.missedInterestDays) ? (r.missedInterestDays as number) : 0,
+    extraStaffSlots: Number.isFinite(r.extraStaffSlots) ? (r.extraStaffSlots as number) : 0,
+    apprentices: Array.isArray(r.apprentices) ? r.apprentices : [],
+    cvHistory: Array.isArray(r.cvHistory) && r.cvHistory.length > 0 ? r.cvHistory : base.cvHistory,
+    lastPartnerContractPrice:
+      r.lastPartnerContractPrice && typeof r.lastPartnerContractPrice === 'object'
+        ? { ...r.lastPartnerContractPrice }
+        : {},
+    nextOrderSeq: Number.isFinite(r.nextOrderSeq) ? (r.nextOrderSeq as number) : 1,
+    nextBondSeq: Number.isFinite(r.nextBondSeq) ? (r.nextBondSeq as number) : 1,
+    lastAccountingOverheadPaid: Number.isFinite(r.lastAccountingOverheadPaid)
+      ? (r.lastAccountingOverheadPaid as number)
+      : 0,
+    speed: 1,
+    lastRealTimestampMs: Number.isFinite(r.lastRealTimestampMs)
+      ? (r.lastRealTimestampMs as number)
+      : Date.now(),
+    lockedInventoryKeys:
+      r.lockedInventoryKeys && typeof r.lockedInventoryKeys === 'object'
+        ? { ...r.lockedInventoryKeys }
+        : {},
   };
 }
 
 // ---------- Aspect 2: Economy Phase & Temporary Modifiers ----------
 
-export function getEconomyPhaseMult(s: GameState, kind: 'prod' | 'retail' | 'retailPrice'): number {
+export function getEconomyPhaseMult(
+  s: GameState,
+  kind: 'prod' | 'retail' | 'retailPrice',
+  itemId?: ResourceId
+): number {
   const meta = ECONOMY_PHASE_META[s.economyPhase];
-  if (kind === 'prod') return meta.prodMult;
+  if (kind === 'prod') {
+    if (!itemId) return meta.prodMult;
+    const it = RESOURCES[itemId];
+    const isLaborIntensive = it?.category === 'raw' || it?.category === 'agriculture';
+    if (s.economyPhase === 'recession') return isLaborIntensive ? 1.083 : 1.025;
+    if (s.economyPhase === 'boom') return isLaborIntensive ? 0.928 : 0.975;
+    return 1.0;
+  }
   if (kind === 'retail') return meta.retailMult;
   return meta.retailPriceBias;
 }
@@ -520,29 +636,30 @@ function rollEconomyPhase(s: GameState, cb?: SimCallbacks): void {
 }
 
 function rotateExpiredModifiers(s: GameState): void {
-  let changed = false;
   const remaining = s.activeModifiers.filter((m) => s.day < m.untilDay);
-  if (remaining.length < 9) {
-    const used = new Set(remaining.map((m) => m.itemId));
-    const pool = RESOURCE_LIST.filter((r) => !used.has(r.id));
-    while (remaining.length < 9 && pool.length > 0) {
-      const idx = Math.floor(Math.random() * pool.length);
-      const picked = pool.splice(idx, 1)[0];
-      const pct = Math.random() < 0.25 ? Math.round(10 + Math.random() * 20) : -Math.round(16 + Math.random() * 14);
-      remaining.push({
-        itemId: picked.id,
-        itemName: picked.name,
-        speedModifierPct: pct,
-        sinceDay: s.day,
-        untilDay: s.day + PRODUCTION_SPEED_MODIFIER_DAYS,
-      });
-      changed = true;
+  if ((s.day - 1) % TAG_EXPIRY_DAYS === 0 || remaining.length < 9) {
+    const needed = Math.min(PRODUCTION_SPEED_MODIFIER_RESOURCES, 9 - remaining.length);
+    if (needed > 0) {
+      const used = new Set(remaining.map((m) => m.itemId));
+      const pool = RESOURCE_LIST.filter((r) => !used.has(r.id) && r.category !== 'research');
+      for (let i = 0; i < needed && pool.length > 0; i++) {
+        const idx = Math.floor(Math.random() * pool.length);
+        const picked = pool.splice(idx, 1)[0];
+        const pct = Math.random() < 0.25 ? Math.round(10 + Math.random() * 20) : -Math.round(16 + Math.random() * 14);
+        remaining.push({
+          itemId: picked.id,
+          itemName: picked.name,
+          speedModifierPct: pct,
+          sinceDay: s.day,
+          untilDay: s.day + PRODUCTION_SPEED_MODIFIER_DAYS,
+        });
+      }
+      s.activeModifiers = remaining;
+      addNews(s, 'EVENT', 'New 21-Day Production Modifiers Wave', 'Global supply shifts updated active temporary production speed modifiers for 3 key industries.');
+      return;
     }
   }
   s.activeModifiers = remaining;
-  if (changed) {
-    addNews(s, 'EVENT', 'New 21-Day Production Modifiers Wave', 'Global supply shifts updated active temporary production speed modifiers.');
-  }
 }
 
 // ---------- Aspect 3: Construction & Upgrade Material Formulas ----------
@@ -589,7 +706,7 @@ export function getConstructionBreakdown(
     const missing = Math.max(0, need - have);
     const unitPrice = s.market[k]?.price ?? REF_PRICES_Q0[k];
     marketCostUsd += need * unitPrice;
-    const estCost = round2(missing * unitPrice * (1 + getMarketFeeRate(s)));
+    const estCost = round2(missing * unitPrice);
     missingCostUsd += estCost;
     missingItems.push({ itemId: k, name: RESOURCES[k]?.name ?? k, need, have, missing, estCost });
   }
@@ -629,16 +746,65 @@ export function getBaseAoPct(s: GameState): number {
   return round2(((getTotalBuildingLevels(s) - 1) / 170) * 100);
 }
 
-export function getEffectiveManagementSkill(s: GameState): number {
-  // COO skill scaled by Academy + executive experience; diminishing returns above 60 and 80 skill points
+// ---------- Aspect 9: Diminishing Returns & Cross-Slot Effective Executive Skills ----------
+
+function applyDiminishingReturns(raw: number): number {
+  if (raw <= 60) return round2(raw);
+  if (raw <= 80) return round2(60 + (raw - 60) * 0.5);
+  return round2(70 + (raw - 80) * 0.25);
+}
+
+export function getAcademyApprenticeSlots(s: GameState): number {
+  let levels = 0;
+  for (const p of s.plots) {
+    if (p.buildingType === 'academy') levels += p.level;
+  }
+  return Math.min(4, Math.floor(levels / 5));
+}
+
+export function getEffectiveExecSkill(s: GameState, targetRole: ExecutiveRole): number {
+  const skillKey: keyof ExecutiveSkills =
+    targetRole === 'COO'
+      ? 'management'
+      : targetRole === 'CFO'
+        ? 'accounting'
+        : targetRole === 'CMO'
+          ? 'communication'
+          : 'science';
   const execBoost = 1 + getAcademyExecBonus(s);
-  const rawSkill =
-    (s.executives.COO?.skill ?? 0) * 6 * execBoost +
-    (s.executives.CFO?.skill ?? 0) * 2 * execBoost +
-    Math.min(20, s.playerLevel * 0.4);
-  if (rawSkill <= 60) return round2(rawSkill);
-  if (rawSkill <= 80) return round2(60 + (rawSkill - 60) * 0.6);
-  return round2(72 + (rawSkill - 80) * 0.3);
+  let raw = 0;
+  for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
+    const ex = s.executives[role];
+    if (!ex || ex.onStrike) continue;
+    const sk = ex.skills ?? defaultExecSkills(role, ex.skill);
+    const val = sk[skillKey];
+    const mult = role === targetRole ? 1.0 : 0.25; // primary 100%, other 3 slots 25%
+    raw += val * mult * execBoost;
+  }
+  // Academy apprentices contribute 50% of their matching skill only
+  for (const app of s.apprentices) {
+    if (app.apprenticeRole === targetRole && !app.onStrike) {
+      const sk = app.skills ?? defaultExecSkills(targetRole, app.skill);
+      raw += sk[skillKey] * 0.5;
+    }
+  }
+  return applyDiminishingReturns(raw);
+}
+
+export function getEffectiveManagementSkill(s: GameState): number {
+  return getEffectiveExecSkill(s, 'COO');
+}
+
+export function getEffectiveAccountingSkill(s: GameState): number {
+  return getEffectiveExecSkill(s, 'CFO');
+}
+
+export function getEffectiveCommunicationSkill(s: GameState): number {
+  return getEffectiveExecSkill(s, 'CMO');
+}
+
+export function getEffectiveScienceSkill(s: GameState): number {
+  return getEffectiveExecSkill(s, 'CTO');
 }
 
 export function getEffectiveAoPct(s: GameState): number {
@@ -652,7 +818,9 @@ export function getEffectiveHourlyWage(s: GameState, plot: PlotState): number {
   const def = BUILDINGS[plot.buildingType];
   if (!def) return 0;
   const salaryMod = def.salaryModifier ?? ((def.wagePerHr ?? 0) / AVERAGE_SALARY);
-  const baseHourly = AVERAGE_SALARY * salaryMod;
+  // Restaurants received +18% wages in Phase 1 Dec 2026
+  const restaurantAdj = plot.buildingType === 'restaurant' ? 1.18 : 1.0;
+  const baseHourly = AVERAGE_SALARY * salaryMod * restaurantAdj;
   const aoPct = getEffectiveAoPct(s);
   const robotMult = plot.hasRobots ? 0.97 : 1.0;
   return round2(baseHourly * plot.level * (1 + aoPct / 100) * robotMult);
@@ -703,53 +871,123 @@ export function getBankUpkeepReduction(s: GameState): number {
 // ---------- Executive & Campus Multipliers ----------
 
 export function getProductionSpeedMult(s: GameState): number {
-  const execBoost = 1 + getAcademyExecBonus(s);
   const econMult = getEconomyPhaseMult(s, 'prod');
-  return (1 + (s.executives.COO?.skill ?? 0) * 0.05 * execBoost + getRecreationSpeedBonus(s)) * econMult;
+  return (1 + getEffectiveManagementSkill(s) * 0.015 + getRecreationSpeedBonus(s)) * econMult;
 }
 
 export function getEffectiveProductionSpeed(s: GameState, plot: PlotState, itemId: ResourceId): number {
-  const baseMult = getProductionSpeedMult(s);
+  const def = plot.buildingType ? BUILDINGS[plot.buildingType] : undefined;
+  const isLab = def?.category === 'Research';
+  let baseMult = isLab
+    ? getProductionSpeedMult(s) * (1 + getEffectiveScienceSkill(s) * 0.02)
+    : getProductionSpeedMult(s);
+  if (plot.buildingType === 'forest_nursery') {
+    const plantQ = s.qualityUnlocks.tree ?? 0;
+    baseMult *= 1 + plantQ * 0.04;
+  }
   const modPct = getItemSpeedModifierPct(s, itemId);
   const modMult = Math.max(0.25, 1 + modPct / 100);
-  const def = plot.buildingType ? BUILDINGS[plot.buildingType] : undefined;
   const abundanceMult = def?.hasAbundance ? Math.max(0.1, plot.abundance ?? 0.6) : 1.0;
   return baseMult * modMult * abundanceMult;
 }
 
 export function getMarketFeeRate(s: GameState): number {
-  const execBoost = 1 + getAcademyExecBonus(s);
-  const cfoFactor = Math.max(0.2, 1 - (s.executives.CFO?.skill ?? 0) * 0.1 * execBoost);
+  const cfoFactor = Math.max(0.35, 1 - getEffectiveAccountingSkill(s) * 0.015);
   return Math.max(0.005, 0.03 * cfoFactor * (1 - getBankUpkeepReduction(s) * 0.5));
 }
 
 export function getUpkeepMult(s: GameState): number {
-  const execBoost = 1 + getAcademyExecBonus(s);
-  const cfoRed = (s.executives.CFO?.skill ?? 0) * 0.04 * execBoost;
+  const cfoRed = getEffectiveAccountingSkill(s) * 0.01;
   return Math.max(0.35, 1 - cfoRed - getBankUpkeepReduction(s));
 }
 
+export function getRetailSpeedBonusFraction(s: GameState): number {
+  // CMO communication skill drives retail speed; recreation is production only (PROD-07)
+  return getEffectiveCommunicationSkill(s) * EXEC_COMMUNICATION_RETAIL_SPEED_PER_POINT;
+}
+
 export function getRetailSpeedMult(s: GameState): number {
-  const execBoost = 1 + getAcademyExecBonus(s);
-  return (
-    (1 + (s.executives.CMO?.skill ?? 0) * 0.07 * execBoost + getRecreationSpeedBonus(s)) *
-    getEconomyPhaseMult(s, 'retail')
-  );
+  return (1 + getRetailSpeedBonusFraction(s)) * getEconomyPhaseMult(s, 'retail');
 }
 
 export function getRetailMarginBonus(s: GameState): number {
-  const execBoost = 1 + getAcademyExecBonus(s);
-  return (1 + (s.executives.CMO?.skill ?? 0) * 0.03 * execBoost) * getEconomyPhaseMult(s, 'retailPrice');
+  return (1 + getEffectiveCommunicationSkill(s) * 0.006) * getEconomyPhaseMult(s, 'retailPrice');
+}
+
+export function getPatentProbability(s: GameState): number {
+  // Base 6.25% + CTO Science skill bonus
+  return BASE_PATENT_PROBABILITY + getEffectiveScienceSkill(s) * EXEC_SCIENCE_PATENT_PROB_PER_POINT;
 }
 
 export function getRdSpeedMult(s: GameState): number {
-  const execBoost = 1 + getAcademyExecBonus(s);
-  return 1 + (s.executives.CTO?.skill ?? 0) * 0.1 * execBoost;
+  return 1 + getEffectiveScienceSkill(s) * 0.02;
 }
 
 export function getRdCostMult(s: GameState): number {
-  const execBoost = 1 + getAcademyExecBonus(s);
-  return Math.max(0.5, 1 - (s.executives.CTO?.skill ?? 0) * 0.05 * execBoost);
+  return Math.max(0.5, 1 - getEffectiveScienceSkill(s) * 0.008);
+}
+
+export function getEffectiveSeasonalLevel(s: GameState, plot: PlotState): number {
+  if (plot.seasonalLockedLevel && plot.seasonalLockedLevel >= 1) return plot.seasonalLockedLevel;
+  if (s.playerLevel >= 2 && s.playerLevel <= 4) return 1;
+  return Math.max(1, Math.floor(s.playerLevel / 5));
+}
+
+// ---------- Aspect 10: Accounting Overhead, Credit Rating, Bonds & Valuation ----------
+
+export function getBondsPurchasedTotal(s: GameState): number {
+  return s.purchasedBonds.reduce((acc, b) => acc + b.principal, 0);
+}
+
+export function getBondsSoldTotal(s: GameState): number {
+  return s.issuedBonds.reduce((acc, b) => acc + b.principal, 0);
+}
+
+export function getAccountingOverheadBreakdown(s: GameState): {
+  base: number;
+  cfoLift: number;
+  dailyFee: number;
+} {
+  const cfoLift = getEffectiveAccountingSkill(s) * EXEC_ACCOUNTING_TAX_THRESHOLD_PER_POINT;
+  const rawBase = getBondsPurchasedTotal(s) - getBondsSoldTotal(s) + s.cash - cfoLift;
+  const base = Math.max(0, rawBase);
+  let fee = 0;
+  for (const tier of ACCOUNTING_OVERHEAD_TIERS) {
+    if (base <= tier.min) continue;
+    const upper = tier.max === null ? base : Math.min(base, tier.max);
+    fee += (upper - tier.min) * tier.rate;
+  }
+  return { base: Math.round(base), cfoLift: Math.round(cfoLift), dailyFee: Math.ceil(fee) };
+}
+
+export function getPatentCompanyValue(s: GameState): number {
+  let cv = 0;
+  for (const [itemId, count] of Object.entries(s.patents)) {
+    if (count <= 0) continue;
+    const cat = RESOURCES[itemId]?.category ?? 'materials';
+    const rType = getResearchTypeForItem(cat);
+    cv += count * (RESEARCH_TYPE_CV[rType] ?? 1800);
+  }
+  return Math.round(cv);
+}
+
+export function getCreditRating(s: GameState): {
+  rating: CreditRating;
+  fairRatePct: number;
+  recoveryPct: number;
+} {
+  const bv = Math.max(1, getBuildingValue(s));
+  const debtRatio = getBondsSoldTotal(s) / bv;
+  let idx = Math.floor(debtRatio * 10);
+  if (s.missedInterestDays > 0) idx += s.missedInterestDays * 4;
+  if (s.cash < 5000) idx += 2;
+  idx = Math.max(0, Math.min(CREDIT_RATINGS.length - 1, idx));
+  const entry = CREDIT_RATINGS[idx];
+  return {
+    rating: entry.rating as CreditRating,
+    fairRatePct: entry.fairRatePct,
+    recoveryPct: entry.recoveryPct,
+  };
 }
 
 // ---------- Valuation ----------
@@ -757,7 +995,11 @@ export function getRdCostMult(s: GameState): number {
 export function getSpotPrice(s: GameState, itemId: ResourceId, quality = 0): number {
   const entry = s.market[itemId];
   const base = entry ? entry.price : RESOURCES[itemId]?.basePrice ?? 1;
-  return round2(base * qualityMultiplier(quality));
+  const q = Math.max(0, Math.min(12, quality));
+  if (q === 0) return round2(base);
+  // Non-linear diminishing/demand quality curve per RD-02 (no fixed linear +18%/star)
+  const qCurve = 1 + Math.log1p(q * 0.45) * 0.22 + q * 0.03;
+  return round2(base * qCurve);
 }
 
 export function getBuildingValue(s: GameState): number {
@@ -781,7 +1023,14 @@ export function getInventoryValue(s: GameState): number {
 }
 
 export function getCompanyValue(s: GameState): number {
-  return Math.round(s.cash + getBuildingValue(s) + getInventoryValue(s));
+  return Math.round(
+    s.cash +
+      getBuildingValue(s) +
+      getInventoryValue(s) +
+      getPatentCompanyValue(s) +
+      getBondsPurchasedTotal(s) -
+      getBondsSoldTotal(s)
+  );
 }
 
 export function getNetWorth(s: GameState): number {
@@ -883,6 +1132,48 @@ export function consumeInventoryAnyQuality(
   }
   s.inventory = s.inventory.filter((l) => l.qty > 0.001);
   return { ok: true, costBasis };
+}
+
+export function consumeInventoryMinQuality(
+  s: GameState,
+  itemId: ResourceId,
+  qty: number,
+  minQuality = 0
+): { ok: boolean; costBasis: number } {
+  if (getStockQty(s, itemId, minQuality) < qty) return { ok: false, costBasis: 0 };
+  let rem = qty;
+  let costBasis = 0;
+  const matching = s.inventory
+    .filter((l) => l.itemId === itemId && l.quality >= minQuality)
+    .sort((a, b) => a.quality - b.quality);
+  for (const lot of matching) {
+    if (rem <= 0) break;
+    const take = Math.min(lot.qty, rem);
+    lot.qty = round2(lot.qty - take);
+    costBasis += take * lot.avgCost;
+    rem = round2(rem - take);
+  }
+  s.inventory = s.inventory.filter((l) => l.qty > 0.001);
+  return { ok: rem <= 0.001, costBasis };
+}
+
+export function inventoryLockKey(itemId: ResourceId, quality: number): string {
+  return `${itemId}:${quality}`;
+}
+
+export function isInventoryLocked(s: GameState, itemId: ResourceId, quality: number): boolean {
+  return Boolean(s.lockedInventoryKeys?.[inventoryLockKey(itemId, quality)]);
+}
+
+export function toggleInventoryLock(s: GameState, itemId: ResourceId, quality: number): boolean {
+  if (!s.lockedInventoryKeys) s.lockedInventoryKeys = {};
+  const k = inventoryLockKey(itemId, quality);
+  if (s.lockedInventoryKeys[k]) {
+    delete s.lockedInventoryKeys[k];
+    return false;
+  }
+  s.lockedInventoryKeys[k] = true;
+  return true;
 }
 
 function consumeAnyResearchPoints(s: GameState, qty: number): void {
@@ -992,6 +1283,7 @@ export function constructBuilding(
   plot.customName = null;
   plot.level = 1;
   plot.hasRobots = false;
+  plot.robotsInstalled = false;
   plot.abundance = def.hasAbundance ? rollGaussianAbundance() : null;
   plot.production = null;
   plot.retail = null;
@@ -1006,9 +1298,8 @@ export function constructBuilding(
 
   const abSpec = ABUNDANCE_SPECS[type];
   if (abSpec) {
-    grantPlayerXp(s, abSpec.prospectingXp, cb);
     cb?.onToast?.(
-      `Started building ${def.name}! Rolled ${((plot.abundance ?? 0.6) * 100).toFixed(1)}% abundance (+${abSpec.prospectingXp} XP).`,
+      `Started building ${def.name}! Rolled ${((plot.abundance ?? 0.6) * 100).toFixed(1)}% abundance (${bd.buildDurationHours}h).`,
       'good'
     );
   } else {
@@ -1028,6 +1319,11 @@ export function upgradeBuilding(
 ): boolean {
   const plot = s.plots[plotIndex];
   if (!plot || !plot.buildingType || plot.construction) return false;
+  if (plot.production || plot.retail) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Cancel or finish active production/retail before upgrading this facility.', 'warn');
+    return false;
+  }
   const def = BUILDINGS[plot.buildingType];
   const maxLvl = def?.maxLevel ?? 100;
   if (plot.level >= maxLvl) {
@@ -1099,9 +1395,13 @@ export function rushPlotJob(s: GameState, plotIndex: number, cb?: SimCallbacks):
     const ord = plot.production;
     const def = BUILDINGS[plot.buildingType];
     const rec = def?.recipes.find((r) => r.id === ord.recipeId);
+    const effSpeed = getEffectiveProductionSpeed(s, plot, ord.outputId);
     const remBatches = Math.max(0, ord.batchesTotal - ord.batchesDone);
-    const remHrs = Math.max(0.1, remBatches * ord.hoursPerBatch - ord.hoursElapsed);
-    const boostCost = Math.max(1, Math.ceil(remHrs * 1.5));
+    const realRemHrs = Math.max(
+      0.1,
+      (remBatches * ord.hoursPerBatch - ord.hoursElapsed) / Math.max(0.1, effSpeed)
+    );
+    const boostCost = Math.max(1, Math.ceil(realRemHrs * 1.5));
     if (s.simBoosts < boostCost) {
       cb?.onSfx?.('error');
       cb?.onToast?.(`Need ${boostCost} Sim Boosts to rush production.`, 'bad');
@@ -1109,10 +1409,18 @@ export function rushPlotJob(s: GameState, plotIndex: number, cb?: SimCallbacks):
     }
     s.simBoosts -= boostCost;
     if (rec) {
-      const producedQty = round2(rec.outputQty * plot.level * remBatches);
+      const batchLvl = ord.batchLevel ?? plot.level;
+      const producedQty = Math.max(1, Math.round(rec.outputQty * batchLvl * remBatches));
       addInventory(s, ord.outputId, ord.quality, producedQty, ord.unitCostEstimate);
-      grantPlayerXp(s, Math.max(10, Math.round(remHrs * 6)), cb);
-      cb?.onToast?.(`Rushed! Collected ${producedQty} ${RESOURCES[ord.outputId]?.name ?? ord.outputId} (Q${ord.quality}).`, 'good');
+      const abSpec = ABUNDANCE_SPECS[plot.buildingType];
+      const completionXp = abSpec
+        ? abSpec.normalXp
+        : Math.max(8, Math.round(ord.batchesTotal * ord.hoursPerBatch * 2.5));
+      grantPlayerXp(s, completionXp, cb);
+      cb?.onToast?.(
+        `Rushed! Collected ${producedQty} ${RESOURCES[ord.outputId]?.name ?? ord.outputId} (Q${ord.quality}).`,
+        'good'
+      );
     }
     plot.production = null;
     cb?.onSfx?.('cash');
@@ -1144,16 +1452,30 @@ function completeConstruction(s: GameState, plot: PlotState, cb?: SimCallbacks):
   const job = plot.construction;
   plot.level = job.targetLevel;
   plot.construction = null;
-  grantPlayerXp(s, job.kind === 'upgrading' ? 40 * job.targetLevel : 25, cb);
-  cb?.onToast?.(
-    `${job.kind === 'upgrading' ? `Upgraded ${def.name} to Lv.${plot.level}` : `${def.name} ready for operations`}!`,
-    'good'
-  );
+  const abSpec = job.kind === 'building' ? ABUNDANCE_SPECS[plot.buildingType] : undefined;
+  if (abSpec) {
+    grantPlayerXp(s, abSpec.prospectingXp, cb);
+    cb?.onToast?.(
+      `${def.name} ready! (${((plot.abundance ?? 0.6) * 100).toFixed(1)}% abundance, +${abSpec.prospectingXp} prospecting XP)`,
+      'good'
+    );
+  } else {
+    grantPlayerXp(s, job.kind === 'upgrading' ? 40 * job.targetLevel : 25, cb);
+    cb?.onToast?.(
+      `${job.kind === 'upgrading' ? `Upgraded ${def.name} to Lv.${plot.level}` : `${def.name} ready for operations`}!`,
+      'good'
+    );
+  }
 }
 
 export function demolishBuilding(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
   const plot = s.plots[plotIndex];
   if (!plot || !plot.buildingType) return false;
+  if (plot.construction || plot.production || plot.retail) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Cancel or finish active construction, production, or retail before scrapping.', 'warn');
+    return false;
+  }
   const def = BUILDINGS[plot.buildingType];
   const costUnits = Math.max(1, def.constructionUnits ?? 4);
   const lvl = Math.max(1, plot.level);
@@ -1172,6 +1494,7 @@ export function demolishBuilding(s: GameState, plotIndex: number, cb?: SimCallba
   plot.customName = null;
   plot.level = 0;
   plot.hasRobots = false;
+  plot.robotsInstalled = false;
   plot.abundance = null;
   plot.construction = null;
   plot.production = null;
@@ -1196,21 +1519,41 @@ export function toggleRobots(s: GameState, plotIndex: number, cb?: SimCallbacks)
     cb?.onToast?.('Robots can only be installed on production buildings.', 'warn');
     return false;
   }
-  if (plot.hasRobots) {
-    plot.hasRobots = false;
+  if (plot.robotsInstalled || plot.hasRobots) {
+    plot.robotsInstalled = true;
+    plot.hasRobots = !plot.hasRobots;
     cb?.onSfx?.('click');
-    cb?.onToast?.(`Robots disabled on ${def.shortName}.`, 'info');
+    cb?.onToast?.(
+      plot.hasRobots
+        ? `Re-enabled installed robots on ${def.shortName} (-3% wage cost, no extra fee).`
+        : `Paused robots on ${def.shortName} (equipment remains installed).`,
+      'info'
+    );
     return true;
   }
+
+  // Install physical 'robots' item if owned, otherwise cash buyout
+  const robotsNeed = Math.max(1, plot.level);
+  const robotsOwned = Math.floor(getStockQty(s, 'robots', 0));
+  if (robotsOwned >= robotsNeed) {
+    consumeInventoryAnyQuality(s, 'robots', robotsNeed);
+    plot.robotsInstalled = true;
+    plot.hasRobots = true;
+    cb?.onSfx?.('build');
+    cb?.onToast?.(`Installed ${robotsNeed} warehouse Robots unit(s) on ${def.shortName} (-3% wage cost).`, 'good');
+    return true;
+  }
+
   const cost = getRobotInstallCost(plot);
   if (s.cash < cost) {
     cb?.onSfx?.('error');
-    cb?.onToast?.(`Need $${cost.toLocaleString()} to install automation robots.`, 'bad');
+    cb?.onToast?.(`Need ${robotsNeed} Robots in warehouse or $${cost.toLocaleString()} cash to install.`, 'bad');
     return false;
   }
   s.cash = round2(s.cash - cost);
   s.dailyExpenses = round2(s.dailyExpenses + cost);
   s.accounting.constructionLoss = round2(s.accounting.constructionLoss + cost);
+  plot.robotsInstalled = true;
   plot.hasRobots = true;
   cb?.onSfx?.('build');
   cb?.onToast?.(`Installed automation robots on ${def.shortName} (-3% wage cost).`, 'good');
@@ -1234,9 +1577,19 @@ export function startProduction(
   const isForestNursery = plot.buildingType === 'forest_nursery';
   const unlockedQ = isForestNursery ? 12 : (s.qualityUnlocks[recipe.outputId] ?? 0);
   const q = Math.max(0, Math.min(unlockedQ, quality));
-  const maxQueueHrs = getMaxQueueHours(s.playerLevel);
   const count = Math.max(1, Math.min(200, Math.floor(batches)));
-  const estDurationHrs = (recipe.hoursPerBatch * count) / Math.max(0.2, getEffectiveProductionSpeed(s, plot, recipe.outputId));
+
+  if (plot.buildingType === 'launch_pad' && count > 30) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Launch Pad queue limit is 30 rockets maximum.', 'warn');
+    return false;
+  }
+
+  const hoursPerBatch = isForestNursery
+    ? round2(recipe.hoursPerBatch * (1 + q * 0.25))
+    : recipe.hoursPerBatch;
+  const maxQueueHrs = getMaxQueueHours(s.playerLevel);
+  const estDurationHrs = (hoursPerBatch * count) / Math.max(0.2, getEffectiveProductionSpeed(s, plot, recipe.outputId));
   if (estDurationHrs > maxQueueHrs + 0.05) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Queue limit is ${maxQueueHrs}h at Level ${s.playerLevel}. Reduce quantity.`, 'warn');
@@ -1244,17 +1597,25 @@ export function startProduction(
   }
 
   const scale = plot.level;
+  const totalUnits = Math.max(1, Math.round(recipe.outputQty * scale * count));
+  const requiredInputQ = q >= 1 ? q - 1 : 0;
+
   for (const inp of recipe.inputs) {
-    const need = Math.max(1, Math.ceil(inp.qty * scale * count));
-    if (getStockQty(s, inp.itemId, 0) < need) {
+    const need =
+      plot.buildingType === 'general_contractor' && inp.itemId === 'bulldozers'
+        ? Math.max(1, Math.ceil(totalUnits * 0.125))
+        : Math.max(1, Math.ceil(inp.qty * scale * count));
+    if (getStockQty(s, inp.itemId, requiredInputQ) < need) {
       cb?.onSfx?.('error');
-      cb?.onToast?.(`Need ${need} ${RESOURCES[inp.itemId]?.name ?? inp.itemId} in Warehouse.`, 'bad');
+      const qLabel = requiredInputQ > 0 ? ` (min Q${requiredInputQ})` : '';
+      cb?.onToast?.(`Need ${need} ${RESOURCES[inp.itemId]?.name ?? inp.itemId}${qLabel} in Warehouse.`, 'bad');
       return false;
     }
   }
-  const aoMult = 1 + getEffectiveAoPct(s) / 100;
-  const robotMult = plot.hasRobots ? 0.97 : 1.0;
-  const totalWage = Math.round(recipe.wageCostPerBatch * scale * count * aoMult * robotMult * (1 + q * 0.06));
+
+  // PROD-02: full hourly wage scaled by AO & robots; quality does NOT increase worker wages
+  const hourlyWage = getEffectiveHourlyWage(s, plot);
+  const totalWage = Math.max(1, Math.round(hourlyWage * hoursPerBatch * count));
   if (s.cash < totalWage) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${totalWage.toLocaleString()} for upfront shift wages.`, 'bad');
@@ -1263,15 +1624,17 @@ export function startProduction(
 
   let inputCost = 0;
   for (const inp of recipe.inputs) {
-    const need = Math.max(1, Math.ceil(inp.qty * scale * count));
-    const res = consumeInventoryAnyQuality(s, inp.itemId, need);
+    const need =
+      plot.buildingType === 'general_contractor' && inp.itemId === 'bulldozers'
+        ? Math.max(1, Math.ceil(totalUnits * 0.125))
+        : Math.max(1, Math.ceil(inp.qty * scale * count));
+    const res = consumeInventoryMinQuality(s, inp.itemId, need, requiredInputQ);
     inputCost += res.costBasis;
   }
   s.cash = round2(s.cash - totalWage);
   s.dailyExpenses = round2(s.dailyExpenses + totalWage);
   s.accounting.wagesExpense = round2(s.accounting.wagesExpense + totalWage);
 
-  const totalUnits = round2(recipe.outputQty * scale * count);
   plot.production = {
     recipeId: recipe.id,
     outputId: recipe.outputId,
@@ -1279,9 +1642,10 @@ export function startProduction(
     batchesTotal: count,
     batchesDone: 0,
     hoursElapsed: 0,
-    hoursPerBatch: recipe.hoursPerBatch,
-    unitCostEstimate: round2((inputCost + totalWage) / Math.max(0.01, totalUnits)),
+    hoursPerBatch,
+    unitCostEstimate: round2((inputCost + totalWage) / Math.max(1, totalUnits)),
     upfrontWagesPaid: totalWage,
+    batchLevel: plot.level,
   };
 
   cb?.onSfx?.('click');
@@ -1324,6 +1688,7 @@ export function startRetail(
     qtySold: 0,
     unitPrice: price,
     progress: 0,
+    unitCostBasis: round2(res.costBasis / count),
   };
   cb?.onSfx?.('click');
   cb?.onToast?.(
@@ -1339,11 +1704,27 @@ export function cancelRetail(s: GameState, plotIndex: number, cb?: SimCallbacks)
   if (!plot || !plot.retail) return;
   const r = plot.retail;
   if (r.qtyRemaining > 0) {
-    addInventory(s, r.itemId, r.quality, r.qtyRemaining, getSpotPrice(s, r.itemId, r.quality) * 0.8);
+    addInventory(s, r.itemId, r.quality, r.qtyRemaining, r.unitCostBasis ?? getSpotPrice(s, r.itemId, r.quality));
   }
   plot.retail = null;
   cb?.onSfx?.('click');
   cb?.onToast?.('Returned unsold shelf stock to Warehouse.', 'info');
+}
+
+export function estimateRetailSecondsPerUnit(
+  s: GameState,
+  itemId: ResourceId,
+  quality: number,
+  unitPrice: number
+): number {
+  const def = RESOURCES[itemId];
+  const curve = getRetailCurveForItem(itemId, def?.basePrice ?? 10, def?.retailBaseDemandPerHr ?? 8);
+  const rawS = Math.max(0.1, s.marketSaturation[itemId] ?? curve.defaultS);
+  const effS = rawS - Math.min(0.38, Math.max(0, quality) * 0.24);
+  const term = unitPrice * curve.A + (-curve.C + (effS - 0.5) / curve.B);
+  // Prevent inverted slope when price is drastically below base cost
+  const clampedTerm = term < 0 ? term * 0.25 : term;
+  return Math.max(5, clampedTerm * clampedTerm * curve.D + curve.E);
 }
 
 export function estimateRetailUnitsPerHour(
@@ -1353,22 +1734,44 @@ export function estimateRetailUnitsPerHour(
   quality: number,
   unitPrice: number
 ): number {
-  const def = RESOURCES[itemId];
-  const fairPrice = getSpotPrice(s, itemId, quality) * 1.18 * getRetailMarginBonus(s);
-  const ratio = unitPrice / Math.max(0.1, fairPrice);
-  const priceFactor =
-    ratio <= 1 ? Math.pow(1 / Math.max(0.5, ratio), 1.35) : Math.pow(1 / ratio, 2.8);
-  const levelMult = 1 + (plotLevel - 1) * 0.65;
-  const qDemandBonus = 1 + quality * 0.1;
-  return round2(
-    Math.max(
-      0.2,
-      (def?.retailBaseDemandPerHr ?? 8) * priceFactor * levelMult * qDemandBonus * getRetailSpeedMult(s)
-    )
-  );
+  const secs = estimateRetailSecondsPerUnit(s, itemId, quality, unitPrice);
+  let seasonalMult = 1.0;
+  const matchingSeasonEntry = SEASONAL_CALENDAR.find((sc) => sc.items.includes(itemId));
+  if (matchingSeasonEntry) {
+    seasonalMult = matchingSeasonEntry.id === s.activeSeason ? 1.5 : 0.15;
+  }
+  const perLevel =
+    (3600 / Math.max(1, secs)) *
+    (1 + getRetailSpeedBonusFraction(s)) *
+    getEconomyPhaseMult(s, 'retail') *
+    seasonalMult;
+  return round2(Math.max(0.05, perLevel * Math.max(1, plotLevel)));
 }
 
-// ---------- Spot Market Trading (with Transport Units & 3% Exchange Fee) ----------
+export function getExchangeBreakEvenPrice(s: GameState, itemId: ResourceId, sourcingCost: number): number {
+  const trUnit = s.market.transport?.price ?? 0.35;
+  const trCost = (RESOURCES[itemId]?.transportPerUnit ?? 0) * trUnit;
+  const feeRate = getMarketFeeRate(s);
+  return round2((sourcingCost + trCost) / Math.max(0.1, 1 - feeRate));
+}
+
+export function getContractBreakEvenPrice(s: GameState, itemId: ResourceId, sourcingCost: number): number {
+  const trUnit = s.market.transport?.price ?? 0.35;
+  const trCost = 0.5 * (RESOURCES[itemId]?.transportPerUnit ?? 0) * trUnit;
+  return round2(sourcingCost + trCost);
+}
+
+export function getPartnerLastContractPrice(
+  s: GameState,
+  partnerId: string,
+  itemId: ResourceId,
+  quality: number
+): number | null {
+  const val = s.lastPartnerContractPrice[`${partnerId}:${itemId}:${quality}`];
+  return Number.isFinite(val) ? val : null;
+}
+
+// ---------- Spot Market Trading (0% Buyer Fee, 3% Seller Fee + Transport) ----------
 
 export function marketBuy(
   s: GameState,
@@ -1377,31 +1780,53 @@ export function marketBuy(
   qty: number,
   cb?: SimCallbacks
 ): boolean {
+  if (NON_EXCHANGEABLE_ITEMS.has(itemId)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`${RESOURCES[itemId]?.name ?? itemId} cannot be traded on the Exchange (use Sales Office or Contracts).`, 'warn');
+    return false;
+  }
   const count = Math.max(1, Math.floor(qty));
   const unitPrice = getSpotPrice(s, itemId, quality);
-  const feeRate = getMarketFeeRate(s);
-  const fee = round2(unitPrice * count * feeRate);
-  const totalCost = round2(unitPrice * count + fee);
+  // ECON-01: Buyers pay 0% Exchange fee and 0 transport units
+  const totalCost = round2(unitPrice * count);
   if (s.cash < totalCost) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${totalCost.toLocaleString()} for market purchase.`, 'bad');
     return false;
   }
   s.cash = round2(s.cash - totalCost);
-  s.dailyExpenses = round2(s.dailyExpenses + totalCost);
-  s.accounting.marketFees = round2(s.accounting.marketFees + fee);
-  addInventory(s, itemId, quality, count, unitPrice * (1 + feeRate));
+  // BUG-10: Inventory acquisition is an asset transfer, not an immediate expense (COGS recognized on sale)
+  addInventory(s, itemId, quality, count, unitPrice);
 
   const entry = s.market[itemId];
   if (entry) {
     entry.volume24h += count;
+    // ECON-02: Deduct bought units from persistent order-book asks
+    let rem = count;
+    for (const ask of entry.asks) {
+      if (rem <= 0) break;
+      const take = Math.min(ask.qty, rem);
+      ask.qty -= take;
+      rem -= take;
+    }
+    entry.asks = entry.asks.filter((a) => a.qty > 0);
+    if (entry.asks.length === 0) {
+      const fresh = buildOrderBook(
+        entry.price,
+        Math.max(12, Math.round(600 / Math.sqrt(Math.max(0.25, RESOURCES[itemId].basePrice))))
+      );
+      entry.asks = fresh.asks;
+    }
+    // ECON-02: Value-scaled price impact instead of raw unit count
+    const liquidityUsd = Math.max(25000, RESOURCES[itemId].basePrice * 18000);
+    const impact = Math.min(0.03, totalCost / liquidityUsd);
     entry.price = round2(
-      Math.min(RESOURCES[itemId].basePrice * 1.65, entry.price * (1 + Math.min(0.025, count / 18000)))
+      Math.min(RESOURCES[itemId].basePrice * 1.65, entry.price * (1 + impact))
     );
   }
 
   cb?.onSfx?.('cash');
-  cb?.onToast?.(`Bought ${count} ${RESOURCES[itemId].name} (Q${quality}) for $${totalCost.toLocaleString()}.`, 'good');
+  cb?.onToast?.(`Bought ${count} ${RESOURCES[itemId].name} (Q${quality}) for $${totalCost.toLocaleString()} (0% buyer fee).`, 'good');
   checkOnboarding(s, 'tradedSpot', cb);
   return true;
 }
@@ -1415,6 +1840,16 @@ export function marketSell(
   cb?: SimCallbacks
 ): boolean {
   const count = Math.max(1, Math.floor(qty));
+  if (NON_EXCHANGEABLE_ITEMS.has(itemId)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`${RESOURCES[itemId]?.name ?? itemId} cannot be traded on the Exchange (use Sales Office or Contracts).`, 'warn');
+    return false;
+  }
+  if (isInventoryLocked(s, itemId, quality)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`${RESOURCES[itemId]?.name ?? itemId} (Q${quality}) is locked in Warehouse. Unlock it before selling.`, 'warn');
+    return false;
+  }
   const transportNeed = getTransportCost(itemId, count, false);
   const transportHave = Math.floor(getStockQty(s, 'transport', 0));
   let transportCashBuyout = 0;
@@ -1455,12 +1890,15 @@ export function marketSell(
   s.lifetimeProfit = round2(s.lifetimeProfit + (proceeds - res.costBasis - transportCashBuyout));
   s.accounting.exchangeRevenue = round2(s.accounting.exchangeRevenue + gross);
   s.accounting.marketFees = round2(s.accounting.marketFees + fee);
+  s.accounting.cogs = round2(s.accounting.cogs + res.costBasis);
 
   const entry = s.market[itemId];
   if (entry) {
     entry.volume24h += count;
+    const liquidityUsd = Math.max(25000, RESOURCES[itemId].basePrice * 18000);
+    const impact = Math.min(0.03, gross / liquidityUsd);
     entry.price = round2(
-      Math.max(RESOURCES[itemId].basePrice * 0.55, entry.price * (1 - Math.min(0.025, count / 18000)))
+      Math.max(RESOURCES[itemId].basePrice * 0.55, entry.price * (1 - impact))
     );
   }
 
@@ -1471,6 +1909,376 @@ export function marketSell(
     'good'
   );
   checkOnboarding(s, 'tradedSpot', cb);
+  return true;
+}
+
+// ---------- Aspect 5: Limit Buy/Sell Orders & Escrow Cancel ----------
+
+export function placeExchangeBuyOrder(
+  s: GameState,
+  itemId: ResourceId,
+  quality: number,
+  qty: number,
+  unitPrice: number,
+  cb?: SimCallbacks
+): boolean {
+  if (s.playerLevel < BUY_ORDER_UNLOCK_LEVEL) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Limit Buy Orders unlock at Company Level ${BUY_ORDER_UNLOCK_LEVEL}.`, 'warn');
+    return false;
+  }
+  if (NON_EXCHANGEABLE_ITEMS.has(itemId)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Aerospace end products cannot be traded on the Exchange.`, 'warn');
+    return false;
+  }
+  const count = Math.max(1, Math.floor(qty));
+  const totalCash = round2(count * unitPrice);
+  if (s.simBoosts < BUY_ORDER_BOOST_COST) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need ${BUY_ORDER_BOOST_COST} Sim Boost to post a Buy Order.`, 'bad');
+    return false;
+  }
+  if (s.cash < totalCash) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need $${totalCash.toLocaleString()} cash to escrow Buy Order.`, 'bad');
+    return false;
+  }
+  s.simBoosts -= BUY_ORDER_BOOST_COST;
+  s.cash = round2(s.cash - totalCash);
+  const order: ExchangeOrder = {
+    id: `ORD-${s.nextOrderSeq++}`,
+    type: 'BUY',
+    itemId,
+    quality,
+    quantity: count,
+    unitPrice: round2(unitPrice),
+    feePaid: 0,
+    transportReserved: 0,
+    createdTotalHours: s.totalHours,
+    feeRefundableAtTotalHours: s.totalHours,
+    status: 'OPEN',
+  };
+  s.exchangeOrders.unshift(order);
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Posted Buy Order ${order.id}: ${count} ${RESOURCES[itemId]?.name} @ $${order.unitPrice}.`, 'info');
+  return true;
+}
+
+export function cancelExchangeOrder(s: GameState, orderId: string, cb?: SimCallbacks): void {
+  const ord = s.exchangeOrders.find((o) => o.id === orderId && o.status === 'OPEN');
+  if (!ord) return;
+  ord.status = 'CANCELLED';
+  if (ord.type === 'BUY') {
+    const refund = round2(ord.quantity * ord.unitPrice);
+    s.cash = round2(s.cash + refund);
+    cb?.onToast?.(`Cancelled Buy Order ${ord.id}: refunded $${refund.toLocaleString()}.`, 'info');
+  } else {
+    addInventory(s, ord.itemId, ord.quality, ord.quantity, ord.unitPrice);
+    if (ord.transportReserved > 0) addInventory(s, 'transport', 0, ord.transportReserved, 0.35);
+    const feeReady = s.totalHours >= ord.feeRefundableAtTotalHours;
+    if (feeReady && ord.feePaid > 0) {
+      s.cash = round2(s.cash + ord.feePaid);
+    }
+    cb?.onToast?.(
+      feeReady
+        ? `Cancelled ${ord.id}. Goods & fee refunded.`
+        : `Cancelled ${ord.id}. Goods returned (fee refunds after 48h delay).`,
+      'info'
+    );
+  }
+  cb?.onSfx?.('click');
+}
+
+export function cancelOutgoingContract(s: GameState, contractId: string, cb?: SimCallbacks): void {
+  const idx = s.contracts.findIndex((c) => c.id === contractId && c.status === 'pending_outgoing');
+  if (idx < 0) return;
+  const c = s.contracts[idx];
+  c.status = 'declined';
+  s.contracts.splice(idx, 1);
+  s.contractHistory.unshift(c);
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Cancelled outgoing contract ${c.id}.`, 'info');
+}
+
+// ---------- Aspect 10: Corporate Bonds Actions ----------
+
+export function issueBond(s: GameState, principal: number, cb?: SimCallbacks): boolean {
+  if (s.playerLevel < BONDS_UNLOCK_LEVEL) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Corporate Bonds unlock at Company Level ${BONDS_UNLOCK_LEVEL}.`, 'warn');
+    return false;
+  }
+  const amt = Math.max(5000, Math.round(principal / 5000) * 5000);
+  const maxAllowed = Math.max(0, Math.floor(getBuildingValue(s) * 0.65 / 5000) * 5000);
+  const currentDebt = getBondsSoldTotal(s);
+  if (currentDebt + amt > maxAllowed) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Max total bond issuance based on Building Value is $${maxAllowed.toLocaleString()}.`, 'bad');
+    return false;
+  }
+  const cr = getCreditRating(s);
+  s.issuedBonds.push({
+    id: `BND-${s.nextBondSeq++}`,
+    principal: amt,
+    dailyRatePct: cr.fairRatePct,
+    issuedDay: s.day,
+    maturityCallDay: s.day + 14,
+    ratingAtIssue: cr.rating,
+  });
+  s.cash = round2(s.cash + amt);
+  cb?.onSfx?.('cash');
+  cb?.onToast?.(`Issued $${amt.toLocaleString()} bond at ${cr.fairRatePct}%/day (${cr.rating}).`, 'good');
+  return true;
+}
+
+export function callIssuedBond(s: GameState, bondId: string, cb?: SimCallbacks): boolean {
+  const idx = s.issuedBonds.findIndex((b) => b.id === bondId);
+  if (idx < 0) return false;
+  const b = s.issuedBonds[idx];
+  if (s.day < b.maturityCallDay) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Bond ${b.id} locked until Day ${b.maturityCallDay} (14-day maturity rule).`, 'warn');
+    return false;
+  }
+  if (s.cash < b.principal) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need $${b.principal.toLocaleString()} to call bond ${b.id}.`, 'bad');
+    return false;
+  }
+  s.cash = round2(s.cash - b.principal);
+  s.issuedBonds.splice(idx, 1);
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Called bond ${b.id} (-$${b.principal.toLocaleString()}).`, 'info');
+  return true;
+}
+
+export function buyNpcBond(s: GameState, issuerName: string, principal: number, ratePct: number, rating: CreditRating, cb?: SimCallbacks): boolean {
+  if (s.playerLevel < BONDS_UNLOCK_LEVEL) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Corporate Bonds unlock at Company Level ${BONDS_UNLOCK_LEVEL}.`, 'warn');
+    return false;
+  }
+  const amt = Math.max(5000, Math.round(principal / 5000) * 5000);
+  const nw = getNetWorth(s);
+  const capPct = s.playerLevel >= 21 ? 0.05 : s.playerLevel >= 16 ? 0.03 : 0.01;
+  const maxSingle = Math.max(5000, Math.floor((nw * capPct) / 5000) * 5000);
+  if (amt > maxSingle) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Single-issuer cap at Lv.${s.playerLevel} is ${(capPct * 100).toFixed(0)}% of NW ($${maxSingle.toLocaleString()}).`, 'warn');
+    return false;
+  }
+  if (s.cash < amt) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need $${amt.toLocaleString()} to purchase bond.`, 'bad');
+    return false;
+  }
+  s.cash = round2(s.cash - amt);
+  s.purchasedBonds.push({
+    id: `INV-${s.nextBondSeq++}`,
+    issuerName,
+    principal: amt,
+    dailyRatePct: ratePct,
+    purchasedDay: s.day,
+    rating,
+  });
+  cb?.onSfx?.('contract');
+  cb?.onToast?.(`Purchased $${amt.toLocaleString()} bond from ${issuerName} (${ratePct}%/day).`, 'good');
+  return true;
+}
+
+// ---------- Aspect 11: Sales Office, Restaurant & Recreation Actions ----------
+
+export function startSalesOfficeSearch(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
+  const plot = s.plots[plotIndex];
+  if (!plot || plot.buildingType !== 'sales_offices') return false;
+  if (!plot.salesOffice) {
+    plot.salesOffice = { searching: false, searchHoursElapsed: 0, searchHoursTotal: 47, orders: [] };
+  }
+  if (plot.salesOffice.searching) return false;
+  const wageBurn = Math.round(getEffectiveHourlyWage(s, plot) * 47 * (1 / (1 + getRetailSpeedBonusFraction(s))));
+  if (s.cash < wageBurn) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need $${wageBurn.toLocaleString()} for 47h Sales Office search wages.`, 'bad');
+    return false;
+  }
+  s.cash = round2(s.cash - wageBurn);
+  s.accounting.wagesExpense = round2(s.accounting.wagesExpense + wageBurn);
+  plot.salesOffice.searching = true;
+  plot.salesOffice.searchHoursElapsed = 0;
+  plot.salesOffice.searchHoursTotal = 47;
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Sales Office started 47h search for aerospace orders (-$${wageBurn.toLocaleString()}).`, 'info');
+  return true;
+}
+
+export function deliverSalesOfficeOrder(s: GameState, plotIndex: number, orderId: string, cb?: SimCallbacks): boolean {
+  const plot = s.plots[plotIndex];
+  const so = plot?.salesOffice;
+  if (!plot || !so) return false;
+  const ord = so.orders.find((o) => o.id === orderId && o.status === 'open');
+  if (!ord) return false;
+  const res = consumeInventoryExact(s, ord.itemId, ord.quality, ord.qty);
+  if (!res.ok) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need ${ord.qty} ${RESOURCES[ord.itemId]?.name ?? ord.itemId} (Q${ord.quality}) to deliver.`, 'bad');
+    return false;
+  }
+  const payout = round2(ord.qty * ord.rewardPerUnit);
+  s.cash = round2(s.cash + payout);
+  s.accounting.contractRevenue = round2(s.accounting.contractRevenue + payout);
+  s.dailyRevenue = round2(s.dailyRevenue + payout);
+  s.lifetimeRevenue = round2(s.lifetimeRevenue + payout);
+  ord.status = 'delivered';
+  // Aspect 8: 564 / sales_office_level XP per delivered order
+  const xp = Math.round(564 / Math.max(1, plot.level));
+  grantPlayerXp(s, xp, cb);
+  cb?.onSfx?.('cash');
+  cb?.onToast?.(`Delivered Aerospace order (+$${payout.toLocaleString()}, +${xp} XP)!`, 'good');
+  return true;
+}
+
+export function rejectSalesOfficeOrder(s: GameState, plotIndex: number, orderId: string, cb?: SimCallbacks): void {
+  const so = s.plots[plotIndex]?.salesOffice;
+  if (!so) return;
+  const ord = so.orders.find((o) => o.id === orderId && o.status === 'open');
+  if (ord) {
+    ord.status = 'rejected';
+    cb?.onSfx?.('click');
+  }
+}
+
+export function startRestaurantCycle(
+  s: GameState,
+  plotIndex: number,
+  menuPrice: number,
+  saladItem: ResourceId,
+  mainItem: ResourceId,
+  drinkItem: ResourceId,
+  qualityMode: 'low' | 'high',
+  autoRenew: boolean,
+  cb?: SimCallbacks
+): boolean {
+  const plot = s.plots[plotIndex];
+  if (!plot || plot.buildingType !== 'restaurant') return false;
+  if (!plot.restaurant) {
+    plot.restaurant = {
+      style: 'economy',
+      rating: 0,
+      activeCycle: false,
+      cycleHoursElapsed: 0,
+      cycleHoursTotal: 12,
+      expectedRevenue: 0,
+      lastOccupancyPct: 0,
+      menu: { saladItemId: saladItem, mainItemId: mainItem, drinkItemId: drinkItem, menuPrice: Math.max(60, Math.min(350, menuPrice)), qualityMode, autoRenew },
+    };
+  }
+  const rest = plot.restaurant;
+  if (rest.activeCycle || rest.reconstructingTo) return false;
+  const clampedPrice = Math.max(60, Math.min(350, Math.round(menuPrice)));
+  const seats = (rest.style === 'economy' ? 1000 : 500) * Math.max(1, plot.level);
+  const itemsNeeded = Math.max(1, Math.ceil(seats / 25));
+  for (const id of [saladItem, mainItem, drinkItem]) {
+    if (getStockQty(s, id, 0) < itemsNeeded) {
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Need ${itemsNeeded} ${RESOURCES[id]?.name ?? id} committed to start 12h cycle.`, 'bad');
+      return false;
+    }
+  }
+  // Spoilage rule: commit & consume ALL menu items immediately
+  for (const id of [saladItem, mainItem, drinkItem]) {
+    consumeInventoryAnyQuality(s, id, itemsNeeded);
+  }
+  const wages = Math.round(getEffectiveHourlyWage(s, plot) * 12);
+  s.cash = round2(s.cash - wages);
+  s.accounting.wagesExpense = round2(s.accounting.wagesExpense + wages);
+  rest.menu = { saladItemId: saladItem, mainItemId: mainItem, drinkItemId: drinkItem, menuPrice: clampedPrice, qualityMode, autoRenew };
+  const cmoBoost = 1 + getEffectiveCommunicationSkill(s) * 0.0075; // 0.75% per skill (Dec 2026 Phase 2)
+  const styleBonus = rest.style === 'luxury' ? 1.18 : 1.0;
+  const salesBonus = getRetailSpeedBonusFraction(s) * 0.02;
+  const effRating = Math.min(5, (rest.rating + salesBonus) * cmoBoost * styleBonus + 0.8);
+  const occPct = Math.min(98, Math.max(18, Math.round(78 + effRating * 8 - (clampedPrice - 120) * 0.22)));
+  rest.lastOccupancyPct = occPct;
+  rest.expectedRevenue = round2(seats * (occPct / 100) * clampedPrice * 0.14);
+  rest.activeCycle = true;
+  rest.cycleHoursElapsed = 0;
+  rest.cycleHoursTotal = 12;
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Restaurant open for 12h (non-cancellable). Est. occ: ${occPct}%.`, 'info');
+  return true;
+}
+
+export function reconstructRestaurantStyle(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
+  const plot = s.plots[plotIndex];
+  if (!plot || plot.buildingType !== 'restaurant' || !plot.restaurant) return false;
+  const rest = plot.restaurant;
+  if (rest.activeCycle || rest.reconstructingTo) return false;
+  const target: 'economy' | 'luxury' = rest.style === 'economy' ? 'luxury' : 'economy';
+  const bv = plot.level * 3450 * Math.max(1, BUILDINGS.restaurant?.constructionUnits ?? 4);
+  const cost = Math.round(bv * 0.15); // Dec 7, 2026 update: 15% of BV (was 50%)
+  if (s.cash < cost) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need $${cost.toLocaleString()} (15% of BV) to reconstruct seating.`, 'bad');
+    return false;
+  }
+  s.cash = round2(s.cash - cost);
+  s.accounting.constructionLoss = round2(s.accounting.constructionLoss + cost);
+  rest.reconstructingTo = target;
+  rest.reconstructHoursElapsed = 0;
+  rest.reconstructHoursTotal = Math.max(1, plot.level); // 1h per level
+  cb?.onSfx?.('build');
+  cb?.onToast?.(`Reconstructing restaurant to ${target} (${plot.level}h).`, 'info');
+  return true;
+}
+
+export function toggleRecreationAutoRenew(s: GameState, plotIndex: number, cb?: SimCallbacks): void {
+  const plot = s.plots[plotIndex];
+  if (!plot || !plot.buildingType || !RECREATION_BUILDINGS.has(plot.buildingType)) return;
+  if (!plot.recreation) {
+    plot.recreation = { cycleHoursElapsed: 0, cycleHoursTotal: RECREATION_CYCLE_HOURS, autoRenew: true, active: true };
+  } else {
+    plot.recreation.autoRenew = !plot.recreation.autoRenew;
+  }
+  cb?.onSfx?.('click');
+}
+
+export function trainExecutive(s: GameState, role: ExecutiveRole, cb?: SimCallbacks): boolean {
+  const ex = s.executives[role];
+  if (!ex) return false;
+  if ((ex.trainingsUsed ?? 0) >= EXEC_MAX_TRAININGS) {
+    cb?.onToast?.(`${ex.name} already completed max ${EXEC_MAX_TRAININGS} trainings.`, 'warn');
+    return false;
+  }
+  if ((ex.trainingHoursLeft ?? 0) > 0) return false;
+  if (s.cash < EXEC_TRAINING_COST_USD) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need $${EXEC_TRAINING_COST_USD.toLocaleString()} for executive training.`, 'bad');
+    return false;
+  }
+  s.cash = round2(s.cash - EXEC_TRAINING_COST_USD);
+  s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + EXEC_TRAINING_COST_USD);
+  ex.trainingHoursLeft = EXEC_TRAINING_HOURS;
+  ex.trainingCategory = role;
+  cb?.onSfx?.('research');
+  cb?.onToast?.(`Enrolled ${ex.name} in ${role} seminar (27h, $${EXEC_TRAINING_COST_USD.toLocaleString()}).`, 'info');
+  return true;
+}
+
+export function unlockExtraStaffSlot(s: GameState, cb?: SimCallbacks): boolean {
+  const cost = SIMBOOST_EXTRA_STAFF_SLOTS[s.extraStaffSlots];
+  if (!cost) {
+    cb?.onToast?.('All extra executive staff slots already unlocked.', 'info');
+    return false;
+  }
+  if (s.simBoosts < cost) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need ${cost} Sim Boosts for extra staff slot.`, 'bad');
+    return false;
+  }
+  s.simBoosts -= cost;
+  s.extraStaffSlots += 1;
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Unlocked extra executive staff slot (#${s.extraStaffSlots}).`, 'good');
   return true;
 }
 
@@ -1504,6 +2312,49 @@ export function estimateContractAcceptance(
   }
 }
 
+export function fulfillContractSale(
+  s: GameState,
+  c: B2BContract,
+  cb?: SimCallbacks
+): boolean {
+  if (isInventoryLocked(s, c.itemId, c.quality)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`${RESOURCES[c.itemId]?.name ?? c.itemId} (Q${c.quality}) is locked in Warehouse.`, 'warn');
+    return false;
+  }
+  const total = round2(c.qty * c.unitPrice);
+  const trNeed = getTransportCost(c.itemId, c.qty, true);
+  const trHave = Math.floor(getStockQty(s, 'transport', 0));
+  const missingTr = Math.max(0, trNeed - trHave);
+  const trCost = round2(missingTr * (s.market.transport?.price ?? 0.35));
+
+  const res = consumeInventoryExact(s, c.itemId, c.quality, c.qty);
+  if (!res.ok) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(
+      `Need ${c.qty} ${RESOURCES[c.itemId].name} (Q${c.quality}) in Warehouse to fulfill ${c.id}.`,
+      'bad'
+    );
+    return false;
+  }
+  if (trNeed > 0) {
+    const useStock = Math.min(trNeed, trHave);
+    if (useStock > 0) consumeInventoryAnyQuality(s, 'transport', useStock);
+    if (trCost > 0) {
+      s.cash = round2(s.cash - trCost);
+      s.dailyExpenses = round2(s.dailyExpenses + trCost);
+      s.accounting.transportCosts = round2(s.accounting.transportCosts + trCost);
+    }
+  }
+  s.cash = round2(s.cash + total);
+  s.dailyRevenue = round2(s.dailyRevenue + total);
+  s.lifetimeRevenue = round2(s.lifetimeRevenue + total);
+  s.lifetimeProfit = round2(s.lifetimeProfit + (total - res.costBasis - trCost));
+  s.accounting.contractRevenue = round2(s.accounting.contractRevenue + total);
+  s.accounting.cogs = round2(s.accounting.cogs + res.costBasis);
+  return true;
+}
+
 export function acceptIncomingContract(s: GameState, contractId: string, cb?: SimCallbacks): boolean {
   const idx = s.contracts.findIndex((c) => c.id === contractId && c.status === 'incoming');
   if (idx < 0) return false;
@@ -1512,31 +2363,7 @@ export function acceptIncomingContract(s: GameState, contractId: string, cb?: Si
 
   if (c.direction === 'buy_from_player') {
     const trNeed = getTransportCost(c.itemId, c.qty, true);
-    const res = consumeInventoryExact(s, c.itemId, c.quality, c.qty);
-    if (!res.ok) {
-      cb?.onSfx?.('error');
-      cb?.onToast?.(
-        `Need ${c.qty} ${RESOURCES[c.itemId].name} (Q${c.quality}) in Warehouse to fulfill ${c.id}.`,
-        'bad'
-      );
-      return false;
-    }
-    const trHave = Math.floor(getStockQty(s, 'transport', 0));
-    if (trNeed > 0) {
-      const useStock = Math.min(trNeed, trHave);
-      if (useStock > 0) consumeInventoryAnyQuality(s, 'transport', useStock);
-      const missingTr = Math.max(0, trNeed - trHave);
-      if (missingTr > 0) {
-        const trCost = round2(missingTr * (s.market.transport?.price ?? 0.35));
-        s.cash = round2(s.cash - trCost);
-        s.accounting.transportCosts = round2(s.accounting.transportCosts + trCost);
-      }
-    }
-    s.cash = round2(s.cash + total);
-    s.dailyRevenue = round2(s.dailyRevenue + total);
-    s.lifetimeRevenue = round2(s.lifetimeRevenue + total);
-    s.lifetimeProfit = round2(s.lifetimeProfit + (total - res.costBasis));
-    s.accounting.contractRevenue = round2(s.accounting.contractRevenue + total);
+    if (!fulfillContractSale(s, c, cb)) return false;
     cb?.onToast?.(`Fulfilled B2B ${c.id}: +$${total.toLocaleString()} (0% fee, ${trNeed} tr)!`, 'good');
   } else {
     if (s.cash < total) {
@@ -1545,7 +2372,6 @@ export function acceptIncomingContract(s: GameState, contractId: string, cb?: Si
       return false;
     }
     s.cash = round2(s.cash - total);
-    s.dailyExpenses = round2(s.dailyExpenses + total);
     addInventory(s, c.itemId, c.quality, c.qty, c.unitPrice);
     cb?.onToast?.(`Purchased ${c.qty} ${RESOURCES[c.itemId].name} via B2B ${c.id}!`, 'good');
   }
@@ -1554,6 +2380,7 @@ export function acceptIncomingContract(s: GameState, contractId: string, cb?: Si
   s.contracts.splice(idx, 1);
   s.contractHistory.unshift(c);
   if (s.contractHistory.length > 25) s.contractHistory.pop();
+  s.lastPartnerContractPrice[`${c.partnerId}:${c.itemId}:${c.quality}`] = c.unitPrice;
 
   grantPlayerXp(s, 18, cb);
   cb?.onSfx?.('contract');
@@ -1647,7 +2474,63 @@ function spawnIncomingContract(s: GameState): void {
   s.contracts.push(contract);
 }
 
-// ---------- R&D & Quality (Q0-Q12) ----------
+// ---------- R&D & Quality (Q0-Q12) & Instant Patent Rolling ----------
+
+export function rollPatents(
+  s: GameState,
+  itemId: ResourceId,
+  units: number,
+  cb?: SimCallbacks
+): boolean {
+  const currentQ = s.qualityUnlocks[itemId] ?? 0;
+  if (currentQ >= 12) {
+    cb?.onToast?.(`${RESOURCES[itemId]?.name ?? itemId} is already at maximum Q12.`, 'info');
+    return false;
+  }
+  const reqResearchId = getRequiredResearchItem(itemId);
+  const count = Math.max(1, Math.floor(units));
+  const owned = Math.floor(getStockQty(s, reqResearchId, 0));
+  if (owned < count) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(
+      `Need ${count} ${RESOURCES[reqResearchId]?.name ?? reqResearchId} in Warehouse (produce in Research Lab or buy on Exchange).`,
+      'bad'
+    );
+    return false;
+  }
+  consumeInventoryAnyQuality(s, reqResearchId, count);
+  const prob = getPatentProbability(s);
+  let newPatents = 0;
+  for (let i = 0; i < count; i++) {
+    if (Math.random() < prob) newPatents++;
+  }
+  s.patents[itemId] = (s.patents[itemId] ?? 0) + newPatents;
+  if (newPatents > 0) s.achievements.scientist = true;
+
+  // Check cumulative patent threshold for unlocking higher quality stars
+  let q = currentQ;
+  let totalPatents = s.patents[itemId] ?? 0;
+  let cumulativeReq = 0;
+  for (let lvl = 1; lvl <= 12; lvl++) {
+    cumulativeReq += PATENTS_PER_QUALITY[lvl] ?? 10000;
+    if (totalPatents >= cumulativeReq && q < lvl) {
+      q = lvl;
+    }
+  }
+  const unlocked = q > currentQ;
+  if (unlocked) {
+    s.qualityUnlocks[itemId] = q;
+    grantPlayerXp(s, 35 * q, cb);
+  }
+  cb?.onSfx?.(unlocked || newPatents > 0 ? 'research' : 'click');
+  cb?.onToast?.(
+    unlocked
+      ? `Breakthrough! +${newPatents} patent(s) rolled -> ${RESOURCES[itemId]?.name} unlocked Q${q}!`
+      : `Applied ${count} ${RESOURCES[reqResearchId]?.name}: rolled +${newPatents} patent(s) (${totalPatents} total).`,
+    unlocked ? 'good' : 'info'
+  );
+  return true;
+}
 
 export function startQualityResearch(
   s: GameState,
@@ -1669,25 +2552,29 @@ export function startQualityResearch(
   const costMult = getRdCostMult(s);
   const cashCost = Math.round(base.cash * costMult);
   const rpCost = Math.max(1, Math.round(base.researchPts * costMult));
-  const rpOwned = getTotalResearchPoints(s);
+  const reqResearchId = getRequiredResearchItem(itemId);
+  const rpOwned = Math.floor(getStockQty(s, reqResearchId, 0));
 
   let extraCashForRp = 0;
   let rpToConsume = rpCost;
   if (rpOwned < rpCost) {
     const missing = rpCost - rpOwned;
     rpToConsume = rpOwned;
-    extraCashForRp = Math.round(missing * getSpotPrice(s, 'research', 0) * 1.05);
+    extraCashForRp = Math.round(missing * getSpotPrice(s, reqResearchId, 0) * 1.05);
   }
   const totalCash = cashCost + extraCashForRp;
 
   if (s.cash < totalCash) {
     cb?.onSfx?.('error');
-    cb?.onToast?.(`Need $${totalCash.toLocaleString()} (or build a Research Lab for Research Points).`, 'bad');
+    cb?.onToast?.(
+      `Need $${totalCash.toLocaleString()} (or stock ${RESOURCES[reqResearchId]?.name ?? reqResearchId}).`,
+      'bad'
+    );
     return false;
   }
 
   if (rpToConsume > 0) {
-    consumeAnyResearchPoints(s, rpToConsume);
+    consumeInventoryAnyQuality(s, reqResearchId, rpToConsume);
   }
   s.cash = round2(s.cash - totalCash);
   s.dailyExpenses = round2(s.dailyExpenses + totalCash);
@@ -1699,7 +2586,10 @@ export function startQualityResearch(
     hoursElapsed: 0,
   };
   cb?.onSfx?.('research');
-  cb?.onToast?.(`Started Q${targetQ} R&D for ${RESOURCES[itemId].name}.`, 'info');
+  cb?.onToast?.(
+    `Started Q${targetQ} R&D for ${RESOURCES[itemId].name} (${RESOURCES[reqResearchId]?.name}).`,
+    'info'
+  );
   return true;
 }
 
@@ -1716,8 +2606,18 @@ export function hireExecutive(s: GameState, candidateId: string, cb?: SimCallbac
   }
   s.cash = round2(s.cash - cand.hireCost);
   s.dailyExpenses = round2(s.dailyExpenses + cand.hireCost);
-  s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + cand.hireCost);
-  s.executives[cand.role] = { ...cand, xp: 0, daysEmployed: 0 };
+  s.accounting.recruitingFees = round2(s.accounting.recruitingFees + cand.hireCost);
+  s.executives[cand.role] = {
+    ...cand,
+    skills: cand.skills ?? defaultExecSkills(cand.role, cand.skill),
+    xp: 0,
+    daysEmployed: 0,
+    age: 26 + Math.floor(Math.random() * 14),
+    trainingsUsed: 0,
+    trainingHoursLeft: 0,
+    onStrike: false,
+    strikeDays: 0,
+  };
   s.candidates.splice(idx, 1);
   s.candidates.push({
     ...createExecutiveCandidate(
@@ -1737,9 +2637,13 @@ export function hireExecutive(s: GameState, candidateId: string, cb?: SimCallbac
 export function dismissExecutive(s: GameState, role: ExecutiveRole, cb?: SimCallbacks): void {
   const ex = s.executives[role];
   if (!ex) return;
+  const severance = ex.dailySalary * EXEC_SEVERANCE_DAYS;
+  s.cash = round2(s.cash - severance);
+  s.dailyExpenses = round2(s.dailyExpenses + severance);
+  s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + severance);
   s.executives[role] = null;
   cb?.onSfx?.('click');
-  cb?.onToast?.(`Dismissed ${ex.name} (${role}).`, 'info');
+  cb?.onToast?.(`Dismissed ${ex.name} (${role}). Severance: -$${severance.toLocaleString()}.`, 'info');
 }
 
 export function refreshCandidates(s: GameState, cb?: SimCallbacks): void {
@@ -1751,6 +2655,7 @@ export function refreshCandidates(s: GameState, cb?: SimCallbacks): void {
   }
   s.cash = round2(s.cash - fee);
   s.dailyExpenses = round2(s.dailyExpenses + fee);
+  s.accounting.recruitingFees = round2(s.accounting.recruitingFees + fee);
   s.candidates = createInitialCandidates(s.day + Math.floor(Math.random() * 50) + 2);
   cb?.onSfx?.('click');
   cb?.onToast?.('Executive search complete: 4 new candidates available.', 'info');
@@ -1768,7 +2673,7 @@ function tickMarketHour(s: GameState): void {
     const next = Math.max(r.basePrice * 0.6, Math.min(r.basePrice * 1.55, entry.price + reversion + shock));
     entry.price = round2(next);
     entry.history.push(entry.price);
-    if (entry.history.length > 24) entry.history.shift();
+    if (entry.history.length > 168) entry.history.shift();
     const book = buildOrderBook(
       entry.price,
       Math.max(12, Math.round(600 / Math.sqrt(Math.max(0.25, r.basePrice))))
@@ -1782,45 +2687,87 @@ function tickUtcEventsForHour(s: GameState, hourOfDay: number, cb?: SimCallbacks
   const dayIdx = (s.day - 1) % 7; // 0=Mon, 3=Thu, 4=Fri
 
   if (hourOfDay === 0) {
-    // 00:00 UTC: daily accounting overhead & bond interest checks + abundance decay
+    // 00:00 UTC: daily accounting overhead, bond interest, abundance decay, CV history snapshot
     let upkeep = 0;
     const upkeepMult = getUpkeepMult(s);
     for (const p of s.plots) {
       if (!p.buildingType || !BUILDINGS[p.buildingType]) continue;
       const def = BUILDINGS[p.buildingType];
       upkeep += def.dailyUpkeep * (1 + (p.level - 1) * 0.45) * upkeepMult;
-      // Abundance decays 0.032% per day even when idle (Aspect 4)
       if (def.hasAbundance && typeof p.abundance === 'number') {
         p.abundance = Math.max(0.1, Math.round(p.abundance * (1 - 0.00032) * 1000) / 1000);
       }
     }
-    const totalUpkeep = Math.round(upkeep);
+    const aoInfo = getAccountingOverheadBreakdown(s);
+    const bondInterestPaid = Math.round(s.issuedBonds.reduce((a, b) => a + b.principal * (b.dailyRatePct / 100), 0));
+    const bondInterestEarned = Math.round(s.purchasedBonds.reduce((a, b) => a + b.principal * (b.dailyRatePct / 100), 0));
+    const totalUpkeep = Math.round(upkeep) + aoInfo.dailyFee + bondInterestPaid;
+
     s.accountingYesterday = { ...s.accounting };
     s.accounting = emptyLedger();
-    if (totalUpkeep > 0) {
-      s.cash = round2(s.cash - totalUpkeep);
-      s.accounting.upkeepAndBondInterest = totalUpkeep;
-      cb?.onToast?.(`00:00 UTC: Overhead & upkeep settled (-$${totalUpkeep.toLocaleString()}).`, 'info');
-    }
+    s.lastAccountingOverheadPaid = aoInfo.dailyFee;
     s.dailyRevenue = 0;
     s.dailyExpenses = 0;
+
+    if (bondInterestEarned > 0) {
+      s.cash = round2(s.cash + bondInterestEarned);
+      s.dailyRevenue = round2(s.dailyRevenue + bondInterestEarned);
+      s.accounting.contractRevenue = round2(s.accounting.contractRevenue + bondInterestEarned);
+    }
+    if (totalUpkeep > 0) {
+      if (s.cash >= bondInterestPaid) {
+        s.missedInterestDays = 0;
+      } else if (bondInterestPaid > 0) {
+        s.missedInterestDays += 1;
+        cb?.onToast?.(`Missed bond interest payment! (${s.missedInterestDays}/3 days before liquidation)`, 'bad');
+      }
+      s.cash = round2(s.cash - totalUpkeep);
+      s.dailyExpenses = round2(s.dailyExpenses + totalUpkeep);
+      s.accounting.upkeepAndBondInterest = totalUpkeep;
+      cb?.onToast?.(`00:00 UTC: Overhead & interest settled (-$${totalUpkeep.toLocaleString()}).`, 'info');
+    }
+
+    s.cvHistory.push({ day: s.day, value: getCompanyValue(s) });
+    if (s.cvHistory.length > 30) s.cvHistory.shift();
+
     s.activeSeason = getSeasonForDay(s.day);
     rotateExpiredModifiers(s);
     spawnIncomingContract(s);
   } else if (hourOfDay === 4) {
-    // 04:00 UTC: Executive salaries paid automatically
+    // 04:00 UTC: Executive salaries & strike rule
     let salaries = 0;
     for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
       const ex = s.executives[role];
       if (ex) {
         salaries += ex.dailySalary;
         ex.daysEmployed = (ex.daysEmployed ?? 0) + 1;
+        if (ex.daysEmployed % 2 === 0) ex.age = (ex.age ?? 30) + 1;
       }
     }
     if (salaries > 0) {
-      s.cash = round2(s.cash - salaries);
-      s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + salaries);
-      cb?.onToast?.(`04:00 UTC: Executive salaries paid (-$${Math.round(salaries).toLocaleString()}).`, 'info');
+      if (s.cash >= salaries) {
+        s.cash = round2(s.cash - salaries);
+        s.dailyExpenses = round2(s.dailyExpenses + salaries);
+        s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + salaries);
+        for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
+          const ex = s.executives[role];
+          if (ex) { ex.onStrike = false; ex.strikeDays = 0; }
+        }
+        cb?.onToast?.(`04:00 UTC: Executive salaries paid (-$${Math.round(salaries).toLocaleString()}).`, 'info');
+      } else {
+        for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
+          const ex = s.executives[role];
+          if (ex) {
+            ex.onStrike = true;
+            ex.strikeDays = (ex.strikeDays ?? 0) + 1;
+            if (ex.strikeDays >= 2) {
+              addNews(s, 'BOARD', `${ex.name} Resigned`, `${ex.name} left after 2 consecutive unpaid strike days.`);
+              s.executives[role] = null;
+            }
+          }
+        }
+        cb?.onToast?.(`04:00 UTC: Insufficient cash! Executives went on strike (benefits paused).`, 'bad');
+      }
     }
   } else if (hourOfDay === 8) {
     // 08:00 UTC: Executive retirements check (after 30+ sim days)
@@ -1841,6 +2788,10 @@ function tickUtcEventsForHour(s: GameState, hourOfDay: number, cb?: SimCallbacks
         if (ex.xp >= 100 && ex.skill < 20) {
           ex.xp -= 100;
           ex.skill += 1;
+          if (!ex.skills) ex.skills = defaultExecSkills(role, ex.skill);
+          const skKey: keyof ExecutiveSkills =
+            role === 'COO' ? 'management' : role === 'CFO' ? 'accounting' : role === 'CMO' ? 'communication' : 'science';
+          ex.skills[skKey] += 1;
           cb?.onToast?.(`14:00 UTC: ${ex.name} (${role}) leveled up to Skill Lv.${ex.skill}!`, 'good');
         }
       }
@@ -1855,8 +2806,16 @@ function tickUtcEventsForHour(s: GameState, hourOfDay: number, cb?: SimCallbacks
       s,
       'TIMES',
       `Weekly Times — Day ${s.day} Edition`,
-      `Current Economy: ${meta.label}. Company Net Worth: $${Math.round(getNetWorth(s)).toLocaleString()}. Active AO: ${getEffectiveAoPct(s).toFixed(2)}%. Next Economy Phase roll Friday 15:00 UTC.`
+      `Current Economy: ${meta.label}. Company Value: $${Math.round(getCompanyValue(s)).toLocaleString()}. Active AO: ${getEffectiveAoPct(s).toFixed(2)}%. Credit Rating: ${getCreditRating(s).rating}.`
     );
+  } else if (hourOfDay === 23) {
+    // Aspect 6: 23:30 UTC daily marketSaturation recalc
+    for (const r of RESOURCE_LIST) {
+      if (!r.retailEligible) continue;
+      const cur = s.marketSaturation[r.id] ?? 0.55;
+      const delta = (Math.random() - 0.5) * 0.08 + (s.economyPhase === 'recession' ? 0.03 : s.economyPhase === 'boom' ? -0.03 : 0);
+      s.marketSaturation[r.id] = Math.round(Math.max(0.1, Math.min(2.2, cur + delta)) * 1000) / 1000;
+    }
   }
 }
 
@@ -1897,7 +2856,8 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
     while (order.hoursElapsed >= order.hoursPerBatch && order.batchesDone < order.batchesTotal) {
       order.hoursElapsed -= order.hoursPerBatch;
       order.batchesDone += 1;
-      const producedQty = round2(recipe.outputQty * plot.level);
+      const batchLvl = order.batchLevel ?? plot.level;
+      const producedQty = Math.max(1, Math.round(recipe.outputQty * batchLvl));
       addInventory(s, order.outputId, order.quality, producedQty, order.unitCostEstimate);
       if (order.batchesDone >= order.batchesTotal) {
         const abSpec = ABUNDANCE_SPECS[plot.buildingType];
@@ -1912,12 +2872,18 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
     }
   }
 
-  // 3. Retail Sales
+  // 3. Retail Sales (RETAIL-01: deducts active hourly wages; BUG-10: tracks retail profit & COGS)
   for (const plot of s.plots) {
     if (!plot.buildingType || !plot.retail) continue;
     const def = BUILDINGS[plot.buildingType];
     if (!def?.isRetail) continue;
     const r = plot.retail;
+    const retailWage = round2(getEffectiveHourlyWage(s, plot) * dtHours);
+    if (retailWage > 0) {
+      s.cash = round2(s.cash - retailWage);
+      s.dailyExpenses = round2(s.dailyExpenses + retailWage);
+      s.accounting.wagesExpense = round2(s.accounting.wagesExpense + retailWage);
+    }
     const unitsPerHr = estimateRetailUnitsPerHour(s, plot.level, r.itemId, r.quality, r.unitPrice);
     r.progress += unitsPerHr * dtHours;
     const wholeSold = Math.min(r.qtyRemaining, Math.floor(r.progress));
@@ -1926,10 +2892,13 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
       r.qtyRemaining -= wholeSold;
       r.qtySold += wholeSold;
       const rev = round2(wholeSold * r.unitPrice);
+      const soldCogs = round2((r.unitCostBasis ?? 0) * wholeSold);
       s.cash = round2(s.cash + rev);
       s.dailyRevenue = round2(s.dailyRevenue + rev);
       s.lifetimeRevenue = round2(s.lifetimeRevenue + rev);
+      s.lifetimeProfit = round2(s.lifetimeProfit + (rev - soldCogs));
       s.accounting.retailRevenue = round2(s.accounting.retailRevenue + rev);
+      s.accounting.cogs = round2(s.accounting.cogs + soldCogs);
       if (r.qtyRemaining <= 0) {
         grantPlayerXp(s, Math.max(6, Math.round(r.qtySold * 0.25)), cb);
         cb?.onSfx?.('cash');
@@ -1939,16 +2908,113 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
     }
   }
 
-  // 4. Active R&D Research
+  // 4. Active R&D Research (awards patents + CV per Aspect 7)
   if (s.activeResearch) {
     s.activeResearch.hoursElapsed += dtHours * getRdSpeedMult(s);
     if (s.activeResearch.hoursElapsed >= s.activeResearch.hoursTotal) {
       const done = s.activeResearch;
       s.qualityUnlocks[done.itemId] = done.targetQuality;
+      const gainedPatents = PATENTS_PER_QUALITY[done.targetQuality] ?? 12;
+      s.patents[done.itemId] = (s.patents[done.itemId] ?? 0) + gainedPatents;
+      s.achievements.scientist = true;
       s.activeResearch = null;
       grantPlayerXp(s, 35 * done.targetQuality, cb);
       cb?.onSfx?.('research');
-      cb?.onToast?.(`R&D Breakthrough! ${RESOURCES[done.itemId].name} upgraded to Q${done.targetQuality}!`, 'good');
+      cb?.onToast?.(`R&D Breakthrough! ${RESOURCES[done.itemId].name} Q${done.targetQuality} unlocked (+${gainedPatents.toLocaleString()} patents)!`, 'good');
+    }
+  }
+
+  // 4b. Executive Training, Recreation 7-Day Cycles, Sales Offices & Restaurants
+  for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
+    const ex = s.executives[role];
+    if (ex && (ex.trainingHoursLeft ?? 0) > 0) {
+      ex.trainingHoursLeft = Math.max(0, (ex.trainingHoursLeft ?? 0) - dtHours);
+      if (ex.trainingHoursLeft <= 0) {
+        ex.trainingsUsed = (ex.trainingsUsed ?? 0) + 1;
+        ex.skill = Math.min(25, ex.skill + 1);
+        if (!ex.skills) ex.skills = defaultExecSkills(role, ex.skill);
+        const skKey: keyof ExecutiveSkills =
+          role === 'COO' ? 'management' : role === 'CFO' ? 'accounting' : role === 'CMO' ? 'communication' : 'science';
+        ex.skills[skKey] += 1;
+        cb?.onToast?.(`${ex.name} (${role}) finished training! Skill Lv.${ex.skill}.`, 'good');
+      }
+    }
+  }
+
+  for (const plot of s.plots) {
+    if (!plot.buildingType) continue;
+    // Recreation 7-day cycle (120 XP/hr = 20,160 XP payout at end of 168h)
+    if (RECREATION_BUILDINGS.has(plot.buildingType)) {
+      if (!plot.recreation) {
+        plot.recreation = { cycleHoursElapsed: 0, cycleHoursTotal: RECREATION_CYCLE_HOURS, autoRenew: true, active: true };
+      }
+      if (plot.recreation.active) {
+        plot.recreation.cycleHoursElapsed += dtHours;
+        if (plot.recreation.cycleHoursElapsed >= plot.recreation.cycleHoursTotal) {
+          grantPlayerXp(s, RECREATION_XP_PER_HOUR * RECREATION_CYCLE_HOURS, cb);
+          cb?.onToast?.(`${BUILDINGS[plot.buildingType]?.name} completed 7-day cycle (+20,160 XP)!`, 'good');
+          if (plot.recreation.autoRenew && s.simBoosts >= RECREATION_UPKEEP_BOOSTS) {
+            s.simBoosts -= RECREATION_UPKEEP_BOOSTS;
+            plot.recreation.cycleHoursElapsed = 0;
+          } else {
+            plot.recreation.active = false;
+            plot.recreation.cycleHoursElapsed = 0;
+          }
+        }
+      }
+    }
+    // Sales Office 47h search
+    if (plot.buildingType === 'sales_offices' && plot.salesOffice?.searching) {
+      plot.salesOffice.searchHoursElapsed += dtHours;
+      if (plot.salesOffice.searchHoursElapsed >= plot.salesOffice.searchHoursTotal) {
+        plot.salesOffice.searching = false;
+        plot.salesOffice.searchHoursElapsed = 0;
+        const slots = Math.max(1, plot.level);
+        const orders = Array.from({ length: slots }, (_, idx) => {
+          const itemId = SALES_OFFICE_PRODUCTS[(Math.floor(Math.random() * SALES_OFFICE_PRODUCTS.length) + idx) % SALES_OFFICE_PRODUCTS.length];
+          const q = Math.floor(Math.random() * 4);
+          const spot = getSpotPrice(s, itemId, q);
+          return {
+            id: `SO-${s.nextOrderSeq++}`,
+            itemId,
+            quality: q,
+            qty: 1 + Math.floor(Math.random() * 3),
+            rewardPerUnit: round2(spot * (1.12 + q * 0.05)),
+            status: 'open' as const,
+          };
+        });
+        plot.salesOffice.orders = orders;
+        cb?.onSfx?.('contract');
+        cb?.onToast?.(`Sales Office found ${orders.length} aerospace order(s)!`, 'good');
+      }
+    }
+    // Restaurant 12h cycle & seating reconstruction
+    if (plot.buildingType === 'restaurant' && plot.restaurant) {
+      const rest = plot.restaurant;
+      if (rest.reconstructingTo) {
+        rest.reconstructHoursElapsed = (rest.reconstructHoursElapsed ?? 0) + dtHours;
+        if (rest.reconstructHoursElapsed >= (rest.reconstructHoursTotal ?? 1)) {
+          rest.style = rest.reconstructingTo;
+          rest.reconstructingTo = null;
+          rest.reconstructHoursElapsed = 0;
+          cb?.onToast?.(`Restaurant converted to ${rest.style} seating!`, 'good');
+        }
+      } else if (rest.activeCycle) {
+        rest.cycleHoursElapsed += dtHours;
+        if (rest.cycleHoursElapsed >= rest.cycleHoursTotal) {
+          const rev = rest.expectedRevenue;
+          s.cash = round2(s.cash + rev);
+          s.dailyRevenue = round2(s.dailyRevenue + rev);
+          s.lifetimeRevenue = round2(s.lifetimeRevenue + rev);
+          s.accounting.retailRevenue = round2(s.accounting.retailRevenue + rev);
+          rest.rating = round2(Math.min(5, rest.rating + 0.08));
+          rest.activeCycle = false;
+          rest.cycleHoursElapsed = 0;
+          grantPlayerXp(s, 144, cb);
+          cb?.onSfx?.('cash');
+          cb?.onToast?.(`Restaurant 12h cycle closed: +$${rev.toLocaleString()} (Rating ${rest.rating.toFixed(2)})!`, 'good');
+        }
+      }
     }
   }
 
@@ -1962,26 +3028,19 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
       if (accepted) {
         const total = round2(c.qty * c.unitPrice);
         if (c.direction === 'buy_from_player') {
-          const res = consumeInventoryExact(s, c.itemId, c.quality, c.qty);
-          if (res.ok) {
-            s.cash = round2(s.cash + total);
-            s.dailyRevenue = round2(s.dailyRevenue + total);
-            s.lifetimeRevenue = round2(s.lifetimeRevenue + total);
-            s.lifetimeProfit = round2(s.lifetimeProfit + (total - res.costBasis));
-            s.accounting.contractRevenue = round2(s.accounting.contractRevenue + total);
+          if (fulfillContractSale(s, c, cb)) {
             c.status = 'completed';
             grantPlayerXp(s, 18, cb);
             cb?.onSfx?.('contract');
-            cb?.onToast?.(`Partner accepted ${c.id}! +$${total.toLocaleString()}.`, 'good');
+            cb?.onToast?.(`Partner accepted ${c.id}! +$${total.toLocaleString()} (50% transport applied).`, 'good');
             checkOnboarding(s, 'signedContract', cb);
           } else {
             c.status = 'expired';
-            cb?.onToast?.(`Offer ${c.id} failed: warehouse stock no longer available.`, 'warn');
+            cb?.onToast?.(`Offer ${c.id} failed: warehouse stock unavailable.`, 'warn');
           }
         } else {
           if (s.cash >= total) {
             s.cash = round2(s.cash - total);
-            s.dailyExpenses = round2(s.dailyExpenses + total);
             addInventory(s, c.itemId, c.quality, c.qty, c.unitPrice);
             c.status = 'completed';
             cb?.onSfx?.('contract');
@@ -2019,6 +3078,33 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
       tickUtcEventsForHour(s, hr, cb);
     }
   }
+}
+
+// TIME-01: Catch up offline / backgrounded real-world wall-clock time in safe chunks
+export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
+  const nowMs = Date.now();
+  const prevMs = Number.isFinite(s.lastRealTimestampMs) ? s.lastRealTimestampMs : nowMs;
+  const elapsedSec = Math.min(7 * 86400, Math.max(0, (nowMs - prevMs) / 1000));
+  s.lastRealTimestampMs = nowMs;
+  if (s.screen !== 'playing' || elapsedSec < 1) return 0;
+
+  let remaining = elapsedSec;
+  const chunkSec = 300; // 5-minute steps ensure hourly & UTC events fire in exact order
+  while (remaining > 0) {
+    const step = Math.min(chunkSec, remaining);
+    stepSimulation(s, step, elapsedSec > 3600 ? undefined : cb);
+    remaining -= step;
+  }
+  if (elapsedSec >= 60) {
+    const mins = Math.round(elapsedSec / 60);
+    cb?.onToast?.(
+      mins >= 60
+        ? `Offline progress caught up (${(mins / 60).toFixed(1)}h real time).`
+        : `Offline progress caught up (${mins}m real time).`,
+      'info'
+    );
+  }
+  return elapsedSec;
 }
 
 function fmtShort(n: number): string {

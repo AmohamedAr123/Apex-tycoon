@@ -111,6 +111,7 @@ export interface ProductionOrder {
   hoursPerBatch: number;
   unitCostEstimate: number;
   upfrontWagesPaid?: number;
+  batchLevel?: number;
 }
 
 export interface RetailOrder {
@@ -120,6 +121,53 @@ export interface RetailOrder {
   qtySold: number;
   unitPrice: number;
   progress: number;
+  unitCostBasis?: number;
+}
+
+export interface SalesOfficeOrder {
+  id: string;
+  itemId: ResourceId;
+  quality: number;
+  qty: number;
+  rewardPerUnit: number;
+  status: 'open' | 'delivered' | 'rejected';
+}
+
+export interface SalesOfficeState {
+  searching: boolean;
+  searchHoursElapsed: number;
+  searchHoursTotal: number;
+  orders: SalesOfficeOrder[];
+}
+
+export interface RestaurantMenuConfig {
+  saladItemId: ResourceId;
+  mainItemId: ResourceId;
+  drinkItemId: ResourceId;
+  menuPrice: number; // 60..350
+  qualityMode: 'low' | 'high';
+  autoRenew: boolean;
+}
+
+export interface RestaurantState {
+  style: 'economy' | 'luxury';
+  rating: number; // starts at 0
+  activeCycle: boolean;
+  cycleHoursElapsed: number;
+  cycleHoursTotal: number; // 12h
+  expectedRevenue: number;
+  lastOccupancyPct: number;
+  menu: RestaurantMenuConfig;
+  reconstructingTo?: 'economy' | 'luxury' | null;
+  reconstructHoursElapsed?: number;
+  reconstructHoursTotal?: number;
+}
+
+export interface RecreationState {
+  cycleHoursElapsed: number;
+  cycleHoursTotal: number; // 168h (7 days)
+  autoRenew: boolean;
+  active: boolean;
 }
 
 export interface PlotState {
@@ -128,10 +176,15 @@ export interface PlotState {
   customName?: string | null;
   level: number;
   hasRobots?: boolean;
+  robotsInstalled?: boolean;
   abundance?: number | null; // 0.10..1.00 for Mine/Quarry/Oil Rig
   construction?: ConstructionJob | null;
   production: ProductionOrder | null;
   retail: RetailOrder | null;
+  salesOffice?: SalesOfficeState | null;
+  restaurant?: RestaurantState | null;
+  recreation?: RecreationState | null;
+  seasonalLockedLevel?: number | null;
 }
 
 export interface InventoryLot {
@@ -199,16 +252,82 @@ export interface ActiveResearch {
 
 export type ExecutiveRole = 'COO' | 'CFO' | 'CMO' | 'CTO';
 
+export interface ExecutiveSkills {
+  management: number;
+  accounting: number;
+  communication: number;
+  science: number;
+}
+
 export interface Executive {
   id: string;
   name: string;
   role: ExecutiveRole;
-  skill: number; // 1..20 (management/role skill points)
+  skill: number; // primary skill level (kept in sync for convenience)
+  skills?: ExecutiveSkills;
   dailySalary: number;
   hireCost: number;
   bio: string;
   xp?: number;
   daysEmployed?: number;
+  age?: number;
+  trainingsUsed?: number; // max 20
+  trainingHoursLeft?: number;
+  trainingCategory?: ExecutiveRole | 'wide' | null;
+  onStrike?: boolean;
+  strikeDays?: number;
+  isApprentice?: boolean;
+  apprenticeRole?: ExecutiveRole | null;
+}
+
+export interface ExchangeOrder {
+  id: string;
+  type: 'SELL' | 'BUY';
+  itemId: ResourceId;
+  quality: number;
+  quantity: number;
+  unitPrice: number;
+  feePaid: number;
+  transportReserved: number;
+  createdTotalHours: number;
+  feeRefundableAtTotalHours: number;
+  status: 'OPEN' | 'CANCELLED' | 'FILLED';
+}
+
+export type CreditRating =
+  | 'AAA' | 'AA+' | 'AA' | 'AA-'
+  | 'A+' | 'A' | 'A-'
+  | 'BBB+' | 'BBB' | 'BBB-'
+  | 'BB+' | 'BB' | 'BB-'
+  | 'B+' | 'B' | 'B-'
+  | 'C' | 'D';
+
+export interface IssuedBond {
+  id: string;
+  principal: number;
+  dailyRatePct: number; // 0.5..2.0
+  issuedDay: number;
+  maturityCallDay: number; // issuedDay + 14
+  ratingAtIssue: CreditRating;
+}
+
+export interface PurchasedBond {
+  id: string;
+  issuerName: string;
+  principal: number;
+  dailyRatePct: number;
+  purchasedDay: number;
+  rating: CreditRating;
+}
+
+export interface CompanyValuePoint {
+  day: number;
+  value: number;
+}
+
+export interface AchievementsState {
+  scientist: boolean;
+  knowItAll: boolean;
 }
 
 export interface AccountingLedger {
@@ -222,6 +341,8 @@ export interface AccountingLedger {
   executiveSalaries: number;
   upkeepAndBondInterest: number;
   rdExpense: number;
+  cogs: number;
+  recruitingFees: number;
 }
 
 export interface NewsEntry {
@@ -258,7 +379,7 @@ export type TabId =
   | 'encyclopedia'
   | 'chat';
 
-export type HqSubTab = 'overview' | 'accounting' | 'rd' | 'economy';
+export type HqSubTab = 'overview' | 'accounting' | 'bonds' | 'rd' | 'economy';
 
 export interface GameState {
   schemaVersion: number;
@@ -303,6 +424,23 @@ export interface GameState {
   nextContractSeq: number;
   nextNewsSeq: number;
   notificationsRead: number;
+  // Aspects 5–11 persistent fields
+  exchangeOrders: ExchangeOrder[];
+  marketSaturation: Record<ResourceId, number>;
+  patents: Record<ResourceId, number>;
+  achievements: AchievementsState;
+  issuedBonds: IssuedBond[];
+  purchasedBonds: PurchasedBond[];
+  missedInterestDays: number;
+  extraStaffSlots: number;
+  apprentices: Executive[];
+  cvHistory: CompanyValuePoint[];
+  lastPartnerContractPrice: Record<string, number>; // `${partnerId}:${itemId}:${quality}` -> price
+  nextOrderSeq: number;
+  nextBondSeq: number;
+  lastAccountingOverheadPaid: number;
+  lastRealTimestampMs: number;
+  lockedInventoryKeys: Record<string, boolean>;
 }
 
 export interface GameHandle {

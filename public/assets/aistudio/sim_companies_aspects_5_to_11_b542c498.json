@@ -1,0 +1,1004 @@
+{
+  "schema_version": "1.0.0",
+  "project": "Sim Companies Clean-Room Architecture (Complete Engine Spec: Aspects 5–11)",
+  "included_aspects": [
+    "Aspect 5 — Market Exchange, Contracts & Pricing",
+    "Aspect 6 — Retail Engine (Standard & Seasonal Stores)",
+    "Aspect 7 — Research, Patents & Quality (Q0–Q12)",
+    "Aspect 8 — Progression, XP, Bonuses & Recreation",
+    "Aspect 9 — Executives & Academy",
+    "Aspect 10 — Accounting, Bonds & Valuation (CV / EVA)",
+    "Aspect 11 — Specialized End-Game: Sales Offices, Aerospace & Restaurants"
+  ],
+  "verified_date": "2026-12-25",
+  "sources": [
+    "https://www.simcompanies.com/articles/change-log/",
+    "https://www.simcompanies.com/library/0/newspaper/137/",
+    "https://www.simcompanies.com/library/0/newspaper/138/",
+    "https://www.simcompanies.com/library/0/newspaper/139/",
+    "https://www.simcompanies.com/library/0/newspaper/291/",
+    "https://www.simcompanies.com/library/0/newspaper/361/",
+    "https://www.simcompanies.com/library/0/newspaper/377/",
+    "https://www.simcompanies.com/library/0/newspaper/93/",
+    "https://www.simcompanies.com/pages/aerospace/",
+    "https://www.simcompanies.com/pages/bonds-guide/",
+    "https://www.simcompanies.com/pages/economy-model/",
+    "https://www.simcompanies.com/pages/executives-guide/",
+    "https://www.simcompanies.com/pages/faq/",
+    "https://www.simcompanies.com/pages/guide-for-beginners/",
+    "https://www.simcompanies.com/pages/leveling/",
+    "https://www.simcompanies.com/pages/research-guide/",
+    "https://www.simcompanies.com/pages/restaurant-guide/"
+  ],
+  "aspect_5_market_exchange_contracts_and_pricing": {
+    "overview": "Defines global Exchange order book trading, direct player-to-player Contracts, transport unit rules, market fee accounting, order priority sorting, and buy orders.",
+    "exchange_rules": {
+      "market_fee_rate": 0.03,
+      "market_fee_note": "Default 3% fee on gross selling price (tunable by economy/game config). Charged when order is posted/sold.",
+      "cancel_refund_policy": {
+        "order_modifiable": false,
+        "must_cancel_to_change": true,
+        "market_fee_refund_delay_hours": 48,
+        "note": "Unpaid/held market fee on a cancelled sell order is refunded only after 48 hours from posting. Cancelled buy orders refund cash in full."
+      },
+      "transport_units_multiplier": 1.0,
+      "transport_note": "Exchange sales require 100% of the item's transport_units per unit (e.g., Power and Research require 0 transport units; physical goods require their defined transport count).",
+      "non_exchangeable_items": [
+        "Aerospace end products (sold via Sales Offices or direct contracts, not the global Exchange)"
+      ],
+      "order_book_priority": [
+        {
+          "order": 1,
+          "field": "price",
+          "direction": "ASC",
+          "rule": "Lower price appears first."
+        },
+        {
+          "order": 2,
+          "field": "quality",
+          "direction": "DESC",
+          "rule": "Higher quality breaks price ties."
+        },
+        {
+          "order": 3,
+          "field": "timestamp",
+          "direction": "ASC",
+          "rule": "Older listing breaks price + quality ties (FIFO)."
+        }
+      ],
+      "buy_orders": {
+        "unlock_company_level": 25,
+        "posting_cost_sim_boosts": 1,
+        "matching_rule": "Stays open until a new sell order is posted at the same price or lower, or until cancelled (cash refunded in full)."
+      },
+      "price_limits": {
+        "rule": "Exchange and contract prices are constrained relative to reference prices (updated periodically; changelog Nov 23, 2026 notes updated market/contract price limit restrictions).",
+        "implementation_note": "Store per-resource reference_price and enforce configurable [min_multiplier, max_multiplier] bounds in simulation config."
+      }
+    },
+    "contract_rules": {
+      "unlock_company_level": 5,
+      "market_fee_rate": 0.0,
+      "transport_units_multiplier": 0.5,
+      "transport_note": "Contracts require half (50%) as many transport units as the Exchange and charge 0% market fee.",
+      "acceptance_flow": [
+        "Sender selects recipient company, resource, quality, quantity, and unit price.",
+        "Resources and half transport units are escrowed when sent.",
+        "Recipient must accept before cash is credited to the sender.",
+        "Either party can cancel an unaccepted contract; all escrowed resources and transport units are returned."
+      ],
+      "price_comparison_colors": {
+        "red": "Higher price than last accepted contract from that same company.",
+        "green": "Lower price than last accepted contract from that same company.",
+        "black": "Same price as last accepted contract from that same company."
+      },
+      "buy_sell_tags_expiry_days": 7
+    },
+    "formulas": {
+      "exchange_profit_per_unit": "selling_price - sourcing_cost - (transport_units * transport_unit_cost) - (selling_price * market_fee_rate)",
+      "exchange_target_asking_price": "(desired_profit_per_unit + sourcing_cost + transport_units * transport_unit_cost) / (1 - market_fee_rate)",
+      "contract_profit_per_unit": "selling_price - sourcing_cost - (0.5 * transport_units * transport_unit_cost)",
+      "contract_target_price": "desired_profit_per_unit + sourcing_cost + (0.5 * transport_units * transport_unit_cost)",
+      "break_even_exchange_price": "(sourcing_cost + transport_units * transport_unit_cost) / (1 - market_fee_rate)",
+      "break_even_contract_price": "sourcing_cost + (0.5 * transport_units * transport_unit_cost)"
+    },
+    "data_model": {
+      "exchange_order": {
+        "id": "string",
+        "type": "SELL | BUY",
+        "seller_or_buyer_id": "string",
+        "resource_id": "number",
+        "quality": "number (0..12)",
+        "quantity": "number",
+        "unit_price": "number",
+        "fee_paid": "number",
+        "transport_units_reserved": "number",
+        "created_at": "ISO timestamp",
+        "fee_refundable_at": "ISO timestamp (created_at + 48h)"
+      },
+      "contract": {
+        "id": "string",
+        "sender_id": "string",
+        "recipient_id": "string",
+        "resource_id": "number",
+        "quality": "number (0..12)",
+        "quantity": "number",
+        "unit_price": "number",
+        "transport_units_reserved": "number",
+        "status": "PENDING | ACCEPTED | CANCELLED | DECLINED",
+        "created_at": "ISO timestamp"
+      }
+    }
+  },
+  "aspect_6_retail_engine_standard_and_seasonal_stores": {
+    "overview": "Models consumer demand in retail buildings (Grocery Store, Hardware Store, Fashion Store, Electronics Store, Car Dealership, Gas Station, and Seasonal Markets) using a daily-updated saturation curve, quality adjustment, sales speed bonuses, store levels, and wage burn during active sales.",
+    "daily_reset": {
+      "market_saturation_recalc_utc": "23:30",
+      "description": "Once daily at 23:30 UTC, total economy-wide retail volume per product updates marketSaturation (S) for the next day. Higher S = lower demand (slower sales). Lower S = higher demand (faster sales).",
+      "minimum_saturation": 0.1,
+      "maximum_saturation": null
+    },
+    "retail_modeling_equation": {
+      "general_form": "seconds_for_amount = (Math.pow(price * A + (-C + (effective_saturation - 0.5) / B), 2.0) * D + E) * amount",
+      "variables": {
+        "price": "Player-entered retail unit price ($).",
+        "A": "Price sensitivity factor (determines curve steepness).",
+        "B": "Saturation-to-price shift divisor (closer to 0 shifts curve further).",
+        "C": "Base price offset (positive constant subtracted inside the squared term).",
+        "D": "Quadratic multiplier on seconds.",
+        "E": "Baseline minimum seconds per unit (vertical Y-axis shift).",
+        "S": "Raw marketSaturation from economy engine (>= 0.1)."
+      },
+      "example_smartphones_constants": {
+        "resource_id": 24,
+        "A": 1.101282,
+        "B": 0.013748,
+        "C": 705.174461,
+        "D": 0.05348,
+        "E": 1139.813186,
+        "sample_S": 0.6127891632141587,
+        "sample_price": 750,
+        "sample_Q0_seconds_per_unit": 2029.65,
+        "sample_Q0_units_per_hour_level_1": 1.7737
+      },
+      "quality_adjustment": {
+        "saturation_reduction_per_quality": 0.24,
+        "max_saturation_reduction": 0.38,
+        "formula": "effective_saturation = S - Math.min(0.38, quality * 0.24)",
+        "note": "Higher quality lowers effective saturation (increasing selling speed). Based on Sim Companies Times #139. Note: Dec 18, 2026 changelog also smoothed selling times when prices are very close to modeled production cost (very low-margin sales may take longer)."
+      },
+      "sales_speed_bonus_and_level_scaling": {
+        "units_per_hour_per_level": "(3600 / seconds_per_unit) * (1 + sales_bonus_fraction)",
+        "total_units_per_hour": "units_per_hour_per_level * store_level",
+        "sales_bonus_sources": [
+          "Recreation buildings (e.g., Park/Castle/Lake bonus)",
+          "CMO executive skill (communication_skill / 3 as % sales speed increase in primary CMO slot; 1/4th in other primary slots)"
+        ]
+      }
+    },
+    "profitability_formulas": {
+      "retail_wages_per_hour": "base_building_hourly_wage * store_level * (1 + admin_overhead_fraction)",
+      "net_profit_per_hour": "(retail_price - sourcing_cost) * total_units_per_hour - retail_wages_per_hour",
+      "net_profit_per_unit": "(retail_price - sourcing_cost) - (retail_wages_per_hour / total_units_per_hour)",
+      "optimization_goal": "Maximize net_profit_per_hour (not profit_per_unit), because employees continue earning wages while the store is busy selling each unit."
+    },
+    "seasonal_stores": {
+      "examples": [
+        {
+          "building": "Xmas Market",
+          "season": "Christmas / Holidays",
+          "notes": "Updated graphics & animations (Nov–Dec 2026)."
+        },
+        {
+          "building": "Spring Market",
+          "season": "Easter / Spring",
+          "notes": "Added March 19, 2026; retails Easter Bunnies (moved from Grocery Store) and Cream Eggs."
+        },
+        {
+          "building": "Halloween Market",
+          "season": "Halloween",
+          "notes": "Updated Oct 10, 2026."
+        }
+      ],
+      "level_scaling_rule": {
+        "since": "2025-12-01",
+        "formula": "seasonal_market_level = Math.floor(company_level / 5)",
+        "locked_during_season": true,
+        "early_access_exception": "Companies at level 2–4 receive early access at level 1.",
+        "note": "Level is fixed for the entire duration of the season and does not auto-upgrade if the company levels up mid-season."
+      }
+    },
+    "data_model": {
+      "retail_curve_params": {
+        "resource_id": "number",
+        "A": "number",
+        "B": "number",
+        "C": "number",
+        "D": "number",
+        "E": "number",
+        "market_saturation": "number",
+        "avg_retail_price": "number"
+      },
+      "active_retail_job": {
+        "building_id": "string",
+        "resource_id": "number",
+        "quality": "number",
+        "quantity": "number",
+        "unit_price": "number",
+        "started_at": "ISO timestamp",
+        "ends_at": "ISO timestamp",
+        "hourly_wage_rate": "number",
+        "sourcing_cost_per_unit": "number"
+      }
+    }
+  },
+  "aspect_7_research_patents_and_quality": {
+    "overview": "Controls unlocking higher product quality (Q0 to Q12) by consuming research units to roll for patents, improving retail selling speed and Company Value (CV).",
+    "unlock_requirements": {
+      "min_company_level": 10,
+      "default_producible_quality": 0,
+      "max_quality_level": 12
+    },
+    "patent_conversion_mechanics": {
+      "current_rules_effective": "2025-07-24 (Issue #361) & confirmed in official Research Guide (2026-09-23)",
+      "base_patent_probability": 0.0625,
+      "legacy_patent_probability_pre_rebalance": 0.125,
+      "expected_research_per_patent_base": 16,
+      "cto_conversion_formula": "patent_probability = 0.0625 * (1 + effective_science_skill * 0.01)  // i.e., +0.0625% per effective science skill point",
+      "cto_production_bonuses": {
+        "research_lab_speed_bonus_per_science_point": 0.02,
+        "rocket_launch_research_bonus_per_science_point": 0.02,
+        "non_primary_slot_multiplier": 0.25
+      },
+      "expected_units_formula": "patents_needed / patent_probability",
+      "expected_cost_formula": "expected_units * research_unit_price"
+    },
+    "patents_required_per_quality_level": [
+      {
+        "target_quality": 1,
+        "patents_needed": 12,
+        "cumulative_patents": 12,
+        "expected_units_base_no_cto": 192
+      },
+      {
+        "target_quality": 2,
+        "patents_needed": 50,
+        "cumulative_patents": 62,
+        "expected_units_base_no_cto": 800
+      },
+      {
+        "target_quality": 3,
+        "patents_needed": 500,
+        "cumulative_patents": 562,
+        "expected_units_base_no_cto": 8000
+      },
+      {
+        "target_quality": 4,
+        "patents_needed": 2000,
+        "cumulative_patents": 2562,
+        "expected_units_base_no_cto": 32000
+      },
+      {
+        "target_quality": 5,
+        "patents_needed": 5000,
+        "cumulative_patents": 7562,
+        "expected_units_base_no_cto": 80000
+      },
+      {
+        "target_quality": 6,
+        "patents_needed": 10000,
+        "cumulative_patents": 17562,
+        "expected_units_base_no_cto": 160000
+      },
+      {
+        "target_quality": 7,
+        "patents_needed": 10000,
+        "cumulative_patents": 27562,
+        "expected_units_base_no_cto": 160000
+      },
+      {
+        "target_quality": 8,
+        "patents_needed": 10000,
+        "cumulative_patents": 37562,
+        "expected_units_base_no_cto": 160000
+      },
+      {
+        "target_quality": 9,
+        "patents_needed": 10000,
+        "cumulative_patents": 47562,
+        "expected_units_base_no_cto": 160000
+      },
+      {
+        "target_quality": 10,
+        "patents_needed": 10000,
+        "cumulative_patents": 57562,
+        "expected_units_base_no_cto": 160000
+      },
+      {
+        "target_quality": 11,
+        "patents_needed": 50000,
+        "cumulative_patents": 107562,
+        "expected_units_base_no_cto": 800000
+      },
+      {
+        "target_quality": 12,
+        "patents_needed": 50000,
+        "cumulative_patents": 157562,
+        "expected_units_base_no_cto": 800000
+      }
+    ],
+    "research_types_and_patent_cv_values": [
+      {
+        "research_type": "Plant",
+        "cv_value_per_patent": 1368
+      },
+      {
+        "research_type": "Energy",
+        "cv_value_per_patent": 2160
+      },
+      {
+        "research_type": "Mining",
+        "cv_value_per_patent": 2160
+      },
+      {
+        "research_type": "Electronics",
+        "cv_value_per_patent": 2592
+      },
+      {
+        "research_type": "Breeding",
+        "cv_value_per_patent": 1584
+      },
+      {
+        "research_type": "Chemistry",
+        "cv_value_per_patent": 1296
+      },
+      {
+        "research_type": "Software",
+        "cv_value_per_patent": 1260
+      },
+      {
+        "research_type": "Automotive",
+        "cv_value_per_patent": 1440
+      },
+      {
+        "research_type": "Fashion",
+        "cv_value_per_patent": 720
+      },
+      {
+        "research_type": "Aerospace",
+        "cv_value_per_patent": 2440.8
+      },
+      {
+        "research_type": "Materials",
+        "cv_value_per_patent": 1800
+      },
+      {
+        "research_type": "Recipes",
+        "cv_value_per_patent": 1728
+      }
+    ],
+    "input_quality_cap_rule": {
+      "rule": "output_quality = Math.min(researched_quality, min_input_quality + 1)",
+      "description": "A manufactured product cannot exceed the quality of its lowest-quality input resource plus 1. Raw resources with no inputs (or Q0 inputs) can always produce up to the company's researched quality capped at Q1 when using Q0 inputs.",
+      "examples": [
+        "Q1 output requires Q0+ inputs (no research needed on inputs).",
+        "Q3 Petrol requires researched Q3 Petrol AND Q2+ Crude Oil, Q2+ Ethanol, Q2+ Power.",
+        "Q3 Fabric requires Q2+ Cotton and Q2+ Power; Q2 Cotton requires Q1+ Water and Q1+ Seeds."
+      ],
+      "selection_behavior": "Game always produces the highest quality possible automatically based on researched quality and available inputs."
+    },
+    "achievements": [
+      {
+        "name": "Scientist",
+        "condition": "Researching an individual item of any category to a new quality level."
+      },
+      {
+        "name": "Know-it-all",
+        "condition": "Researching all non-seasonal items to a new quality level (up to Q4)."
+      }
+    ]
+  },
+  "aspect_8_progression_xp_bonuses_and_recreation": {
+    "overview": "Defines company level progression, XP generation from operations/construction/upgrades/recreation/sales offices, building slot unlocks, Sim Boost economics, and recreational buildings.",
+    "xp_generation_rules": {
+      "active_production_or_retail_building": {
+        "xp_per_hour": 12,
+        "idle_buildings_gain_xp": false,
+        "note": "Scaled by number of active buildings (e.g., 5 active buildings = 60 XP/hr)."
+      },
+      "new_construction": {
+        "xp_per_hour_approx": 36.5,
+        "note": "Fluctuates slightly due to rounding."
+      },
+      "building_upgrade": {
+        "formula": "36 * upgrade_hours"
+      },
+      "prospecting_abundance_buildings": [
+        {
+          "building": "Quarry",
+          "build_hours": 3,
+          "prospecting_xp": 110,
+          "normal_building_xp_same_time": 36,
+          "bonus_diff": 74
+        },
+        {
+          "building": "Mine",
+          "build_hours": 4,
+          "prospecting_xp": 146,
+          "normal_building_xp_same_time": 48,
+          "bonus_diff": 98
+        },
+        {
+          "building": "Oil Rig",
+          "build_hours": 4,
+          "prospecting_xp": 146,
+          "normal_building_xp_same_time": 48,
+          "bonus_diff": 98
+        }
+      ],
+      "recreation_buildings": {
+        "buildings": [
+          "Park",
+          "Lake",
+          "Castle"
+        ],
+        "xp_per_hour": 120,
+        "xp_per_7_day_cycle": 20160,
+        "payout_timing": "Awarded only after the full 7-day cycle completes.",
+        "level_1_2_3_same_xp": true,
+        "upkeep_sim_boosts_per_week": 40,
+        "auto_renew_supported": true,
+        "reposition_queue_rule": "Since May 22, 2026, recreational buildings in the reposition queue do NOT contribute to production or sales speed bonuses."
+      },
+      "sales_office_xp": {
+        "base_xp_per_47h_cycle": 564,
+        "formula_per_delivered_order": "564 / sales_office_level",
+        "rejected_order_xp": 0,
+        "note": "12 XP/hr * 47 hours = 564 XP split equally across the building's order slots; only delivered orders award XP."
+      }
+    },
+    "level_xp_table": [
+      {
+        "level": 1,
+        "xp_to_next": 5
+      },
+      {
+        "level": 2,
+        "xp_to_next": 10
+      },
+      {
+        "level": 3,
+        "xp_to_next": 20
+      },
+      {
+        "level": 4,
+        "xp_to_next": 30
+      },
+      {
+        "level": 5,
+        "xp_to_next": 50
+      },
+      {
+        "level": 6,
+        "xp_to_next": 80
+      },
+      {
+        "level": 7,
+        "xp_to_next": 130
+      },
+      {
+        "level": 8,
+        "xp_to_next": 210
+      },
+      {
+        "level": 9,
+        "xp_to_next": 340
+      },
+      {
+        "level": 10,
+        "xp_to_next": 550
+      },
+      {
+        "level": 11,
+        "xp_to_next": 890
+      },
+      {
+        "level": 12,
+        "xp_to_next": 1430
+      },
+      {
+        "level": 13,
+        "xp_to_next": 2320
+      },
+      {
+        "level": 14,
+        "xp_to_next": 3750
+      },
+      {
+        "level": 15,
+        "xp_to_next": 6000
+      },
+      {
+        "level": 16,
+        "xp_to_next": 10000
+      },
+      {
+        "level": 17,
+        "xp_to_next": 16000
+      },
+      {
+        "level": 18,
+        "xp_to_next": 26000
+      },
+      {
+        "level": 19,
+        "xp_to_next": 42000
+      },
+      {
+        "level": 20,
+        "xp_to_next": 68000
+      },
+      {
+        "level": 21,
+        "xp_to_next": 110000
+      },
+      {
+        "level": 22,
+        "xp_to_next": 170000
+      },
+      {
+        "level": 23,
+        "xp_to_next": 280000
+      },
+      {
+        "level": 24,
+        "xp_to_next": 400000
+      },
+      {
+        "level": "25–60",
+        "xp_to_next": 400000,
+        "note": "Levels 24 through 60 all require 400,000 XP each."
+      }
+    ],
+    "feature_unlock_milestones": [
+      {
+        "level": 5,
+        "unlock": "Contracts"
+      },
+      {
+        "level": 10,
+        "unlock": "Research & Bonds"
+      },
+      {
+        "level": 15,
+        "unlock": "Executives"
+      },
+      {
+        "level": 25,
+        "unlock": "Exchange Limit Buy Orders (supporter, 1 Sim Boost per order)"
+      }
+    ],
+    "sim_boosts_economy": {
+      "unlock_extra_building_slots_cost": [
+        50,
+        100,
+        500,
+        500
+      ],
+      "unlock_extra_executive_staff_slots_cost": [
+        50,
+        100,
+        200,
+        400,
+        500
+      ],
+      "recreate_bonus_realignment_cost_since_2026_02_02": {
+        "production_bonus_realign_sim_boosts": 75,
+        "sales_bonus_realign_sim_boosts": 100,
+        "note": "Halved from legacy 150 / 200 Sim Boosts."
+      },
+      "recreation_upkeep_per_week": 40,
+      "buy_order_cost": 1,
+      "company_name_change_cost": 15,
+      "company_name_change_free_window_days": 7,
+      "cash_exchange_daily_limit_usd": 10000,
+      "company_reset_rule_since_2026_02_02": "Resets level, cash, inventory, buildings, Sim Boost unlocks, loans, bonds, research, and bonuses; keeps unlocked HQ skins."
+    },
+    "scrapping_rules": {
+      "level_1_and_2_return": "100% of construction materials returned.",
+      "level_3_plus_return": "Partial return (material loss starts at level 3+).",
+      "fixed_unremovable_buildings": [
+        "Headquarters (HQ)",
+        "Exchange"
+      ]
+    }
+  },
+  "aspect_9_executives_and_academy": {
+    "overview": "Models executive roles (COO, CFO, CMO, CTO), hidden talents, training, poaching, aging/burnout/retirement, strikes, staff slots, and Academy apprentice slots.",
+    "unlock_company_level": 15,
+    "roles": [
+      {
+        "role": "COO",
+        "title": "Chief Operations Officer",
+        "primary_skill": "management",
+        "effect": "Lowers administrative overhead percentage, reducing production and retail labor costs."
+      },
+      {
+        "role": "CFO",
+        "title": "Chief Financial Officer",
+        "primary_skill": "accounting",
+        "effect": "Raises the cash+bonds threshold before Accounting Overhead fees apply: lift = (effective_accounting_skill / 2) * $1,000,000."
+      },
+      {
+        "role": "CMO",
+        "title": "Chief Marketing Officer",
+        "primary_skill": "communication",
+        "effect": "Increases retail sales speed (comm_skill / 3 as % increase), lowers Sales Office search costs, and boosts restaurant rating (+0.75% per skill level after Dec 2026 Phase 2 update; previously 0.9% then 1%)."
+      },
+      {
+        "role": "CTO",
+        "title": "Chief Technical Officer",
+        "primary_skill": "science",
+        "effect": "Increases patent conversion probability (base 6.25% * (1 + effective_science * 0.01)), increases research lab speed (+2% per science skill), and increases rocket launch research output (+2% per science skill)."
+      }
+    ],
+    "slot_and_effectiveness_rules": {
+      "non_primary_slot_multiplier": 0.25,
+      "non_primary_note": "Primary executives (COO/CFO/CMO/CTO) contribute 25% of their skills to the other 3 executive roles.",
+      "staff_slot_contribution": 0.0,
+      "staff_xp_rule": "Since Oct 14, 2026, staff executives gain experience faster in their most talented skill (50% instead of 25%).",
+      "diminishing_returns_caps": [
+        {
+          "range": "0..60 effective skill points",
+          "multiplier": 1.0
+        },
+        {
+          "range": "61..80 effective skill points",
+          "multiplier": 0.5
+        },
+        {
+          "range": ">80 effective skill points",
+          "multiplier": 0.25
+        }
+      ]
+    },
+    "academy_and_apprentices": {
+      "apprentice_unlock_rule": "Every 5 combined Academy levels unlocks 1 apprentice slot (at levels 5, 10, 15, 20), up to 4 total (one per COO/CFO/CMO/CTO).",
+      "apprentice_contribution_multiplier": 0.5,
+      "apprentice_skill_scope": "Only the skill matching that apprentice's assigned role counts (other skills = 0).",
+      "multiple_academies_stack": true,
+      "academy_overhead_note": "Academies add to administrative overhead and generate 0 XP.",
+      "downgrade_protection": "Cannot drop below the Academy levels required for currently assigned apprentices."
+    },
+    "lifecycle_and_costs": {
+      "in_house_candidate_search_hours": 10,
+      "settle_in_time_hours": 3,
+      "training_cost_usd": 10000,
+      "training_duration_hours": 27,
+      "max_trainings_per_executive": 20,
+      "training_categories": [
+        "Management training (COO)",
+        "Accounting seminar (CFO)",
+        "Communication workshop (CMO)",
+        "Science conference (CTO)",
+        "Wide range skills lessons (all 4 skills)"
+      ],
+      "severance_package_days_salary": 3,
+      "extra_staff_slot_sim_boost_costs": [
+        50,
+        100,
+        200,
+        400,
+        500
+      ],
+      "aging_rate": "1 year every 2 real days",
+      "burnout_penalty": "Top skill reduced by 30%",
+      "inactive_player_protection": "Executives of inactive players do not age and cannot be poached.",
+      "strike_rule": {
+        "trigger": "Insufficient cash for daily salary deduction at 04:00 UTC.",
+        "strike_duration_hours": 24,
+        "effect": "All executive benefits disabled during strike; ongoing training continues.",
+        "departure_threshold": "Leave company after 2 consecutive days of strikes."
+      }
+    },
+    "poaching_rules": {
+      "agency_only": true,
+      "offer_response_window_hours": 26,
+      "valid_poach_min_raise_fraction": 0.33,
+      "counter_offer_match_fraction_of_new_offer": 0.75,
+      "training_reimbursement_last_6_weeks_usd": 30000,
+      "royalties": "Original company receives royalties when an executive leaves via poaching (not when fired).",
+      "salary_cap_rule_since_2026_05_26": "Maximum offered executive salary is capped based on the company's gross profit."
+    },
+    "daily_utc_schedule": {
+      "salaries_paid": "04:00 UTC",
+      "retirement_check": "08:00 UTC",
+      "experience_gain": "14:00 UTC"
+    }
+  },
+  "aspect_10_accounting_bonds_and_valuation": {
+    "overview": "Covers corporate bonds, credit ratings (AAA–D), insolvency/liquidation mechanics, Accounting Overhead (AO) progressive brackets, and Company Value (CV) / EVA tracking.",
+    "accounting_overhead": {
+      "formula_accounting_base": "(bonds_purchased - bonds_sold) + cash - cfo_lift",
+      "cfo_lift_formula": "(effective_accounting_skill / 2) * 1000000",
+      "deduction_schedule": "Automatically deducted once daily at fixed UTC time (rounded up).",
+      "progressive_tiers": [
+        {
+          "min_base": 0,
+          "max_base": 3000000,
+          "rate": 0.0
+        },
+        {
+          "min_base": 3000000,
+          "max_base": 6000000,
+          "rate": 0.005
+        },
+        {
+          "min_base": 6000000,
+          "max_base": 9000000,
+          "rate": 0.01
+        },
+        {
+          "min_base": 9000000,
+          "max_base": 12000000,
+          "rate": 0.015
+        },
+        {
+          "min_base": 12000000,
+          "max_base": 15000000,
+          "rate": 0.02
+        },
+        {
+          "min_base": 15000000,
+          "max_base": null,
+          "rate": 0.03
+        }
+      ],
+      "levels_41_50_protection_note": "Changelog Nov 23, 2026: levels 41–50 provide half the usual accounting-overhead protection per level."
+    },
+    "bonds": {
+      "unlock_company_level": 10,
+      "face_value_increment_usd": 5000,
+      "resale_allowed": false,
+      "interest_rate_min": 0.005,
+      "interest_rate_max": 0.02,
+      "interest_payment_time_utc": "00:00 UTC",
+      "maturity_call_lock_days": 14,
+      "max_issue_limit": "Based on Building Value (BV) — scrap value of buildings, NOT construction cost.",
+      "scrap_protection_floor": "Cannot scrap buildings if doing so reduces BV below 80% of bond liability.",
+      "cannot_buy_below_own_issued_rate": true,
+      "affiliated_companies_blocked": true,
+      "single_issuer_investment_caps": [
+        {
+          "company_level": "10–15",
+          "max_pct_of_net_worth": 0.01
+        },
+        {
+          "company_level": "16–20",
+          "max_pct_of_net_worth": 0.03
+        },
+        {
+          "company_level": "21+",
+          "max_pct_of_net_worth": 0.05
+        }
+      ],
+      "insolvency_and_bankruptcy": {
+        "missed_days_trigger": 3,
+        "execution_day": "Starts on 4th day after 3 consecutive missed interest payments.",
+        "call_order": "Lowest interest rate first, up to $500,000 worth of bonds (or all bonds).",
+        "liquidation_order": [
+          "1. Buildings liquidated at book value (balance sheet value).",
+          "2. Inventory liquidated at approx. 85% of market price."
+        ],
+        "creditor_payout": "Creditors receive restructure percentage based on company rating at time of bond purchase.",
+        "deleted_buyer_rule": "If a bond owner resets/deletes account, bonds transfer to NPC and issuer keeps paying interest until called."
+      },
+      "credit_ratings_and_default_recovery": [
+        {
+          "rating": "AAA",
+          "index": 0,
+          "default_recovery_pct": 0.6,
+          "model_fair_rate_pct": 0.5
+        },
+        {
+          "rating": "AA+",
+          "index": 1,
+          "default_recovery_pct": 0.56,
+          "model_fair_rate_pct": 0.59
+        },
+        {
+          "rating": "AA",
+          "index": 2,
+          "default_recovery_pct": 0.52,
+          "model_fair_rate_pct": 0.68
+        },
+        {
+          "rating": "AA-",
+          "index": 3,
+          "default_recovery_pct": 0.48,
+          "model_fair_rate_pct": 0.76
+        },
+        {
+          "rating": "A+",
+          "index": 4,
+          "default_recovery_pct": 0.44,
+          "model_fair_rate_pct": 0.85
+        },
+        {
+          "rating": "A",
+          "index": 5,
+          "default_recovery_pct": 0.4,
+          "model_fair_rate_pct": 0.94
+        },
+        {
+          "rating": "A-",
+          "index": 6,
+          "default_recovery_pct": 0.36,
+          "model_fair_rate_pct": 1.03
+        },
+        {
+          "rating": "BBB+",
+          "index": 7,
+          "default_recovery_pct": 0.32,
+          "model_fair_rate_pct": 1.12
+        },
+        {
+          "rating": "BBB",
+          "index": 8,
+          "default_recovery_pct": 0.28,
+          "model_fair_rate_pct": 1.21
+        },
+        {
+          "rating": "BBB-",
+          "index": 9,
+          "default_recovery_pct": 0.24,
+          "model_fair_rate_pct": 1.29
+        },
+        {
+          "rating": "BB+",
+          "index": 10,
+          "default_recovery_pct": 0.2,
+          "model_fair_rate_pct": 1.38
+        },
+        {
+          "rating": "BB",
+          "index": 11,
+          "default_recovery_pct": 0.16,
+          "model_fair_rate_pct": 1.47
+        },
+        {
+          "rating": "BB-",
+          "index": 12,
+          "default_recovery_pct": 0.12,
+          "model_fair_rate_pct": 1.56
+        },
+        {
+          "rating": "B+",
+          "index": 13,
+          "default_recovery_pct": 0.04,
+          "model_fair_rate_pct": 1.65
+        },
+        {
+          "rating": "B",
+          "index": 14,
+          "default_recovery_pct": 0.04,
+          "model_fair_rate_pct": 1.74
+        },
+        {
+          "rating": "B-",
+          "index": 15,
+          "default_recovery_pct": 0.04,
+          "model_fair_rate_pct": 1.82
+        },
+        {
+          "rating": "C",
+          "index": 16,
+          "default_recovery_pct": 0.04,
+          "model_fair_rate_pct": 1.91
+        },
+        {
+          "rating": "D",
+          "index": 17,
+          "default_recovery_pct": 0.04,
+          "model_fair_rate_pct": 2.0
+        }
+      ]
+    },
+    "company_valuation": {
+      "company_value_components": [
+        "Cash",
+        "Warehouse inventory (incl. goods in outgoing contracts/transit)",
+        "Building Value (book/scrap value of buildings)",
+        "Patents (fixed CV per patent from Aspect 7 table)",
+        "Bonds Purchased (asset) minus Bonds Sold (liability)"
+      ],
+      "note": "Exact internal valuation allowance haircuts on large inventories are server-side; expose configurable allowance multiplier in clean-room config."
+    }
+  },
+  "aspect_11_specialized_end_game": {
+    "overview": "Defines the three specialized late-game verticals: Aerospace & Launch Pads, Sales Offices (corporate contract retail), and Virtual Restaurants.",
+    "aerospace_and_sales_offices": {
+      "buildings": [
+        "Aerospace Electronics",
+        "Aerospace Factory",
+        "Propulsion Factory",
+        "Hangar",
+        "Vertical Integration Facility",
+        "Launch Pad",
+        "Sales Office"
+      ],
+      "sales_office_products": [
+        "Sub-orbital Rocket",
+        "BFR",
+        "Jumbo Jet",
+        "Luxury Jet",
+        "Single-Engine Plane",
+        "Satellite"
+      ],
+      "non_sales_office_exception": "Quadcopters are sold in Electronics Stores (and on Exchange), not Sales Offices.",
+      "sales_office_mechanics": {
+        "order_slots_per_level": 1,
+        "search_duration_hours": 47,
+        "order_expiration_time_limit": null,
+        "wages_paid_during": "Only during the 47-hour search phase.",
+        "sales_speed_bonus_effect": "Reduces search wages.",
+        "quality_effect": "Not required, but higher quality increases payout reward.",
+        "xp_per_47h_cycle": "564 total, split evenly as (564 / level) per delivered order; 0 XP for rejected orders.",
+        "demand_model": "Order products & prices are dynamically modeled from server-wide deliveries of those products.",
+        "accounting_note": "Search costs are recorded against Sales on the next Income Statement."
+      }
+    },
+    "restaurants": {
+      "cycle_duration_hours": 12,
+      "cancellable": false,
+      "auto_queue_controls": [
+        "keep open",
+        "close restaurant"
+      ],
+      "seating_styles": {
+        "economy": {
+          "level_1_seats": 1000,
+          "focus": "High throughput / volume."
+        },
+        "luxury": {
+          "level_1_seats": 500,
+          "focus": "Lower seats, higher rating boost (scales stronger at higher ratings)."
+        },
+        "reconstruction_since_2026_12_07": {
+          "cost_pct_of_building_value": 0.15,
+          "legacy_cost_pct": 0.5,
+          "duration_hours_per_level": 1,
+          "legacy_duration_hours_per_level": 3
+        }
+      },
+      "menu_rules": {
+        "required_categories": [
+          "Salad Bar",
+          "Main Courses",
+          "Drinks"
+        ],
+        "min_items_per_category": 1,
+        "menu_price_min_usd": 60,
+        "menu_price_max_usd": 350,
+        "quality_selection_modes": {
+          "low": "Consumes Q0 upward (Q0 → Q1 → Q2 ...).",
+          "high": "Consumes Q12 downward (Q12 → Q11 → Q10 ...)."
+        },
+        "spoilage_rule": "ALL menu items committed to a 12-hour cycle are consumed/spoiled regardless of whether customers buy them."
+      },
+      "rating_and_occupancy": {
+        "starts_at": 0,
+        "close_penalty_once_on_close": 0.125,
+        "cmo_rating_impact_since_2026_12": "0.75% per effective communication skill level (reduced in Phase 2 from 0.9% and originally 1.0%).",
+        "sales_speed_bonus_impact": "+0.02 to rating.",
+        "restaurant_wages_note_since_2026_12_07": "Wages increased ~18% in Phase 1 update.",
+        "customer_segments": [
+          "High-paying customers (primarily care about rating, less about price)",
+          "Budget customers (primarily care about menu price)",
+          "Middle-class customers (balance both rating and price)"
+        ],
+        "distribution_note": "Exact server-side rating & occupancy formula is undisclosed; Phase 1 & Phase 2 updates (Dec 2026) spread customers more evenly across mid-ranked restaurants."
+      }
+    }
+  }
+}
