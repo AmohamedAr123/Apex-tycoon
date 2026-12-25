@@ -175,7 +175,9 @@ export class AiRivalController {
         return;
       }
 
+      const useFastTriage = s.aiSettings?.useFastTriage !== false;
       const needsPlanner =
+        !useFastTriage ||
         chosen.events.includes('PLAYER_DM_RECEIVED') ||
         chosen.events.includes('DAILY_STRATEGIC_REVIEW') ||
         chosen.events.includes('ECONOMY_PHASE_SHIFT');
@@ -260,11 +262,19 @@ export class AiRivalController {
       ? `The player sent you a DM: "${trigger.context?.dmText ?? ''}". State snapshot: ${JSON.stringify(snapshot)}`
       : `Events triggered: ${trigger.events.join(', ')}. Review your snapshot and take 1-2 smart actions (and update_long_term_plan if helpful). Snapshot: ${JSON.stringify(snapshot)}`;
 
+    const plannerModel = s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite';
+    const fallbackModel = s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite';
+    const thinkingLevel = isDm
+      ? (s.aiSettings?.dmThinkingLevel ?? 'minimal')
+      : (s.aiSettings?.thinkingLevel ?? 'medium');
+
     const res = await callPlannerBrain({
       input: prompt,
       system_instruction: systemInstruction,
       tools: AI_TOOL_DECLARATIONS,
-      thinking_level: isDm ? 'minimal' : 'medium',
+      thinking_level: thinkingLevel,
+      planner_model: plannerModel,
+      fallback_model: fallbackModel,
       preferFallback,
     });
     this.recordApiCall(s);
@@ -274,7 +284,12 @@ export class AiRivalController {
       return;
     }
 
-    const brain = res.modelUsed === 'gemini-3.1-flash-lite' ? '3.1-flash-lite' : '3.5-flash-lite';
+    const brain =
+      res.modelUsed === 'gemini-3.1-flash-lite'
+        ? '3.1-flash-lite'
+        : res.modelUsed === 'gemini-2.5-flash'
+        ? '2.5-flash'
+        : '3.5-flash-lite';
     let sentDm = false;
 
     for (const tc of res.toolCalls.slice(0, 4)) {

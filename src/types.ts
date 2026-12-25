@@ -270,6 +270,7 @@ export interface B2BContract {
   createdDay: number;
   expiresInHours: number;
   isOutgoing: boolean;
+  transportReserved?: number;
 }
 
 export interface ActiveResearch {

@@ -56,7 +56,9 @@ import { ACHIEVEMENT_DEFS } from '../data/libraryGuides';
 import type {
   AiCompanyState,
   AiDecisionLogEntry,
+  AiPlannerModel,
   AiSettings,
+  AiThinkingLevel,
   AiTriggerEvent,
 } from '../ai/types';
 import type {
@@ -1285,9 +1287,22 @@ export function getLotQty(s: GameState, itemId: ResourceId, quality: number): nu
   return lot ? lot.qty : 0;
 }
 
-export function getTransportCost(itemId: ResourceId, qty: number, isContract: boolean): number {
+export const TRANSPORT_EXEMPT_ITEMS = new Set<string>([
+  'power',
+  'water',
+  'transport',
+  'construction_units',
+]);
+
+export function isTransportExempt(itemId: ResourceId): boolean {
+  if (TRANSPORT_EXEMPT_ITEMS.has(itemId)) return true;
   const def = RESOURCES[itemId];
-  if (!def || def.transportPerUnit <= 0) return 0;
+  return !def || def.transportPerUnit <= 0;
+}
+
+export function getTransportCost(itemId: ResourceId, qty: number, isContract: boolean): number {
+  if (isTransportExempt(itemId)) return 0;
+  const def = RESOURCES[itemId];
   const mult = isContract ? 0.5 : 1.0;
   return Math.ceil(def.transportPerUnit * qty * mult);
 }
@@ -2252,15 +2267,13 @@ export function marketSell(
   }
   const transportNeed = getTransportCost(itemId, count, false);
   const transportHave = Math.floor(getStockQty(s, 'transport', 0));
-  let transportCashBuyout = 0;
-  if (transportNeed > transportHave) {
-    const missingTr = transportNeed - transportHave;
-    transportCashBuyout = round2(missingTr * (s.market.transport?.price ?? 0.35));
-    if (!hasEnoughCash(s, transportCashBuyout)) {
-      cb?.onSfx?.('error');
-      cb?.onToast?.(`Need ${transportNeed} Transport units (or $${transportCashBuyout} buyout).`, 'bad');
-      return false;
-    }
+  if (transportNeed > 0 && transportNeed > transportHave && !s.devMode) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(
+      `Need ${transportNeed.toLocaleString()} Transport units in Warehouse to sell on the Exchange (have ${transportHave.toLocaleString()}).`,
+      'bad'
+    );
+    return false;
   }
 
   const res = consumeInventoryExact(s, itemId, quality, count);
@@ -2269,14 +2282,13 @@ export function marketSell(
     cb?.onToast?.(`Insufficient ${RESOURCES[itemId].name} (Q${quality}) to sell.`, 'bad');
     return false;
   }
-  if (transportNeed > 0) {
-    const useStock = Math.min(transportNeed, transportHave);
-    if (useStock > 0) consumeInventoryAnyQuality(s, 'transport', useStock);
-    if (transportCashBuyout > 0) {
-      deductCash(s, transportCashBuyout);
-      s.dailyExpenses = round2(s.dailyExpenses + transportCashBuyout);
-    }
-    s.accounting.transportCosts = round2(s.accounting.transportCosts + transportCashBuyout);
+  const usedTransport = transportNeed > 0 ? Math.min(transportNeed, transportHave) : 0;
+  if (usedTransport > 0) {
+    consumeInventoryAnyQuality(s, 'transport', usedTransport);
+  }
+  const transportValueUsed = round2(usedTransport * (s.market.transport?.price ?? 0.35));
+  if (transportValueUsed > 0) {
+    s.accounting.transportCosts = round2(s.accounting.transportCosts + transportValueUsed);
   }
 
   const unitPrice = customPrice ? Math.max(0.05, customPrice) : getSpotPrice(s, itemId, quality);
@@ -2287,7 +2299,7 @@ export function marketSell(
   s.cash = round2(s.cash + proceeds);
   s.dailyRevenue = round2(s.dailyRevenue + proceeds);
   s.lifetimeRevenue = round2(s.lifetimeRevenue + proceeds);
-  s.lifetimeProfit = round2(s.lifetimeProfit + (proceeds - res.costBasis - transportCashBuyout));
+  s.lifetimeProfit = round2(s.lifetimeProfit + (proceeds - res.costBasis - transportValueUsed));
   s.accounting.exchangeRevenue = round2(s.accounting.exchangeRevenue + gross);
   s.accounting.marketFees = round2(s.accounting.marketFees + fee);
   s.accounting.cogs = round2(s.accounting.cogs + res.costBasis);
@@ -2406,6 +2418,10 @@ export function cancelOutgoingContract(s: GameState, contractId: string, cb?: Si
   const idx = s.contracts.findIndex((c) => c.id === contractId && c.status === 'pending_outgoing');
   if (idx < 0) return;
   const c = s.contracts[idx];
+  if (c.transportReserved && c.transportReserved > 0) {
+    addInventory(s, 'transport', 0, c.transportReserved, s.market.transport?.price ?? 0.35);
+    c.transportReserved = 0;
+  }
   c.status = 'declined';
   s.contracts.splice(idx, 1);
   s.contractHistory.unshift(c);
@@ -2780,9 +2796,17 @@ export function fulfillContractSale(
   }
   const total = round2(c.qty * c.unitPrice);
   const trNeed = getTransportCost(c.itemId, c.qty, true);
+  const reserved = Math.max(0, Math.floor(c.transportReserved ?? 0));
+  const extraTrNeed = Math.max(0, trNeed - reserved);
   const trHave = Math.floor(getStockQty(s, 'transport', 0));
-  const missingTr = Math.max(0, trNeed - trHave);
-  const trCost = round2(missingTr * (s.market.transport?.price ?? 0.35));
+  if (extraTrNeed > 0 && extraTrNeed > trHave && !s.devMode) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(
+      `Need ${trNeed.toLocaleString()} Transport units in Warehouse to deliver ${c.id} (have ${(trHave + reserved).toLocaleString()}).`,
+      'bad'
+    );
+    return false;
+  }
 
   const res = consumeInventoryExact(s, c.itemId, c.quality, c.qty);
   if (!res.ok) {
@@ -2793,19 +2817,21 @@ export function fulfillContractSale(
     );
     return false;
   }
-  if (trNeed > 0) {
-    const useStock = Math.min(trNeed, trHave);
-    if (useStock > 0) consumeInventoryAnyQuality(s, 'transport', useStock);
-    if (trCost > 0) {
-      deductCash(s, trCost);
-      s.dailyExpenses = round2(s.dailyExpenses + trCost);
-      s.accounting.transportCosts = round2(s.accounting.transportCosts + trCost);
-    }
+  const consumeExtra = extraTrNeed > 0 ? Math.min(extraTrNeed, trHave) : 0;
+  if (consumeExtra > 0) {
+    consumeInventoryAnyQuality(s, 'transport', consumeExtra);
   }
+  const trUsedTotal = reserved + consumeExtra;
+  const trCostVal = round2(trUsedTotal * (s.market.transport?.price ?? 0.35));
+  if (trCostVal > 0) {
+    s.accounting.transportCosts = round2(s.accounting.transportCosts + trCostVal);
+  }
+  c.transportReserved = 0;
+
   s.cash = round2(s.cash + total);
   s.dailyRevenue = round2(s.dailyRevenue + total);
   s.lifetimeRevenue = round2(s.lifetimeRevenue + total);
-  s.lifetimeProfit = round2(s.lifetimeProfit + (total - res.costBasis - trCost));
+  s.lifetimeProfit = round2(s.lifetimeProfit + (total - res.costBasis - trCostVal));
   s.accounting.contractRevenue = round2(s.accounting.contractRevenue + total);
   s.accounting.cogs = round2(s.accounting.cogs + res.costBasis);
   return true;
@@ -2883,6 +2909,23 @@ export function sendOutgoingContract(
     cb?.onToast?.(`Not enough ${RESOURCES[itemId].name} (Q${quality}) in Warehouse.`, 'bad');
     return false;
   }
+  let reservedTransport = 0;
+  if (direction === 'buy_from_player') {
+    const trNeed = getTransportCost(itemId, count, true);
+    const trHave = Math.floor(getStockQty(s, 'transport', 0));
+    if (trNeed > 0 && trNeed > trHave && !s.devMode) {
+      cb?.onSfx?.('error');
+      cb?.onToast?.(
+        `Need ${trNeed.toLocaleString()} Transport units in Warehouse to send this sell contract (have ${trHave.toLocaleString()}).`,
+        'bad'
+      );
+      return false;
+    }
+    if (trNeed > 0 && trHave > 0) {
+      reservedTransport = Math.min(trNeed, trHave);
+      consumeInventoryAnyQuality(s, 'transport', reservedTransport);
+    }
+  }
   if (direction === 'sell_to_player' && !hasEnoughCash(s, count * price)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Insufficient cash for outgoing buy offer ($${round2(count * price).toLocaleString()}).`, 'bad');
@@ -2902,10 +2945,14 @@ export function sendOutgoingContract(
     createdDay: s.day,
     expiresInHours: 2,
     isOutgoing: true,
+    transportReserved: reservedTransport > 0 ? reservedTransport : undefined,
   };
   s.contracts.unshift(offer);
   cb?.onSfx?.('click');
-  cb?.onToast?.(`Sent B2B offer ${id} to partner. Awaiting response...`, 'info');
+  cb?.onToast?.(
+    `Sent B2B offer ${id} to partner${reservedTransport > 0 ? ` (${reservedTransport} tr reserved)` : ''}. Awaiting response...`,
+    'info'
+  );
   return true;
 }
 
@@ -3562,8 +3609,12 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
             cb?.onToast?.(`Partner accepted ${c.id}! +$${total.toLocaleString()} (50% transport applied).`, 'good');
             checkOnboarding(s, 'signedContract', cb);
           } else {
+            if (c.transportReserved && c.transportReserved > 0) {
+              addInventory(s, 'transport', 0, c.transportReserved, s.market.transport?.price ?? 0.35);
+              c.transportReserved = 0;
+            }
             c.status = 'expired';
-            cb?.onToast?.(`Offer ${c.id} failed: warehouse stock unavailable.`, 'warn');
+            cb?.onToast?.(`Offer ${c.id} failed: warehouse stock or transport unavailable.`, 'warn');
           }
         } else {
           if (hasEnoughCash(s, total)) {
@@ -3579,6 +3630,10 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
           }
         }
       } else {
+        if (c.transportReserved && c.transportReserved > 0) {
+          addInventory(s, 'transport', 0, c.transportReserved, s.market.transport?.price ?? 0.35);
+          c.transportReserved = 0;
+        }
         c.status = 'declined';
         cb?.onToast?.(`Partner declined outgoing offer ${c.id}. Try a closer price to spot.`, 'warn');
       }
@@ -4675,12 +4730,24 @@ function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+const ALLOWED_AI_MODELS: AiPlannerModel[] = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+];
+const ALLOWED_AI_THINKING: AiThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
+
 export function createDefaultAiSettings(): AiSettings {
   return {
     enabled: true,
     dailyBudget: 120,
     callsToday: 0,
     callsDayKey: todayKey(),
+    plannerModel: 'gemini-3.5-flash-lite',
+    fallbackModel: 'gemini-3.1-flash-lite',
+    thinkingLevel: 'medium',
+    dmThinkingLevel: 'minimal',
+    useFastTriage: true,
   };
 }
 
@@ -4695,7 +4762,38 @@ export function hydrateAiSettings(raw: unknown): AiSettings {
     dailyBudget: Number.isFinite(r.dailyBudget) ? Math.max(10, Math.min(2000, Math.round(r.dailyBudget!))) : base.dailyBudget,
     callsToday: sameDay && Number.isFinite(r.callsToday) ? Math.max(0, Math.round(r.callsToday!)) : 0,
     callsDayKey: dayKey,
+    plannerModel: r.plannerModel && ALLOWED_AI_MODELS.includes(r.plannerModel) ? r.plannerModel : base.plannerModel,
+    fallbackModel: r.fallbackModel && ALLOWED_AI_MODELS.includes(r.fallbackModel) ? r.fallbackModel : base.fallbackModel,
+    thinkingLevel: r.thinkingLevel && ALLOWED_AI_THINKING.includes(r.thinkingLevel) ? r.thinkingLevel : base.thinkingLevel,
+    dmThinkingLevel: r.dmThinkingLevel && ALLOWED_AI_THINKING.includes(r.dmThinkingLevel) ? r.dmThinkingLevel : base.dmThinkingLevel,
+    useFastTriage: typeof r.useFastTriage === 'boolean' ? r.useFastTriage : base.useFastTriage,
   };
+}
+
+export function updateAiModelSettings(
+  s: GameState,
+  patch: Partial<Pick<AiSettings, 'plannerModel' | 'fallbackModel' | 'thinkingLevel' | 'dmThinkingLevel' | 'dailyBudget' | 'useFastTriage'>>
+): AiSettings {
+  if (!s.aiSettings) s.aiSettings = createDefaultAiSettings();
+  if (patch.plannerModel && ALLOWED_AI_MODELS.includes(patch.plannerModel)) {
+    s.aiSettings.plannerModel = patch.plannerModel;
+  }
+  if (patch.fallbackModel && ALLOWED_AI_MODELS.includes(patch.fallbackModel)) {
+    s.aiSettings.fallbackModel = patch.fallbackModel;
+  }
+  if (patch.thinkingLevel && ALLOWED_AI_THINKING.includes(patch.thinkingLevel)) {
+    s.aiSettings.thinkingLevel = patch.thinkingLevel;
+  }
+  if (patch.dmThinkingLevel && ALLOWED_AI_THINKING.includes(patch.dmThinkingLevel)) {
+    s.aiSettings.dmThinkingLevel = patch.dmThinkingLevel;
+  }
+  if (typeof patch.dailyBudget === 'number' && Number.isFinite(patch.dailyBudget)) {
+    s.aiSettings.dailyBudget = Math.max(10, Math.min(2000, Math.round(patch.dailyBudget)));
+  }
+  if (typeof patch.useFastTriage === 'boolean') {
+    s.aiSettings.useFastTriage = patch.useFastTriage;
+  }
+  return s.aiSettings;
 }
 
 function createInitialAiPlots(partner: (typeof PARTNERS)[number]): PlotState[] {

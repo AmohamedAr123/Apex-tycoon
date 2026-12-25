@@ -95,10 +95,12 @@ import {
   trainExecutive,
   unlockExtraStaffSlot,
   unlockPlotWithBoosts,
+  updateAiModelSettings,
   updateCompanyProfile,
   upgradeBuilding,
   type SimCallbacks,
 } from './sim/engine';
+import type { AiPlannerModel, AiThinkingLevel } from './ai/types';
 import type {
   ActivityToast,
   BuildingCategory,
@@ -114,6 +116,7 @@ import type {
   TabId,
 } from './types';
 import {
+  buildCompetitorViewState,
   createInitialDraft,
   renderDrawer,
   renderModal,
@@ -180,9 +183,13 @@ const metaThemeEl = document.getElementById('meta-theme-color') as HTMLMetaEleme
 const campusMap = createCampusMapController((plotIndex) => {
   if (state.screen !== 'playing') return;
   unlockAndStartBgm();
-  state.selectedPlot = plotIndex;
-  draft.showBuildingMore = false;
-  draft.selectedRecipeId = null;
+  if (draft.viewingCompanyId) {
+    draft.viewingCompanyPlot = plotIndex;
+  } else {
+    state.selectedPlot = plotIndex;
+    draft.showBuildingMore = false;
+    draft.selectedRecipeId = null;
+  }
   playSfx('click');
   uiDirty = true;
   renderAll(true);
@@ -284,11 +291,15 @@ function renderAll(forceWorkspace = false): void {
     renderWorkspace(workspaceEl, state, draft);
   }
   renderModal(modalRootEl, state, draft);
-  if (state.selectedTab === 'map') {
+  const showMirrorMap = Boolean(draft.viewingCompanyId && draft.viewingCompanyTab === 'map');
+  if (showMirrorMap || (!draft.viewingCompanyId && state.selectedTab === 'map')) {
     const campusCanvas = workspaceEl.querySelector('#campus-canvas') as HTMLCanvasElement | null;
     if (campusCanvas) {
       campusMap.mount(campusCanvas);
-      campusMap.updateState(state);
+      const mapState = showMirrorMap
+        ? buildCompetitorViewState(state, draft.viewingCompanyId!, draft.viewingCompanyPlot)
+        : state;
+      campusMap.updateState(mapState);
     }
   } else {
     campusMap.unmount();
@@ -393,6 +404,7 @@ document.addEventListener('click', (e) => {
     }
     case 'drawer-nav': {
       const tab = (target.dataset.tab as TabId | undefined) ?? 'map';
+      draft.viewingCompanyId = null;
       state.selectedTab = tab;
       if (tab === 'chat') {
         state.notificationsRead = state.newsFeed.length;
@@ -403,6 +415,7 @@ document.addEventListener('click', (e) => {
     }
     case 'drawer-hq': {
       const sub = (target.dataset.sub as HqSubTab | undefined) ?? 'overview';
+      draft.viewingCompanyId = null;
       state.selectedTab = 'hq';
       state.selectedHqSubTab = sub;
       draft.companyNameDraft = state.companyName;
@@ -422,6 +435,7 @@ document.addEventListener('click', (e) => {
     }
     case 'select-tab': {
       const tab = target.dataset.tab as TabId;
+      draft.viewingCompanyId = null;
       state.selectedTab = tab;
       if (tab === 'chat') {
         state.notificationsRead = state.newsFeed.length;
@@ -1055,6 +1069,24 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'toggle-ai-triage': {
+      const cur = state.aiSettings?.useFastTriage !== false;
+      updateAiModelSettings(state, { useFastTriage: !cur });
+      pushToast(`Fast triage (gemini-decision-2): ${!cur ? 'ON' : 'OFF (direct planner)'}`, 'info');
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'open-ai-settings': {
+      draft.viewingCompanyId = null;
+      draft.drawerOpen = false;
+      state.selectedTab = 'profile';
+      playSfx('click');
+      window.setTimeout(() => {
+        workspaceEl.querySelector('#ai-settings-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+      break;
+    }
     case 'start-research': {
       const item = target.dataset.item as ResourceId;
       startQualityResearch(state, item, simCallbacks);
@@ -1525,6 +1557,7 @@ document.addEventListener('click', (e) => {
     }
     case 'open-partner-dm': {
       draft.modal = null;
+      draft.viewingCompanyId = null;
       draft.selectedPartnerId = target.dataset.partner ?? null;
       draft.selectedChatChannel = 'dms';
       state.selectedTab = 'chat';
@@ -1543,6 +1576,7 @@ document.addEventListener('click', (e) => {
       const pid = target.dataset.partner ?? '';
       if (pid) {
         draft.modal = null;
+        draft.viewingCompanyId = null;
         draft.contractPartner = pid;
         state.selectedTab = 'contracts';
         playSfx('click');
@@ -1557,9 +1591,26 @@ document.addEventListener('click', (e) => {
     case 'view-company': {
       const pid = target.dataset.partner ?? '';
       if (pid) {
-        draft.modal = { kind: 'company', plotIndex: -1, partnerId: pid };
+        draft.modal = null;
+        draft.drawerOpen = false;
+        draft.viewingCompanyId = pid;
+        draft.viewingCompanyTab = 'map';
+        draft.viewingCompanyPlot = 0;
         playSfx('click');
       }
+      break;
+    }
+    case 'company-view-tab': {
+      const tab = target.dataset.tab as 'map' | 'profile' | 'executives' | undefined;
+      if (tab === 'map' || tab === 'profile' || tab === 'executives') {
+        draft.viewingCompanyTab = tab;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'exit-company-view': {
+      draft.viewingCompanyId = null;
+      playSfx('click');
       break;
     }
     case 'company-quick-deal': {
@@ -1568,6 +1619,7 @@ document.addEventListener('click', (e) => {
       const itemId = target.dataset.item as ResourceId;
       if (pid && itemId) {
         draft.modal = null;
+        draft.viewingCompanyId = null;
         draft.contractPartner = pid;
         draft.contractDirection = dir;
         draft.contractItem = itemId;
@@ -1589,6 +1641,29 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target as HTMLInputElement | HTMLSelectElement | null;
   if (!el) return;
+  if (el.dataset.aiSetting) {
+    const k = el.dataset.aiSetting;
+    if (k === 'plannerModel') {
+      updateAiModelSettings(state, { plannerModel: el.value as AiPlannerModel });
+      pushToast(`AI planner model set to ${el.value}.`, 'info');
+    } else if (k === 'fallbackModel') {
+      updateAiModelSettings(state, { fallbackModel: el.value as AiPlannerModel });
+      pushToast(`AI fallback model set to ${el.value}.`, 'info');
+    } else if (k === 'thinkingLevel') {
+      updateAiModelSettings(state, { thinkingLevel: el.value as AiThinkingLevel });
+      pushToast(`Strategy thinking level set to ${el.value}.`, 'info');
+    } else if (k === 'dmThinkingLevel') {
+      updateAiModelSettings(state, { dmThinkingLevel: el.value as AiThinkingLevel });
+      pushToast(`DM reply thinking level set to ${el.value}.`, 'info');
+    } else if (k === 'dailyBudget') {
+      updateAiModelSettings(state, { dailyBudget: Number(el.value) || 120 });
+      pushToast(`AI daily call budget set to ${el.value}.`, 'info');
+    }
+    playSfx('click');
+    persistActiveSave();
+    renderAll(true);
+    return;
+  }
   if (el.dataset.action === 'select-market-quality') {
     state.selectedMarketQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
     renderAll(true);
@@ -1776,6 +1851,9 @@ window.addEventListener('keydown', (e) => {
     } else if (draft.drawerOpen) {
       draft.drawerOpen = false;
       renderDrawer(drawerRootEl, state, draft, isMuted(), isMusicMuted());
+    } else if (draft.viewingCompanyId) {
+      draft.viewingCompanyId = null;
+      renderAll(true);
     }
     return;
   }

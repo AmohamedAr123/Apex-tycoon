@@ -558,21 +558,24 @@ export function executeAiTool(
       const qty = Math.max(1, Math.floor(num('qty', 1)));
       if (!RESOURCES[itemId]) return { ok: false, reason: `Unknown item: ${itemId}` };
       if (NON_EXCHANGEABLE_ITEMS.has(itemId)) return { ok: false, reason: `${itemId} is non-exchangeable.` };
+      const trNeed = getTransportCost(itemId, qty, false);
+      if (trNeed > 0 && getStock(company, 'transport', 0) < trNeed) {
+        return { ok: false, reason: `Insufficient Transport units (${trNeed} required, ${Math.floor(getStock(company, 'transport', 0))} owned).` };
+      }
       const taken = consumeStock(company, itemId, qty, q, true);
       if (!taken.ok) return { ok: false, reason: `Insufficient ${itemId} Q${q} in stock.` };
+      if (trNeed > 0) consumeStock(company, 'transport', trNeed, 0, false);
       const price = Math.max(0.05, num('unitPrice', getSpotPrice(s, itemId, q)));
-      const trNeed = getTransportCost(itemId, qty, false);
-      const trCost = round2(trNeed * (s.market.transport?.price ?? 0.35));
       const gross = round2(price * qty);
       const fee = round2(gross * 0.03);
-      const net = Math.max(0, round2(gross - fee - trCost));
+      const net = Math.max(0, round2(gross - fee));
       company.cash = round2(company.cash + net);
       const qBook = getQualityOrderBook(s, itemId, q);
       qBook.asks.unshift({ price: round2(price), qty, seller: company.name, quality: q });
       qBook.asks.sort((a, b) => a.price - b.price);
       if (qBook.asks.length > 10) qBook.asks.length = 10;
       incrementOfflineAiActionCount();
-      return { ok: true, summary: `Sold ${qty} ${RESOURCES[itemId].name} Q${q} on Exchange (+$${net.toLocaleString()} net).` };
+      return { ok: true, summary: `Sold ${qty} ${RESOURCES[itemId].name} Q${q} on Exchange (+$${net.toLocaleString()} net${trNeed > 0 ? `, ${trNeed} tr` : ''}).` };
     }
 
     case 'send_contract': {
@@ -584,6 +587,12 @@ export function executeAiTool(
       if (!RESOURCES[itemId]) return { ok: false, reason: `Unknown item: ${itemId}` };
       if (direction === 'sell_to_player' && getStock(company, itemId, q) < qty) {
         return { ok: false, reason: `Insufficient ${itemId} Q${q} to offer to player.` };
+      }
+      if (direction === 'sell_to_player') {
+        const trNeed = getTransportCost(itemId, qty, true);
+        if (trNeed > 0 && getStock(company, 'transport', 0) < trNeed) {
+          return { ok: false, reason: `Insufficient Transport units (${trNeed} required for contract).` };
+        }
       }
       if (direction === 'buy_from_player' && company.cash < qty * unitPrice) {
         return { ok: false, reason: 'Insufficient cash to fund contract offer.' };
@@ -619,8 +628,13 @@ export function executeAiTool(
         company.cash = round2(company.cash - total);
         addStock(company, c.itemId, c.quality, c.qty, c.unitPrice);
       } else {
+        const trNeed = getTransportCost(c.itemId, c.qty, true);
+        if (trNeed > 0 && getStock(company, 'transport', 0) < trNeed) {
+          return { ok: false, reason: `AI company lacked Transport units (${trNeed} required).` };
+        }
         const taken = consumeStock(company, c.itemId, c.qty, c.quality, false);
         if (!taken.ok) return { ok: false, reason: 'AI company lacked contract stock.' };
+        if (trNeed > 0) consumeStock(company, 'transport', trNeed, 0, false);
         if (s.cash < total && !s.devMode) return { ok: false, reason: 'Player lacked cash.' };
         if (!s.devMode) s.cash = round2(s.cash - total);
         company.cash = round2(company.cash + total);
@@ -646,6 +660,15 @@ export function executeAiTool(
       const idx = s.contracts.findIndex((c) => c.id === cid && c.partnerId === company.id && c.status === 'pending_outgoing');
       if (idx < 0) return { ok: false, reason: `Pending outgoing contract ${cid} not found.` };
       const [c] = s.contracts.splice(idx, 1);
+      if (c.transportReserved && c.transportReserved > 0) {
+        const ex = s.inventory.find((l) => l.itemId === 'transport' && l.quality === 0);
+        if (ex) {
+          ex.qty = round2(ex.qty + c.transportReserved);
+        } else {
+          s.inventory.push({ itemId: 'transport', quality: 0, qty: c.transportReserved, avgCost: s.market.transport?.price ?? 0.35 });
+        }
+        c.transportReserved = 0;
+      }
       c.status = 'declined';
       s.contractHistory.unshift(c);
       if (s.contractHistory.length > 25) s.contractHistory.pop();

@@ -15,6 +15,12 @@ app.use(express.json({ limit: '1mb' }));
 const FAST_MODEL = 'gemini-decision-2';
 const PLANNER_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const ALLOWED_PLANNER_MODELS = new Set([
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+]);
+const ALLOWED_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high']);
 
 function getApiKey() {
   const key = process.env.GEMINI_API_KEY;
@@ -56,6 +62,8 @@ app.get('/api/ai/status', (_req, res) => {
     fastModel: FAST_MODEL,
     plannerModel: PLANNER_MODEL,
     fallbackModel: FALLBACK_MODEL,
+    availablePlannerModels: [...ALLOWED_PLANNER_MODELS],
+    availableThinkingLevels: [...ALLOWED_THINKING_LEVELS],
   });
 });
 
@@ -101,6 +109,8 @@ app.post('/api/ai/plan', async (req, res) => {
     previous_interaction_id,
     thinking_level,
     preferFallback,
+    planner_model,
+    fallback_model,
   } = req.body ?? {};
 
   if (typeof input !== 'string' && !Array.isArray(input)) {
@@ -108,9 +118,9 @@ app.post('/api/ai/plan', async (req, res) => {
     return;
   }
 
-  const level = thinking_level === 'high' || thinking_level === 'medium' || thinking_level === 'minimal'
-    ? thinking_level
-    : 'minimal';
+  const level = ALLOWED_THINKING_LEVELS.has(thinking_level) ? thinking_level : 'minimal';
+  const requestedPlanner = ALLOWED_PLANNER_MODELS.has(planner_model) ? planner_model : PLANNER_MODEL;
+  const requestedFallback = ALLOWED_PLANNER_MODELS.has(fallback_model) ? fallback_model : FALLBACK_MODEL;
 
   const baseParams = {
     input,
@@ -128,7 +138,7 @@ app.post('/api/ai/plan', async (req, res) => {
     baseParams.previous_interaction_id = previous_interaction_id.trim();
   }
 
-  const primary = preferFallback ? FALLBACK_MODEL : PLANNER_MODEL;
+  const primary = preferFallback ? requestedFallback : requestedPlanner;
   try {
     const interaction = await clients.standard.interactions.create({
       model: primary,
@@ -136,13 +146,13 @@ app.post('/api/ai/plan', async (req, res) => {
     });
     res.json({ ok: true, modelUsed: primary, interaction });
   } catch (err) {
-    if (!preferFallback && isQuotaError(err)) {
+    if (!preferFallback && requestedFallback !== primary && isQuotaError(err)) {
       try {
         const interaction = await clients.standard.interactions.create({
-          model: FALLBACK_MODEL,
+          model: requestedFallback,
           ...baseParams,
         });
-        res.json({ ok: true, modelUsed: FALLBACK_MODEL, fallbackTriggered: true, interaction });
+        res.json({ ok: true, modelUsed: requestedFallback, fallbackTriggered: true, interaction });
         return;
       } catch (fallbackErr) {
         const status = safeErrorStatus(fallbackErr);

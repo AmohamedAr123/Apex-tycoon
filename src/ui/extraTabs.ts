@@ -399,19 +399,70 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
           </div>
         </div>
 
-        <div class="wiki-section">
+        <div class="wiki-section" id="ai-settings-panel">
           <div class="wiki-section-title">
-            <span>AI Competitors (Hybrid Multi-Agent)</span>
+            <span>AI Competitors &amp; Model Settings</span>
             <span class="tag ${draft.aiServerConfigured && s.aiSettings?.enabled ? 'good' : ''}">
               ${!draft.aiServerConfigured ? 'Offline Heuristic (No Server Key)' : s.aiSettings?.enabled ? 'AI Live Ready' : 'AI Paused'}
             </span>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
             <button class="btn tiny ${s.aiSettings?.enabled ? 'primary' : ''}" data-action="toggle-ai-master">
               Hybrid AI: ${s.aiSettings?.enabled ? 'ON' : 'OFF'}
             </button>
+            <button class="btn tiny ${s.aiSettings?.useFastTriage !== false ? 'primary' : ''}" data-action="toggle-ai-triage">
+              Fast Triage (decision-2): ${s.aiSettings?.useFastTriage !== false ? 'ON' : 'OFF'}
+            </button>
             <span class="tiny mono">Daily Calls: <b>${s.aiSettings?.callsToday ?? 0} / ${s.aiSettings?.dailyBudget ?? 120}</b></span>
-            <span class="tiny muted">Fast: <code>gemini-decision-2</code> · Planner: <code>gemini-3.5-flash-lite</code></span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin-bottom:10px;">
+            <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">
+              <span>Planner Model</span>
+              <select data-ai-setting="plannerModel" style="padding:5px 7px;">
+                <option value="gemini-3.5-flash-lite" ${(s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite') === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite (Fast)</option>
+                <option value="gemini-3.1-flash-lite" ${s.aiSettings?.plannerModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>gemini-3.1-flash-lite (Lite)</option>
+                <option value="gemini-2.5-flash" ${s.aiSettings?.plannerModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Balanced)</option>
+              </select>
+            </label>
+            <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">
+              <span>Fallback Model (on 429)</span>
+              <select data-ai-setting="fallbackModel" style="padding:5px 7px;">
+                <option value="gemini-3.1-flash-lite" ${(s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite') === 'gemini-3.1-flash-lite' ? 'selected' : ''}>gemini-3.1-flash-lite (Lite)</option>
+                <option value="gemini-3.5-flash-lite" ${s.aiSettings?.fallbackModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite (Fast)</option>
+                <option value="gemini-2.5-flash" ${s.aiSettings?.fallbackModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Balanced)</option>
+              </select>
+            </label>
+            <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">
+              <span>Strategy Thinking Level</span>
+              <select data-ai-setting="thinkingLevel" style="padding:5px 7px;">
+                <option value="minimal" ${s.aiSettings?.thinkingLevel === 'minimal' ? 'selected' : ''}>Minimal (Fastest)</option>
+                <option value="low" ${s.aiSettings?.thinkingLevel === 'low' ? 'selected' : ''}>Low (Quick)</option>
+                <option value="medium" ${(s.aiSettings?.thinkingLevel ?? 'medium') === 'medium' ? 'selected' : ''}>Medium (Balanced)</option>
+                <option value="high" ${s.aiSettings?.thinkingLevel === 'high' ? 'selected' : ''}>High (Deep Strategy)</option>
+              </select>
+            </label>
+            <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">
+              <span>DM Reply Thinking Level</span>
+              <select data-ai-setting="dmThinkingLevel" style="padding:5px 7px;">
+                <option value="minimal" ${(s.aiSettings?.dmThinkingLevel ?? 'minimal') === 'minimal' ? 'selected' : ''}>Minimal (Instant)</option>
+                <option value="low" ${s.aiSettings?.dmThinkingLevel === 'low' ? 'selected' : ''}>Low (Quick)</option>
+                <option value="medium" ${s.aiSettings?.dmThinkingLevel === 'medium' ? 'selected' : ''}>Medium (Thoughtful)</option>
+                <option value="high" ${s.aiSettings?.dmThinkingLevel === 'high' ? 'selected' : ''}>High (Detailed)</option>
+              </select>
+            </label>
+            <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">
+              <span>Daily Call Budget</span>
+              <select data-ai-setting="dailyBudget" style="padding:5px 7px;">
+                <option value="50" ${(s.aiSettings?.dailyBudget ?? 120) === 50 ? 'selected' : ''}>50 calls / day</option>
+                <option value="120" ${(s.aiSettings?.dailyBudget ?? 120) === 120 ? 'selected' : ''}>120 calls / day (Default)</option>
+                <option value="250" ${(s.aiSettings?.dailyBudget ?? 120) === 250 ? 'selected' : ''}>250 calls / day</option>
+                <option value="500" ${(s.aiSettings?.dailyBudget ?? 120) === 500 ? 'selected' : ''}>500 calls / day</option>
+                <option value="1000" ${(s.aiSettings?.dailyBudget ?? 120) === 1000 ? 'selected' : ''}>1,000 calls / day</option>
+              </select>
+            </label>
+          </div>
+          <div class="tiny muted" style="margin-bottom:8px;">
+            API key is managed securely on the server (<code>GEMINI_API_KEY</code>) — never stored in the browser. Fast triage uses <code>gemini-decision-2</code>.
           </div>
           <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
             ${PARTNERS.map((p) => {

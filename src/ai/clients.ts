@@ -1,10 +1,12 @@
-import type { DecisionAnswer, DecisionQuestion } from './types';
+import type { AiPlannerModel, AiThinkingLevel, DecisionAnswer, DecisionQuestion } from './types';
 
 export interface AiServerStatus {
   configured: boolean;
   fastModel: string;
   plannerModel: string;
   fallbackModel: string;
+  availablePlannerModels?: AiPlannerModel[];
+  availableThinkingLevels?: AiThinkingLevel[];
 }
 
 export interface PlanToolCall {
@@ -15,7 +17,7 @@ export interface PlanToolCall {
 
 export interface PlanResponse {
   ok: boolean;
-  modelUsed?: 'gemini-3.5-flash-lite' | 'gemini-3.1-flash-lite';
+  modelUsed?: AiPlannerModel;
   fallbackTriggered?: boolean;
   interactionId?: string;
   text?: string;
@@ -41,6 +43,8 @@ export async function fetchAiServerStatus(): Promise<AiServerStatus> {
       fastModel: data.fastModel ?? 'gemini-decision-2',
       plannerModel: data.plannerModel ?? 'gemini-3.5-flash-lite',
       fallbackModel: data.fallbackModel ?? 'gemini-3.1-flash-lite',
+      availablePlannerModels: Array.isArray(data.availablePlannerModels) ? data.availablePlannerModels : undefined,
+      availableThinkingLevels: Array.isArray(data.availableThinkingLevels) ? data.availableThinkingLevels : undefined,
     };
   } catch {
     return { configured: false, fastModel: 'gemini-decision-2', plannerModel: 'gemini-3.5-flash-lite', fallbackModel: 'gemini-3.1-flash-lite' };
@@ -95,7 +99,9 @@ export async function callPlannerBrain(params: {
   system_instruction?: string;
   tools?: Array<Record<string, unknown>>;
   previous_interaction_id?: string;
-  thinking_level?: 'minimal' | 'medium' | 'high';
+  thinking_level?: AiThinkingLevel;
+  planner_model?: AiPlannerModel;
+  fallback_model?: AiPlannerModel;
   preferFallback?: boolean;
 }): Promise<PlanResponse> {
   try {
@@ -106,7 +112,7 @@ export async function callPlannerBrain(params: {
     });
     const data = (await res.json()) as {
       ok?: boolean;
-      modelUsed?: 'gemini-3.5-flash-lite' | 'gemini-3.1-flash-lite';
+      modelUsed?: AiPlannerModel;
       fallbackTriggered?: boolean;
       interaction?: Record<string, unknown>;
       error?: string;
@@ -117,7 +123,7 @@ export async function callPlannerBrain(params: {
     const { text, toolCalls } = extractInteractionOutput(data.interaction);
     return {
       ok: true,
-      modelUsed: data.modelUsed ?? 'gemini-3.5-flash-lite',
+      modelUsed: data.modelUsed ?? params.planner_model ?? 'gemini-3.5-flash-lite',
       fallbackTriggered: data.fallbackTriggered,
       interactionId: typeof data.interaction.id === 'string' ? data.interaction.id : undefined,
       text,

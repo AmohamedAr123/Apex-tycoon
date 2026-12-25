@@ -20,12 +20,19 @@ export type AiTriggerEvent =
 
 export type AiRuntimeStatus = 'live' | 'thinking' | 'heuristic' | 'disabled';
 
+export type AiPlannerModel =
+  | 'gemini-3.5-flash-lite'
+  | 'gemini-3.1-flash-lite'
+  | 'gemini-2.5-flash';
+
+export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
 export interface AiDecisionLogEntry {
   id: string;
   day: number;
   hour: number;
   timestampMs: number;
-  brain: 'decision-2' | '3.5-flash-lite' | '3.1-flash-lite' | 'heuristic';
+  brain: 'decision-2' | '3.5-flash-lite' | '3.1-flash-lite' | '2.5-flash' | 'heuristic';
   event: AiTriggerEvent;
   action: string;
   rationale: string;
@@ -68,6 +75,11 @@ export interface AiSettings {
   dailyBudget: number;
   callsToday: number;
   callsDayKey: string;
+  plannerModel?: AiPlannerModel;
+  fallbackModel?: AiPlannerModel;
+  thinkingLevel?: AiThinkingLevel;
+  dmThinkingLevel?: AiThinkingLevel;
+  useFastTriage?: boolean;
 }
 
 export interface AiToolResult {
