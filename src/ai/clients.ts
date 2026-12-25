@@ -87,7 +87,12 @@ export async function callDecisionBrain(
             ? val.probability
             : undefined,
         value: (val?.choice ?? val?.score ?? val?.noul ?? val?.value) as DecisionAnswer['value'],
-        scores: val?.scores && typeof val.scores === 'object' ? (val.scores as Record<string, number>) : undefined,
+        scores:
+          val?.scores && typeof val.scores === 'object'
+            ? (val.scores as Record<string, number>)
+            : val?.probabilities && typeof val.probabilities === 'object'
+            ? (val.probabilities as Record<string, number>)
+            : undefined,
       }));
     }
     return { ok: true, answers };

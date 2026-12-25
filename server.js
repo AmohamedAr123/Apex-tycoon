@@ -33,9 +33,33 @@ const ALLOWED_PLANNER_MODELS = new Set([
 ]);
 const ALLOWED_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high']);
 
+function isValidSecretString(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
+  if (!trimmed) return false;
+  const upper = trimmed.toUpperCase();
+  if (upper === 'MY_GEMINI_API_KEY' || upper === 'NO KEY SELECTED' || upper === 'UNDEFINED' || upper === 'NULL') {
+    return false;
+  }
+  return true;
+}
+
+function getApiKeyInfo() {
+  const candidates = [
+    ['Api', process.env.Api],
+    ['API', process.env.API],
+    ['GEMINI_API_KEY', process.env.GEMINI_API_KEY],
+  ];
+  for (const [name, raw] of candidates) {
+    if (isValidSecretString(raw)) {
+      return { name, key: raw.trim().replace(/^['"]|['"]$/g, '') };
+    }
+  }
+  return { name: '', key: '' };
+}
+
 function getApiKey() {
-  const key = process.env.GEMINI_API_KEY;
-  return typeof key === 'string' ? key.trim() : '';
+  return getApiKeyInfo().key;
 }
 
 function getClients() {
@@ -159,9 +183,63 @@ function formatInteractionsInput(input) {
   return null;
 }
 
+function normalizeDecisionQuestions(rawQuestions) {
+  if (!rawQuestions) return null;
+  if (!Array.isArray(rawQuestions) && typeof rawQuestions === 'object') {
+    const entries = Object.entries(rawQuestions);
+    if (entries.length === 0 || entries.length > 32) return null;
+    return rawQuestions;
+  }
+  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0 || rawQuestions.length > 32) {
+    return null;
+  }
+  const out = {};
+  for (let i = 0; i < rawQuestions.length; i++) {
+    const q = rawQuestions[i];
+    if (!q || typeof q !== 'object') continue;
+    const rawId = typeof q.id === 'string' ? q.id.replace(/[^A-Za-z0-9_-]/g, '_') : `q_${i}`;
+    const id = rawId.slice(0, 64) || `q_${i}`;
+    const instructions = String(q.instructions ?? q.prompt ?? '').trim();
+    if (!instructions) continue;
+
+    if (q.type === 'choice') {
+      let criteria = q.criteria;
+      if (!criteria || typeof criteria !== 'object' || Array.isArray(criteria)) {
+        const opts = Array.isArray(q.options) ? q.options : [];
+        criteria = {};
+        for (const opt of opts) {
+          const key = String(opt).trim();
+          if (key) criteria[key] = '';
+        }
+      }
+      if (Object.keys(criteria).length >= 2) {
+        out[id] = { type: 'choice', instructions, criteria };
+      }
+    } else if (q.type === 'score') {
+      const criteria = Array.isArray(q.criteria)
+        ? q.criteria
+        : Array.isArray(q.levels)
+        ? q.levels
+        : [];
+      if (criteria.length >= 2) {
+        out[id] = { type: 'score', instructions, criteria: criteria.map((c) => String(c)) };
+      }
+    } else {
+      const entry = { type: 'noul', instructions };
+      if (q.criteria && typeof q.criteria === 'object' && !Array.isArray(q.criteria)) {
+        entry.criteria = q.criteria;
+      }
+      out[id] = entry;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 app.get('/api/ai/status', (_req, res) => {
+  const info = getApiKeyInfo();
   res.json({
-    configured: Boolean(getApiKey()),
+    configured: Boolean(info.key),
+    keySource: info.name || null,
     fastModel: FAST_MODEL,
     plannerModel: PLANNER_MODEL,
     fallbackModel: FALLBACK_MODEL,
@@ -178,18 +256,15 @@ app.post('/api/ai/decision', async (req, res) => {
   }
   const { input, questions } = req.body ?? {};
   const formattedInput = formatInteractionsInput(input);
-  if (!formattedInput || !Array.isArray(questions) || questions.length === 0) {
-    res.status(400).json({ ok: false, error: 'Invalid decision payload: non-empty input and questions[] are required.' });
-    return;
-  }
-  if (questions.length > 32) {
-    res.status(400).json({ ok: false, error: 'Too many decision questions in a single batch.' });
+  const normalizedQuestions = normalizeDecisionQuestions(questions);
+  if (!formattedInput || !normalizedQuestions) {
+    res.status(400).json({ ok: false, error: 'Invalid decision payload: non-empty input and valid questions (1-32) are required.' });
     return;
   }
   const payload = {
     model: FAST_MODEL,
     input: formattedInput,
-    questions,
+    questions: normalizedQuestions,
   };
   try {
     const result = await clients.decisions.decisions.create(payload);
@@ -263,7 +338,8 @@ app.post('/api/ai/plan', async (req, res) => {
     res.json({ ok: true, modelUsed: primary, interaction });
   } catch (err) {
     const details = await extractSdkErrorDetails(err);
-    if (!preferFallback && requestedFallback !== primary && isQuotaError(err, details.message)) {
+    const modelUnavailable = details.status === 404 || /no longer available|not found/i.test(details.message);
+    if (!preferFallback && requestedFallback !== primary && (isQuotaError(err, details.message) || modelUnavailable)) {
       const fallbackPayload = buildPlanPayload(requestedFallback);
       try {
         const interaction = await clients.standard.interactions.create(fallbackPayload);
@@ -311,6 +387,7 @@ app.use((req, res) => {
 });
 
 app.listen(PORT, HOST, () => {
+  const info = getApiKeyInfo();
   console.log(`Apex Supply Tycoon running at http://${HOST}:${PORT}`);
-  console.log(`AI Live Mode: ${getApiKey() ? 'CONFIGURED (GEMINI_API_KEY found)' : 'OFFLINE HEURISTIC (GEMINI_API_KEY missing)'}`);
+  console.log(`AI Live Mode: ${info.key ? `CONFIGURED (${info.name} found)` : 'OFFLINE HEURISTIC (Api / GEMINI_API_KEY missing)'}`);
 });
