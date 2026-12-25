@@ -106,7 +106,7 @@ function fmtClock(day: number, hour: number): string {
 
 function renderBuildingThumb(def: BuildingDef, large = false): string {
   if (def.hasTexture) {
-    return `<img class="bldg-thumb ${large ? 'lg' : ''}" src="assets/buildings/${def.type}.png" alt="${def.name}" />`;
+    return `<img class="bldg-thumb ${large ? 'lg' : ''}" src="assets/buildings/${def.type}.png" alt="${def.name}" loading="lazy" />`;
   }
   return `<div class="bldg-thumb-icon ${large ? 'lg' : ''}" style="border-color:${def.color}66;background:radial-gradient(circle at 50% 55%, ${def.color}28, rgba(7,11,20,0.92))">${buildingIconSvg(def.type, large ? 28 : 22)}</div>`;
 }
@@ -833,7 +833,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
       <aside class="panel">
         <div class="panel-header">
           <div class="item-cell">
-            <span class="item-ico">${resourceIconSvg(selId, 24)}</span>
+            <span class="item-ico item-ico-lg">${resourceIconSvg(selId, 40)}</span>
             <div>
               <div class="panel-title">${selDef.name}</div>
               <div class="panel-sub">24h Vol: <span class="mono">${selEntry.volume24h.toLocaleString()}</span> · Transport: <span class="mono">${selDef.transportPerUnit}</span> · Fee: <span class="mono">${(feeRate * 100).toFixed(2)}%</span></div>

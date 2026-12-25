@@ -1,4 +1,4 @@
-import { loadState, registerAutoSave, saveState } from '@pillowfort/web-kit/platform';
+import { loadState, registerAutoSave, saveState } from './platform';
 import { initAudioAssets, isMuted, playSfx, toggleMute, unlockAndStartBgm } from './audio';
 import { startBackgroundCanvas } from './canvasBg';
 import {

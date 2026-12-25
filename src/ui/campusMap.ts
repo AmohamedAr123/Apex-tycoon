@@ -9,7 +9,7 @@ const STEP = 1 + PLOT_GAP;
 const ROAD_PAD = 0.4;
 const LAWN_PAD = 0.34;
 
-const TEXTURED_BUILDINGS: BuildingType[] = [
+const CORE_PRELOAD_BUILDINGS: BuildingType[] = [
   'reservoir',
   'farm',
   'plantation',
@@ -21,13 +21,20 @@ const TEXTURED_BUILDINGS: BuildingType[] = [
 const spriteCache: Record<string, HTMLImageElement> = {};
 let assetsInitialized = false;
 
+function getBuildingSprite(type: BuildingType): HTMLImageElement {
+  const cached = spriteCache[type];
+  if (cached) return cached;
+  const img = new Image();
+  img.src = `assets/buildings/${type}.png`;
+  spriteCache[type] = img;
+  return img;
+}
+
 export function preloadCampusAssets(): void {
   if (assetsInitialized) return;
   assetsInitialized = true;
-  for (const type of TEXTURED_BUILDINGS) {
-    const img = new Image();
-    img.src = `assets/buildings/${type}.png`;
-    spriteCache[type] = img;
+  for (const type of CORE_PRELOAD_BUILDINGS) {
+    getBuildingSprite(type);
   }
   const tree = new Image();
   tree.src = 'assets/buildings/tree_cluster.png';
@@ -734,7 +741,7 @@ export function createCampusMapController(
     const drawX = Math.round(bottomCorner.x - drawW * 0.5);
     const drawY = Math.round(bottomCorner.y - drawH * 0.986 + liftY);
 
-    const img = def.hasTexture ? spriteCache[btype] : undefined;
+    const img = def.hasTexture ? getBuildingSprite(btype) : undefined;
     if (img && img.complete && img.naturalWidth > 0) {
       c.save();
       c.imageSmoothingEnabled = true;
