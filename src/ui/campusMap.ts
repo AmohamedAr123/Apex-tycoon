@@ -1,3 +1,4 @@
+import { BUILDING_ARTWORK_URL } from '../config';
 import { BUILDINGS, RESOURCES } from '../data/catalog';
 import type { BuildingDef, BuildingType, GameState, PlotState } from '../types';
 
@@ -25,7 +26,7 @@ function getBuildingSprite(type: BuildingType): HTMLImageElement {
   const cached = spriteCache[type];
   if (cached) return cached;
   const img = new Image();
-  img.src = `assets/buildings/${type}.png`;
+  img.src = `${BUILDING_ARTWORK_URL}/${type}.png`;
   spriteCache[type] = img;
   return img;
 }
@@ -37,7 +38,7 @@ export function preloadCampusAssets(): void {
     getBuildingSprite(type);
   }
   const tree = new Image();
-  tree.src = 'assets/buildings/tree_cluster.png';
+  tree.src = `${BUILDING_ARTWORK_URL}/tree_cluster.png`;
   spriteCache.tree_cluster = tree;
 }
 

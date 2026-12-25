@@ -1,3 +1,4 @@
+import { BUILDING_ARTWORK_URL, ITEM_ARTWORK_URL } from '../config';
 import {
   ABUNDANCE_SPECS,
   AVERAGE_SALARY,
@@ -173,7 +174,7 @@ function qualityStars(q: number): string {
 
 function renderBuildingThumb(def: BuildingDef, large = false): string {
   if (def.hasTexture) {
-    return `<img class="${large ? 'panel-building-img' : 'bldg-thumb'}" src="assets/buildings/${def.type}.png" alt="${def.name}" loading="lazy" />`;
+    return `<img class="${large ? 'panel-building-img' : 'bldg-thumb'}" src="${BUILDING_ARTWORK_URL}/${def.type}.png" alt="${def.name}" loading="lazy" />`;
   }
   return `<div class="bldg-thumb-icon ${large ? 'lg' : ''}" style="border-color:${def.color}66">${buildingIconSvg(def.type, large ? 32 : 22)}</div>`;
 }
@@ -889,7 +890,7 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
             return `
               <div class="wh-card ${row.qty <= 0 ? 'empty' : ''} ${selected ? 'selected' : ''}" data-action="wh-select-card" data-key="${key}">
                 <span class="quality-indicator">${qualityStars(row.quality)}</span>
-                <img class="wh-card-img" src="assets/items/${encodeURIComponent(row.itemId)}.png" alt="${def.name}" loading="lazy" />
+                <img class="wh-card-img" src="${ITEM_ARTWORK_URL}/${encodeURIComponent(row.itemId)}.png" alt="${def.name}" loading="lazy" />
                 <div class="wh-card-name">${def.name}</div>
                 <div class="wh-card-qty">${row.qty > 0 ? row.qty.toLocaleString() : '0'}</div>
                 <div class="wh-card-cost">${row.qty > 0 ? `${fmtMoney(row.avgCost)}/u` : `Spot ${fmtMoney(getSpotPrice(s, row.itemId, 0))}`}</div>
