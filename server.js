@@ -30,6 +30,8 @@ const ALLOWED_PLANNER_MODELS = new Set([
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
+  'gemma-4-26b-a4b-it',
+  'gemma-4-31b-it',
 ]);
 const ALLOWED_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high']);
 
@@ -384,7 +386,7 @@ app.post('/api/ai/plan', async (req, res) => {
     if (!baseParams.previous_interaction_id) {
       payload.store = false;
     }
-    if (model !== 'gemini-2.5-flash') {
+    if (model !== 'gemini-2.5-flash' && !model.startsWith('gemma-4-')) {
       payload.generation_config = includeSummaries
         ? { thinking_level: level, thinking_summaries: 'auto' }
         : { thinking_level: level };

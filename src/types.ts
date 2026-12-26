@@ -471,6 +471,11 @@ export interface OfflineSummary {
   taxesAndInterestPaid: number;
   aiActionsTaken: number;
   recordedAtMs: number;
+  buildingsFinished?: number;
+  upgradesFinished?: number;
+  economyPhaseChanged?: boolean;
+  aiWakeupsTriggered?: number;
+  aiTriggeredCompanies?: string[];
 }
 
 export interface ExecCompetingOffer {

@@ -443,6 +443,65 @@ export const AI_TOOL_DECLARATIONS = [
   },
 ];
 
+/** Ultra-lean toolset for Gemma 4 26B simple DM / chatter & lightweight agreement turns (~350 tok vs 2,200+ tok). */
+export const GEMMA_SIMPLE_TOOL_DECLARATIONS = [
+  {
+    type: 'function',
+    name: 'send_dm',
+    description: 'Reply to the player DM (targetCompanyId="player"). Keep messages concise and honest.',
+    parameters: {
+      type: 'object',
+      properties: {
+        targetCompanyId: { type: 'string' },
+        message: { type: 'string' },
+      },
+      required: ['message'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'accept_contract',
+    description: 'Accept a fair pending incoming contract from evaluatedContracts.',
+    parameters: {
+      type: 'object',
+      properties: { contractId: { type: 'string' } },
+      required: ['contractId'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'decline_contract',
+    description: 'Decline a pending contract with a brief reason.',
+    parameters: {
+      type: 'object',
+      properties: { contractId: { type: 'string' }, reason: { type: 'string' } },
+      required: ['contractId'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'update_long_term_plan',
+    description: 'Optional: update playerTrustDelta (-5..+5) or brief notesToSelf.',
+    parameters: {
+      type: 'object',
+      properties: {
+        currentGoal: { type: 'string' },
+        playerTrustDelta: { type: 'number' },
+        notesToSelf: { type: 'string' },
+      },
+      required: ['currentGoal'],
+    },
+  },
+];
+
+/** Single-pass planner toolset for Gemma 4 (omits lookup_building_library to avoid multi-pass TPM spikes). */
+export const GEMMA_PLANNER_TOOL_DECLARATIONS = AI_TOOL_DECLARATIONS.filter(
+  (t) => t.name !== 'lookup_building_library'
+).map((t) => ({
+  ...t,
+  description: t.description.slice(0, 120),
+}));
+
 export const AI_TOOL_CATEGORIES: Record<string, string> = {
   construct_building: 'Building & Plots',
   upgrade_building: 'Building & Plots',

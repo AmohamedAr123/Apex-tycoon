@@ -1135,3 +1135,253 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
     },
   };
 }
+
+export function isGemma4Model(model?: string): boolean {
+  return typeof model === 'string' && model.startsWith('gemma-4-');
+}
+
+/**
+ * Lossless compact encoding of CompactAiSnapshot for Gemma 4 26B / 31B.
+ * Preserves ALL game information (buildings, recipes, inputs, 2h/4h/6h quotes,
+ * plots, activeForecast8h, inventory, prices, contracts, peers, 14 recentDms,
+ * olderDmMemory, and strategic plan) using short keys/tuples so sys+input+tools stays < 10k tokens.
+ */
+export function buildCompactAiSnapshotForGemma4(
+  s: GameState,
+  company: AiCompanyState
+): Record<string, unknown> {
+  const full = buildCompactAiSnapshot(s, company);
+
+  // Compact owned building catalog: keeps every building, every recipe, every input & stock/deficit
+  const cat: Record<string, unknown> = {};
+  const plotLevelByIdx = new Map<number, number>();
+  for (const p of full.plots) plotLevelByIdx.set(p.index, p.level);
+
+  for (const [bType, d] of Object.entries(full.buildingCatalog)) {
+    const entry: Record<string, unknown> = {
+      n: d.name,
+      c: d.category,
+      p: d.ownedPlotIndices,
+      lv: d.ownedPlotIndices.map((idx) => plotLevelByIdx.get(idx) ?? 1),
+      w1: d.baseWagePerHrLv1,
+      bC: d.buildCostUsd,
+      bH: d.buildTimeHrs,
+    };
+    if (d.hasAbundance) entry.ab = 1;
+    if (d.eligibleForRobots) entry.rob = 1;
+    if (d.maxLevel !== null && d.maxLevel !== undefined) entry.mLv = d.maxLevel;
+    if (d.recipes.length > 0) {
+      // [id, out, outQty, hrs, uHr1, wage1, uCost1, use('i'|'s'), profHr1|null, mPct|null, inputs:[[itemId,qty,def,buyCost]]]
+      entry.r = d.recipes.map((r) => [
+        r.recipeId,
+        r.outputId,
+        r.outputQty,
+        r.hoursPerBatchLv1,
+        r.unitsPerHrLv1,
+        r.wagePerBatchLv1,
+        r.unitCostLv1,
+        r.intendedUse === 'internal_input' ? 'i' : 's',
+        r.intendedUse === 'sellable_good' ? r.estProfitPerHrLv1 ?? 0 : null,
+        r.intendedUse === 'sellable_good' ? r.estMarginPct ?? 0 : null,
+        r.inputs.map((inp) => [inp.itemId, inp.qtyPerBatch, inp.deficitPerBatch, inp.estBuyCostPerBatch]),
+      ]);
+    }
+    if (d.retailCatalog && d.retailCatalog.length > 0) {
+      entry.ret = d.retailCatalog.map((it) => [
+        it.itemId,
+        it.spotQ0,
+        it.stockOwned,
+        it.estUnitsPerHrLv1At105Pct,
+        it.estProfitPerHrLv1At105Pct,
+      ]);
+    }
+    cat[bType] = entry;
+  }
+
+  // Compact deduplicated idleRunQuotes: keeps exact 2h/4h/6h qty, cashReq, affordable, wage, inputBuy, unitCost, profIfSell, missing
+  const qts: Record<string, unknown> = {};
+  for (const [qk, set] of Object.entries(full.idleRunQuotes)) {
+    const rMap: Record<string, unknown> = {};
+    for (const [rid, q] of Object.entries(set)) {
+      const c4 = q.cost4h;
+      const isSell = q.intendedUse === 'sellable_good';
+      const obj: Record<string, unknown> = {
+        u: isSell ? 's' : 'i',
+        // [qty, cashReq, ok(1|0), profIfSell|null]
+        h2: [q.cost2h.qty, q.cost2h.totalCashRequired, q.cost2h.affordableNow ? 1 : 0, isSell ? q.cost2h.estProfitIfSold ?? 0 : null],
+        // [qty, cashReq, ok(1|0), wage, inBuy, prodCost, uCost, profIfSell|null, mPct|null]
+        h4: [c4.qty, c4.totalCashRequired, c4.affordableNow ? 1 : 0, c4.wageCost, c4.inputsBuyCostIfMissing, c4.totalProductionCost, c4.unitCost, isSell ? c4.estProfitIfSold ?? 0 : null, isSell ? c4.estMarginPct ?? 0 : null],
+        h6: [q.cost6h.qty, q.cost6h.totalCashRequired, q.cost6h.affordableNow ? 1 : 0, isSell ? q.cost6h.estProfitIfSold ?? 0 : null],
+      };
+      if (c4.missingToBuy && Object.keys(c4.missingToBuy).length > 0) {
+        obj.miss4 = c4.missingToBuy;
+      }
+      rMap[rid] = obj;
+    }
+    qts[qk] = rMap;
+  }
+
+  // Compact plots (omits empty/default noise while keeping every active & idle field)
+  const plots = full.plots.map((p) => {
+    if (p.isEmpty) return { i: p.index, t: null, st: 'empty' };
+    const o: Record<string, unknown> = {
+      i: p.index,
+      t: p.buildingType,
+      lv: p.level,
+      st: p.status,
+      qFree: p.queueHoursFree,
+      wHr: p.effectiveWagePerHr,
+    };
+    if (p.isIdle) o.idle = 1;
+    if (p.remH > 0) o.remH = p.remH;
+    if (p.queueLen > 0) o.qLen = p.queueLen;
+    if (p.quoteKey) o.qk = p.quoteKey;
+    if (p.abundancePct !== undefined) o.ab = p.abundancePct;
+    if (p.hasRobots) o.rob = 1;
+    else if (p.robotsInstalled) o.robOff = 1;
+    if (p.robotsCost !== undefined) o.robC = p.robotsCost;
+    if (p.effectiveSpeedMult !== undefined && p.effectiveSpeedMult !== p.level) o.spd = p.effectiveSpeedMult;
+    if (p.upgradeCost !== undefined) o.upg = [p.upgradeCost, p.upgradeTimeHrs, p.upgradeAffordable ? 1 : 0];
+    if (p.activeOutput) o.out = [p.activeOutput, p.activeQuality ?? 0, p.activeQty ?? 0];
+    if (p.retailItem) o.ret = [p.retailItem, p.retailQuality ?? 0, p.retailRemaining ?? 0, p.retailUnitPrice ?? 0];
+    return o;
+  });
+
+  // Compact activeForecast8h
+  const af = full.activeForecast8h;
+  const forecast = {
+    h: af.horizonHours,
+    rev8: af.totalProjectedSellRev8h,
+    prof8: af.totalProjectedSellProfit8h,
+    fin: af.finishingOutputs,
+    jobs: af.activeJobs.map((j) => [
+      j.plotIndex,
+      j.kind === 'production' ? 'p' : j.kind === 'queued_production' ? 'q' : 'r',
+      j.itemId,
+      j.quality,
+      j.qty,
+      j.hoursLeft,
+      j.etaHoursFromNow,
+      j.finishesWithin8h ? 1 : 0,
+      j.intendedUse === 'internal_input' ? 'i' : 's',
+      j.estProfitIfSold ?? null,
+    ]),
+  };
+
+  return {
+    legend:
+      'r=[id,out,qty,hrs,uHr1,w1,uC1,use(i|s),profHr1,mPct,[[inId,need,def,buyC]]]; ret=[item,spot,have,uHr1,profHr1]; h2/h6=[qty,cash,ok,prof]; h4=[qty,cash,ok,wage,inBuy,prodC,uC,prof,mPct]; jobs=[plot,p|q|r,item,q,qty,hLeft,eta,in8h,i|s,prof]; peers=[id,n,isPl,cv,sell,buy,trust,done,dec,agr]; inv=[item,q,qty,avg]; upg=[cost,hrs,ok]',
+    g: {
+      d: full.global.day,
+      h: full.global.utcHour,
+      eco: full.global.economyPhase,
+      sea: full.global.activeSeason,
+      mod: full.global.relevantModifiers.map((m) => [m.itemId, m.speedPct]),
+    },
+    co: {
+      id: full.company.id,
+      n: full.company.name,
+      per: full.company.personality,
+      sp: full.company.specialty,
+      cash: full.company.cash,
+      cv: full.company.companyValue,
+      lv: full.company.playerLevel,
+      maxQ: full.company.maxQueueHours,
+      debt: full.company.debt,
+      cred: full.company.creditRemaining,
+      bSlots: full.company.bondSlotsLeft,
+      tr: full.company.transportOwned,
+      goal: full.company.currentGoal,
+      steps: full.company.planSteps,
+      trust: full.company.playerTrust,
+      notes: full.company.notesToSelf,
+      last: full.company.lastDecisions,
+    },
+    sum: {
+      idle: full.planningSummary.idlePlotIndices,
+      empty: full.planningSummary.emptyPlotIndices,
+      busy: full.planningSummary.busyPlotIndices,
+      wAllHr: full.planningSummary.totalHourlyWageIfAllActive,
+      buyPwr: full.planningSummary.totalBuyingPowerWithDebt,
+      topUpg: full.planningSummary.nextUpgradeTargets.map((u) => [u.plotIndex, u.buildingType, u.targetLevel, u.cost, u.affordableNow ? 1 : 0, u.cashGap]),
+      topRec: full.planningSummary.topOwnedRecipes.map((r) => [r.buildingType, r.recipeId, r.intendedUse === 'internal_input' ? 'i' : 's', r.unitCostLv1, r.estProfitPerHrLv1 ?? null, r.canRun1BatchFromStock ? 1 : 0]),
+    },
+    activeForecast8h: forecast,
+    buildingCatalog: cat,
+    idleRunQuotes: qts,
+    libIds: full.buildingLibraryAvailable.buildingTypes.map((b) => b.id),
+    plots,
+    inv: full.inventory.map((l) => [l.item, l.q, l.qty, l.avg]),
+    px: full.prices,
+    opp: full.marketOpportunities.map((o) => [o.itemId, o.quality, o.spotPrice, o.exchangeSellerNet, o.retailSpotAt108Pct ?? null, o.estRetailUnitsPerHr ?? null]),
+    ctrIn: full.evaluatedContracts,
+    ctrOut: full.outgoingContracts,
+    peers: full.ecosystemPeers.map((p) => [p.id, p.name, p.isPlayer ? 1 : 0, p.companyValue, p.sellsItems, p.buysItems, p.trust, p.dealsCompleted, p.dealsDeclined, p.activeAgreementSummary ?? '']),
+    recentDms: full.recentDms,
+    ...(full.olderDmMemory ? { olderDmMemory: full.olderDmMemory } : {}),
+    peerDms: full.recentPeerDms,
+    strat: {
+      ph: full.strategicContext.strategicPlan.phase,
+      hr: full.strategicContext.strategicPlan.horizonHours,
+      remM: full.strategicContext.strategicPlan.remainingMinutesUntilNextReview,
+      ms: full.strategicContext.strategicPlan.milestones,
+      pref: full.strategicContext.strategicPlan.preferredPartners,
+      fb: full.strategicContext.strategicPlan.fallbackAction,
+      fail: full.strategicContext.recentFailures,
+      qU: full.strategicContext.qualityUnlocks,
+    },
+  };
+}
+
+/**
+ * Ultra-lightweight snapshot for Gemma 4 26B when gemini-decision-2 routes a DM as simple/chatter.
+ * Keeps only company identity, trust, active agreement, brief running summary, stock, key prices,
+ * player contracts, recentDms, and olderDmMemory (~450-800 tok) to avoid TPM exhaustion.
+ */
+export function buildGemmaSimpleSnapshot(
+  s: GameState,
+  company: AiCompanyState
+): Record<string, unknown> {
+  const full = buildCompactAiSnapshot(s, company);
+  const playerPeer = full.ecosystemPeers.find((p) => p.isPlayer);
+
+  const keyPriceItems = new Set<string>(company.preferredItems.slice(0, 8));
+  for (const lot of full.inventory.slice(0, 10)) keyPriceItems.add(lot.item);
+  const px: Record<string, number> = {};
+  for (const itemId of keyPriceItems) {
+    if (typeof full.prices[itemId] === 'number') px[itemId] = full.prices[itemId];
+  }
+
+  return {
+    co: {
+      id: full.company.id,
+      n: full.company.name,
+      sp: full.company.specialty,
+      per: full.company.personality,
+      cash: full.company.cash,
+      trust: playerPeer?.trust ?? full.company.playerTrust,
+      goal: full.company.currentGoal,
+      ...(playerPeer?.activeAgreementSummary ? { agree: playerPeer.activeAgreementSummary } : {}),
+      ...(full.company.notesToSelf ? { notes: full.company.notesToSelf.slice(0, 120) } : {}),
+    },
+    eco: {
+      d: full.global.day,
+      h: full.global.utcHour,
+      ph: full.global.economyPhase,
+      sea: full.global.activeSeason,
+    },
+    ops: {
+      idlePlots: full.planningSummary.idlePlotIndices.length,
+      busyPlots: full.planningSummary.busyPlotIndices.length,
+      running: full.activeForecast8h.activeJobs
+        .slice(0, 6)
+        .map((j) => [j.itemId, j.qty, j.hoursLeft]),
+    },
+    inv: full.inventory.slice(0, 14).map((l) => [l.item, l.q, l.qty]),
+    px,
+    ...(full.evaluatedContracts.length > 0 ? { ctrIn: full.evaluatedContracts.slice(0, 4) } : {}),
+    recentDms: full.recentDms,
+    ...(full.olderDmMemory ? { olderDmMemory: full.olderDmMemory } : {}),
+  };
+}
+

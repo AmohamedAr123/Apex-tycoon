@@ -434,6 +434,8 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
                 <option value="gemini-3.5-flash-lite" ${(s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite') === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite (Fast)</option>
                 <option value="gemini-3.1-flash-lite" ${s.aiSettings?.plannerModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>gemini-3.1-flash-lite (Lite)</option>
                 <option value="gemini-2.5-flash" ${s.aiSettings?.plannerModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Balanced)</option>
+                <option value="gemma-4-26b-a4b-it" ${s.aiSettings?.plannerModel === 'gemma-4-26b-a4b-it' ? 'selected' : ''}>gemma-4-26b-a4b-it (Compact ≤10k)</option>
+                <option value="gemma-4-31b-it" ${s.aiSettings?.plannerModel === 'gemma-4-31b-it' ? 'selected' : ''}>gemma-4-31b-it (Compact ≤10k)</option>
               </select>
             </label>
             <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">
@@ -442,6 +444,8 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
                 <option value="gemini-3.1-flash-lite" ${(s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite') === 'gemini-3.1-flash-lite' ? 'selected' : ''}>gemini-3.1-flash-lite (Lite)</option>
                 <option value="gemini-3.5-flash-lite" ${s.aiSettings?.fallbackModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite (Fast)</option>
                 <option value="gemini-2.5-flash" ${s.aiSettings?.fallbackModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Balanced)</option>
+                <option value="gemma-4-26b-a4b-it" ${s.aiSettings?.fallbackModel === 'gemma-4-26b-a4b-it' ? 'selected' : ''}>gemma-4-26b-a4b-it (Compact ≤10k)</option>
+                <option value="gemma-4-31b-it" ${s.aiSettings?.fallbackModel === 'gemma-4-31b-it' ? 'selected' : ''}>gemma-4-31b-it (Compact ≤10k)</option>
               </select>
             </label>
             <label class="tiny" style="display:flex;flex-direction:column;gap:3px;">

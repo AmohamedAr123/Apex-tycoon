@@ -10,10 +10,30 @@ import {
 import {
   captureCompanyMemorySnapshot,
   computeAiMessageEffect,
+  GEMMA4_COMPACT_SYSTEM_PROMPT,
   GENERAL_GAME_MECHANICS_PROMPT,
 } from '../ai/controller';
-import { buildCompactAiSnapshot } from '../ai/snapshot';
-import { AI_TOOL_CATEGORIES, AI_TOOL_DECLARATIONS, executeAiTool } from '../ai/tools';
+import {
+  buildDmRouterInput,
+  buildDmRouterQuestions,
+  type DmRouteTarget,
+  GEMMA_SIMPLE_SYSTEM_PROMPT,
+  parseDmRouteDecision,
+  resolveRoutedDmModels,
+} from '../ai/dmRouter';
+import {
+  buildCompactAiSnapshot,
+  buildCompactAiSnapshotForGemma4,
+  buildGemmaSimpleSnapshot,
+  isGemma4Model,
+} from '../ai/snapshot';
+import {
+  AI_TOOL_CATEGORIES,
+  AI_TOOL_DECLARATIONS,
+  executeAiTool,
+  GEMMA_PLANNER_TOOL_DECLARATIONS,
+  GEMMA_SIMPLE_TOOL_DECLARATIONS,
+} from '../ai/tools';
 import type {
   AiCompanyState,
   AiPlannerModel,
@@ -26,6 +46,7 @@ import { getSpotPrice } from '../sim/engine';
 import type { AiMessageEffect, EconomyPhase, GameState } from '../types';
 
 export type AiLabMode = 'planner' | 'decision' | 'dm' | 'batch';
+export type AiLabDmRouteMode = 'auto' | 'force_simple_gemma' | 'force_complex_flash';
 export type AiLabCondition =
   | 'DAILY_STRATEGIC_REVIEW'
   | 'IDLE_PLOT_CHECK'
@@ -55,6 +76,20 @@ export interface AiLabRequestPass {
   purpose: string;
 }
 
+export interface AiLabRoutingTrace {
+  routedBy: 'gemini-decision-2' | 'manual_override';
+  chosenRoute: DmRouteTarget;
+  confidence: number;
+  probabilities?: Record<string, number>;
+  routerInput: string;
+  routerQuestions: DecisionQuestion[];
+  durationMs: number;
+  tokens: number;
+  fallbackReason?: string;
+  ok: boolean;
+  error?: string;
+}
+
 export interface AiLabRunRecord {
   id: string;
   timestamp: string;
@@ -73,6 +108,7 @@ export interface AiLabRunRecord {
   error?: string;
   requestsSent: number;
   requestBreakdown: AiLabRequestPass[];
+  routing?: AiLabRoutingTrace;
   promptSent: {
     endpoint: string;
     method: 'POST';
@@ -123,12 +159,14 @@ export interface AiLabDmEntry {
   thoughts?: string;
   requestsSent?: number;
   tokens?: number;
+  routeLabel?: string;
   effects?: AiMessageEffect;
 }
 
 export interface PersistedAiLabState {
   version: 1;
   mode: AiLabMode;
+  dmRouteMode?: AiLabDmRouteMode;
   condition: AiLabCondition;
   partnerId: string;
   plannerModel: AiPlannerModel;
@@ -169,6 +207,7 @@ export function serializeAiLabState(lab: AiLabState): PersistedAiLabState {
   return {
     version: 1,
     mode: lab.mode,
+    dmRouteMode: lab.dmRouteMode,
     condition: lab.condition,
     partnerId: lab.partnerId,
     plannerModel: lab.plannerModel,
@@ -192,6 +231,9 @@ export function hydrateAiLabState(lab: AiLabState, saved: unknown): void {
   if (p.mode === 'planner' || p.mode === 'decision' || p.mode === 'dm' || p.mode === 'batch') {
     lab.mode = p.mode;
   }
+  if (p.dmRouteMode === 'auto' || p.dmRouteMode === 'force_simple_gemma' || p.dmRouteMode === 'force_complex_flash') {
+    lab.dmRouteMode = p.dmRouteMode;
+  }
   if (typeof p.condition === 'string' && p.condition in CONDITION_LABELS) {
     lab.condition = p.condition as AiLabCondition;
   }
@@ -199,14 +241,18 @@ export function hydrateAiLabState(lab: AiLabState, saved: unknown): void {
   if (
     p.plannerModel === 'gemini-3.5-flash-lite' ||
     p.plannerModel === 'gemini-3.1-flash-lite' ||
-    p.plannerModel === 'gemini-2.5-flash'
+    p.plannerModel === 'gemini-2.5-flash' ||
+    p.plannerModel === 'gemma-4-26b-a4b-it' ||
+    p.plannerModel === 'gemma-4-31b-it'
   ) {
     lab.plannerModel = p.plannerModel;
   }
   if (
     p.fallbackModel === 'gemini-3.5-flash-lite' ||
     p.fallbackModel === 'gemini-3.1-flash-lite' ||
-    p.fallbackModel === 'gemini-2.5-flash'
+    p.fallbackModel === 'gemini-2.5-flash' ||
+    p.fallbackModel === 'gemma-4-26b-a4b-it' ||
+    p.fallbackModel === 'gemma-4-31b-it'
   ) {
     lab.fallbackModel = p.fallbackModel;
   }
@@ -274,6 +320,7 @@ export interface AiLabState {
   status: AiServerStatus | null;
   lastSmokeTest: AiTestResponse | null;
   mode: AiLabMode;
+  dmRouteMode: AiLabDmRouteMode;
   condition: AiLabCondition;
   partnerId: string;
   plannerModel: AiPlannerModel;
@@ -304,6 +351,7 @@ export function createAiLabState(): AiLabState {
     status: null,
     lastSmokeTest: null,
     mode: 'planner',
+    dmRouteMode: 'auto',
     condition: 'DAILY_STRATEGIC_REVIEW',
     partnerId: 'verdant',
     plannerModel: 'gemini-3.5-flash-lite',
@@ -371,22 +419,35 @@ function esc(raw: unknown): string {
 }
 
 const SNAPSHOT_SECTION_LABELS: Record<string, string> = {
+  legend: 'Gemma 4 Compact Key Legend',
+  co: 'Company Identity, Cash & Trust (Simple Gemma)',
+  eco: 'Economy Phase & Day (Simple Gemma)',
+  ops: 'Plot Operations Summary (Idle, Busy & Running Jobs)',
+  inv: 'Current Inventory Stock (Compact)',
+  px: 'Key Spot Prices (Compact)',
+  ctrIn: 'Incoming Pending Contracts (Compact)',
   global: 'Global Economy & Season',
   company: 'Company Identity, Cash, Debt & Memory',
   planningSummary: 'Planning Summary (Idle/Empty Plots & Top Recipes)',
   activeForecast8h: 'Active 8h Forecast (Exact Running Jobs & Profit Ground Truth)',
+  fcst8: 'Active 8h Forecast (Compact)',
   buildingCatalog: 'Owned Building Catalog (Full Costs, Inputs & Conditional Profit)',
+  bldg: 'Owned Building Catalog (Compact)',
   idleRunQuotes: 'Deduplicated 2h/4h/6h Pre-Production Quotes (Keyed Once per Idle Type & Level)',
+  idleQ: 'Deduplicated 2h/4h/6h Quotes (Compact)',
   buildingLibraryAvailable: 'On-Demand Specialty Building Library Index',
+  libIds: 'On-Demand Specialty Building Library IDs',
   plots: 'Physical Plots (Links to idleRunQuotes via quoteKey When Idle)',
   inventory: 'Current Inventory Stock',
   prices: 'Spot Prices (Relevant Neighborhood)',
   marketOpportunities: 'Market Opportunities',
   evaluatedContracts: 'Evaluated Incoming Contracts (Win-Win / Fair / Loss)',
   outgoingContracts: 'Outgoing Contracts Sent by This Company',
+  ctrOut: 'Outgoing Contracts (Compact)',
   ecosystemPeers: 'Ecosystem Peers (Player & Rival Companies)',
-  recentDms: 'Recent Player DMs (Last 14 Turns)',
-  olderDmMemory: 'Earlier DM Memory (Key Highlights Before Last 14 Turns)',
+  peers: 'Ecosystem Peers (Compact)',
+  recentDms: 'Recent Player DMs',
+  olderDmMemory: 'Earlier DM Memory (Before Recent Window)',
   recentPeerDms: 'Recent Peer DMs',
   strategicContext: 'Active Strategic Plan & Unlocks',
 };
@@ -691,36 +752,113 @@ function cloneStateForCondition(
   return { simState, simCompany, eventName };
 }
 
-export function buildLabPromptPreview(s: GameState, lab: AiLabState): { systemPrompt: string; userPrompt: string } {
+function formatRouteLabel(routing?: AiLabRoutingTrace): string | undefined {
+  if (!routing) return undefined;
+  const target =
+    routing.chosenRoute === 'simple_gemma_26b'
+      ? 'Gemma 4 26B Simple'
+      : 'Gemini 3.5 Flash Complex';
+  if (routing.routedBy === 'manual_override') {
+    return `Manual → ${target}`;
+  }
+  if (!routing.ok || routing.fallbackReason) {
+    return `Decision-2 fallback → ${target}`;
+  }
+  const pct = routing.confidence > 0 ? ` (${Math.round(routing.confidence * 100)}%)` : '';
+  return `Decision-2 → ${target}${pct}`;
+}
+
+export interface LabPromptPreviewResult {
+  systemPrompt: string;
+  userPrompt: string;
+  routerPreview?: {
+    input: string;
+    questions: DecisionQuestion[];
+    simpleCompareTokens: number;
+    complexCompareTokens: number;
+  };
+  isSimpleGemmaPreview?: boolean;
+  isGemma4CompactPreview?: boolean;
+  activeTools: readonly unknown[];
+}
+
+export function buildLabPromptPreview(s: GameState, lab: AiLabState): LabPromptPreviewResult {
   const company = ensurePartnerId(s, lab);
   if (!company) {
-    return { systemPrompt: '', userPrompt: 'No AI rival companies found in state.' };
+    return {
+      systemPrompt: '',
+      userPrompt: 'No AI rival companies found in state.',
+      activeTools: AI_TOOL_DECLARATIONS,
+    };
   }
+  const effectiveCondition = lab.mode === 'dm' ? 'PLAYER_DM_RECEIVED' : lab.condition;
   const { simState, simCompany, eventName } = cloneStateForCondition(
     s,
     company.id,
-    lab.mode === 'dm' ? 'PLAYER_DM_RECEIVED' : lab.condition,
+    effectiveCondition,
     lab.dmMessage,
     lab.economyOverride,
     lab.cashOverride,
     lab.dmTranscript
   );
-  const snapshot = buildCompactAiSnapshot(simState, simCompany);
-  const systemPrompt = GENERAL_GAME_MECHANICS_PROMPT;
+  const effectiveModel = lab.preferFallback ? lab.fallbackModel : lab.plannerModel;
 
   if (lab.mode === 'decision') {
+    const snapshot = buildCompactAiSnapshot(simState, simCompany);
     return {
       systemPrompt: '(Decisions API uses structured questions instead of system_instruction)',
       userPrompt: JSON.stringify({ events: [eventName], snapshot }, null, 2),
+      activeTools: AI_TOOL_DECLARATIONS,
     };
   }
 
   const isDm = lab.mode === 'dm' || lab.condition === 'PLAYER_DM_RECEIVED';
-  const userPrompt = isDm
-    ? `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(snapshot)}`
-    : `Events: ${eventName}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches), call lookup_building_library ONLY if constructing an unowned building, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
+  if (isDm) {
+    const routerInput = buildDmRouterInput(simState, simCompany, lab.dmMessage);
+    const routerQs = buildDmRouterQuestions();
 
-  return { systemPrompt, userPrompt };
+    const simpleSnap = buildGemmaSimpleSnapshot(simState, simCompany);
+    const simpleUser = `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nReply honestly in 1-3 sentences via send_dm(targetCompanyId="player", message=...).\nSnapshot: ${JSON.stringify(simpleSnap)}`;
+    const simpleTotalTok =
+      estimateTokens(GEMMA_SIMPLE_SYSTEM_PROMPT) +
+      estimateTokens(simpleUser) +
+      (lab.includeTools ? estimateTokens(GEMMA_SIMPLE_TOOL_DECLARATIONS) : 0);
+
+    const complexSnap = buildCompactAiSnapshot(simState, simCompany);
+    const complexUser = `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(complexSnap)}`;
+    const complexTotalTok =
+      estimateTokens(GENERAL_GAME_MECHANICS_PROMPT) +
+      estimateTokens(complexUser) +
+      (lab.includeTools ? estimateTokens(AI_TOOL_DECLARATIONS) : 0);
+
+    const showSimple = lab.dmRouteMode === 'force_simple_gemma' || (lab.dmRouteMode === 'auto' && isGemma4Model(effectiveModel));
+    return {
+      systemPrompt: showSimple ? GEMMA_SIMPLE_SYSTEM_PROMPT : GENERAL_GAME_MECHANICS_PROMPT,
+      userPrompt: showSimple ? simpleUser : complexUser,
+      routerPreview: {
+        input: routerInput,
+        questions: routerQs,
+        simpleCompareTokens: simpleTotalTok,
+        complexCompareTokens: complexTotalTok,
+      },
+      isSimpleGemmaPreview: showSimple,
+      activeTools: showSimple ? GEMMA_SIMPLE_TOOL_DECLARATIONS : AI_TOOL_DECLARATIONS,
+    };
+  }
+
+  const useGemma4 = isGemma4Model(effectiveModel);
+  const snapshot = useGemma4
+    ? buildCompactAiSnapshotForGemma4(simState, simCompany)
+    : buildCompactAiSnapshot(simState, simCompany);
+  const systemPrompt = useGemma4 ? GEMMA4_COMPACT_SYSTEM_PROMPT : GENERAL_GAME_MECHANICS_PROMPT;
+  const userPrompt = `Events: ${eventName}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches)${useGemma4 ? '' : ', call lookup_building_library ONLY if constructing an unowned building'}, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
+
+  return {
+    systemPrompt,
+    userPrompt,
+    isGemma4CompactPreview: useGemma4,
+    activeTools: useGemma4 ? GEMMA_PLANNER_TOOL_DECLARATIONS : AI_TOOL_DECLARATIONS,
+  };
 }
 
 export async function refreshAiLabStatus(lab: AiLabState): Promise<AiServerStatus> {
@@ -805,10 +943,10 @@ async function runSingleCondition(
     lab.cashOverride,
     lab.dmTranscript
   );
-  const snapshot = buildCompactAiSnapshot(simState, simCompany);
   const t0 = performance.now();
 
   if (opts.mode === 'decision') {
+    const snapshot = buildCompactAiSnapshot(simState, simCompany);
     const inputStr = opts.useCustomPrompt && lab.customUserPrompt.trim()
       ? lab.customUserPrompt.trim()
       : JSON.stringify({ events: [eventName], snapshot });
@@ -830,7 +968,7 @@ async function runSingleCondition(
       decisionOutcome = parts.join(' | ');
     }
 
-    const rec: AiLabRunRecord = {
+    return {
       id: `RUN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       timestamp: new Date().toLocaleTimeString(),
       label: `Decision: ${CONDITION_LABELS[effectiveCondition]}`,
@@ -877,16 +1015,89 @@ async function runSingleCondition(
         return { system: 0, input: inputT, tools: 0, total: inputT };
       })(),
     };
-    return rec;
   }
 
   // Planner / DM mode (stateless Interactions API)
-  const defaultSystem = GENERAL_GAME_MECHANICS_PROMPT;
-
   const isDm = opts.mode === 'dm' || effectiveCondition === 'PLAYER_DM_RECEIVED';
+  const requestBreakdown: AiLabRequestPass[] = [];
+  let routingTrace: AiLabRoutingTrace | undefined;
+
+  let targetPlannerModel: AiPlannerModel = lab.plannerModel;
+  let targetFallbackModel: AiPlannerModel = lab.fallbackModel;
+  let isSimpleGemma = false;
+
+  if (isDm) {
+    const routerInput = buildDmRouterInput(simState, simCompany, lab.dmMessage);
+    const routerQuestions = buildDmRouterQuestions();
+    const routerTokens = estimateTokens(routerInput) + estimateTokens(routerQuestions);
+
+    if (lab.dmRouteMode === 'auto') {
+      const rT0 = performance.now();
+      const rRes = await callDecisionBrain(routerInput, routerQuestions);
+      const rDur = Math.round(performance.now() - rT0);
+      const parsed = parseDmRouteDecision(rRes);
+      requestBreakdown.push({
+        pass: 1,
+        endpoint: '/api/ai/decision',
+        model: rRes.modelUsed ?? 'gemini-decision-2',
+        inputTokens: routerTokens,
+        durationMs: rDur,
+        purpose: `Step 1 DM Route → ${parsed.route}`,
+      });
+      routingTrace = {
+        routedBy: 'gemini-decision-2',
+        chosenRoute: parsed.route,
+        confidence: parsed.confidence,
+        probabilities: parsed.probabilities,
+        routerInput,
+        routerQuestions,
+        durationMs: rDur,
+        tokens: routerTokens,
+        fallbackReason: parsed.fallbackReason,
+        ok: rRes.ok,
+        error: rRes.error,
+      };
+    } else {
+      const manualRoute: DmRouteTarget =
+        lab.dmRouteMode === 'force_simple_gemma' ? 'simple_gemma_26b' : 'complex_flash_lite';
+      routingTrace = {
+        routedBy: 'manual_override',
+        chosenRoute: manualRoute,
+        confidence: 1,
+        routerInput,
+        routerQuestions,
+        durationMs: 0,
+        tokens: routerTokens,
+        ok: true,
+      };
+    }
+
+    const routedModels = resolveRoutedDmModels(routingTrace.chosenRoute);
+    targetPlannerModel = routedModels.plannerModel;
+    targetFallbackModel = routedModels.fallbackModel;
+    isSimpleGemma = routedModels.isSimpleGemma;
+  }
+
+  const effectiveModel = lab.preferFallback ? targetFallbackModel : targetPlannerModel;
+  const useGemma4 = !isSimpleGemma && isGemma4Model(effectiveModel);
+
+  const snapshot = isSimpleGemma
+    ? buildGemmaSimpleSnapshot(simState, simCompany)
+    : useGemma4
+    ? buildCompactAiSnapshotForGemma4(simState, simCompany)
+    : buildCompactAiSnapshot(simState, simCompany);
+
+  const defaultSystem = isSimpleGemma
+    ? GEMMA_SIMPLE_SYSTEM_PROMPT
+    : useGemma4
+    ? GEMMA4_COMPACT_SYSTEM_PROMPT
+    : GENERAL_GAME_MECHANICS_PROMPT;
+
   const defaultUser = isDm
-    ? `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(snapshot)}`
-    : `Events: ${eventName}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches), call lookup_building_library ONLY if constructing an unowned building, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
+    ? isSimpleGemma
+      ? `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nReply honestly in 1-3 sentences via send_dm(targetCompanyId="player", message=...).\nSnapshot: ${JSON.stringify(snapshot)}`
+      : `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(snapshot)}`
+    : `Events: ${eventName}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches)${useGemma4 ? '' : ', call lookup_building_library ONLY if constructing an unowned building'}, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
 
   const systemInstruction = opts.useCustomPrompt && lab.customSystemPrompt.trim()
     ? lab.customSystemPrompt.trim()
@@ -895,13 +1106,20 @@ async function runSingleCondition(
     ? lab.customUserPrompt.trim()
     : defaultUser;
 
-  const toolsPayload = lab.includeTools ? AI_TOOL_DECLARATIONS : undefined;
+  const activeToolDecls = isSimpleGemma
+    ? GEMMA_SIMPLE_TOOL_DECLARATIONS
+    : useGemma4
+    ? GEMMA_PLANNER_TOOL_DECLARATIONS
+    : AI_TOOL_DECLARATIONS;
+  const toolsPayload = lab.includeTools ? activeToolDecls : undefined;
+  const stepThinkingLevel = isSimpleGemma ? 'minimal' : lab.thinkingLevel;
+
   const reqPayload: Record<string, unknown> = {
     input: userInput,
     system_instruction: systemInstruction,
-    thinking_level: lab.thinkingLevel,
-    planner_model: lab.plannerModel,
-    fallback_model: lab.fallbackModel,
+    thinking_level: stepThinkingLevel,
+    planner_model: targetPlannerModel,
+    fallback_model: targetFallbackModel,
     preferFallback: lab.preferFallback,
     store: false,
   };
@@ -916,26 +1134,32 @@ async function runSingleCondition(
     input: userInput,
     system_instruction: systemInstruction,
     tools: toolsPayload,
-    thinking_level: lab.thinkingLevel,
-    planner_model: lab.plannerModel,
-    fallback_model: lab.fallbackModel,
+    thinking_level: stepThinkingLevel,
+    planner_model: targetPlannerModel,
+    fallback_model: targetFallbackModel,
     preferFallback: lab.preferFallback,
   });
   const pass1DurationMs = Math.round(performance.now() - pass1T0);
-  const requestBreakdown: AiLabRequestPass[] = [
-    {
-      pass: 1,
-      endpoint: '/api/ai/plan',
-      model: res.modelUsed ?? (lab.preferFallback ? lab.fallbackModel : lab.plannerModel),
-      inputTokens: sysTok + inputTok + toolsTok,
-      durationMs: pass1DurationMs,
-      purpose: isDm ? 'DM Analysis & Reply' : 'Strategic Plan & Tool Batch',
-    },
-  ];
+  requestBreakdown.push({
+    pass: requestBreakdown.length + 1,
+    endpoint: '/api/ai/plan',
+    model: res.modelUsed ?? effectiveModel,
+    inputTokens: sysTok + inputTok + toolsTok,
+    durationMs: pass1DurationMs,
+    purpose: isDm
+      ? isSimpleGemma
+        ? 'Step 2 Simple DM Reply (Gemma 4 26B)'
+        : 'Step 2 Complex DM Analysis (Flash Lite)'
+      : useGemma4
+      ? 'Gemma 4 Compact Plan (1 Step)'
+      : 'Strategic Plan & Tool Batch',
+  });
   const combinedThoughts: string[] = res.thoughts ? [res.thoughts] : [];
 
+  const maxToolCalls = isSimpleGemma ? 3 : useGemma4 ? 6 : 20;
+  const allowPass2 = !isSimpleGemma && !useGemma4;
   const toolExecutions: AiLabToolExecution[] = [];
-  const allToolCalls: PlanToolCall[] = [...(res.toolCalls ?? [])];
+  const allToolCalls: PlanToolCall[] = [...(res.toolCalls ?? []).slice(0, maxToolCalls)];
   const lookupRequested: string[] = [];
   const lookupBuildings: Record<string, unknown> = {};
   const lookupNotFound: string[] = [];
@@ -947,8 +1171,8 @@ async function runSingleCondition(
   const beforeMem = captureCompanyMemorySnapshot(execCompany);
   const executedActions: string[] = [];
 
-  if (res.ok && res.toolCalls.length > 0) {
-    for (const tc of res.toolCalls) {
+  if (res.ok && allToolCalls.length > 0) {
+    for (const tc of allToolCalls) {
       const tr = executeAiTool(
         execState,
         execCompany,
@@ -983,8 +1207,8 @@ async function runSingleCondition(
       });
     }
 
-    // Bounded 2-pass stateless lookup loop (max 1 lean follow-up call without duplicating the full snapshot!)
-    if (Object.keys(lookupBuildings).length > 0) {
+    // Bounded 2-pass stateless lookup loop (disabled for Gemma 4 to avoid TPM spikes)
+    if (allowPass2 && Object.keys(lookupBuildings).length > 0) {
       const followupContext = {
         companyId: execCompany.id,
         companyName: execCompany.name,
@@ -1004,16 +1228,16 @@ async function runSingleCondition(
         input: followupPrompt,
         system_instruction: systemInstruction,
         tools: toolsPayload,
-        thinking_level: lab.thinkingLevel,
-        planner_model: lab.plannerModel,
-        fallback_model: lab.fallbackModel,
+        thinking_level: stepThinkingLevel,
+        planner_model: targetPlannerModel,
+        fallback_model: targetFallbackModel,
         preferFallback: lab.preferFallback,
       });
       const pass2DurationMs = Math.round(performance.now() - pass2T0);
       requestBreakdown.push({
-        pass: 2,
+        pass: requestBreakdown.length + 1,
         endpoint: '/api/ai/plan',
-        model: res2.modelUsed ?? (lab.preferFallback ? lab.fallbackModel : lab.plannerModel),
+        model: res2.modelUsed ?? effectiveModel,
         inputTokens: sysTok + followupInputTok + toolsTok,
         durationMs: pass2DurationMs,
         purpose: `Building Library Follow-up (${Object.keys(lookupBuildings).length} dossier(s))`,
@@ -1067,25 +1291,28 @@ async function runSingleCondition(
     summary = 'WARNING: HTTP 200 but model returned empty text and 0 tool calls!';
   }
 
-  const totalTok = sysTok + inputTok + toolsTok + followupInputTok;
-  const rec: AiLabRunRecord = {
+  const step2Tok = sysTok + inputTok + toolsTok + followupInputTok;
+  return {
     id: `RUN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     timestamp: new Date().toLocaleTimeString(),
-    label: `${opts.mode === 'dm' ? 'DM' : 'Plan'}: ${CONDITION_LABELS[effectiveCondition]}`,
+    label: isDm
+      ? `DM (${routingTrace?.chosenRoute === 'simple_gemma_26b' ? 'Gemma 26B' : 'Flash Lite'}): ${realCompany.name}`
+      : `Plan: ${CONDITION_LABELS[effectiveCondition]}`,
     mode: opts.mode,
     condition: effectiveCondition,
     partnerId: realCompany.id,
     partnerName: realCompany.name,
-    modelRequested: lab.preferFallback ? lab.fallbackModel : lab.plannerModel,
+    modelRequested: effectiveModel,
     modelUsed: res.modelUsed,
     fallbackTriggered: res.fallbackTriggered,
-    thinkingLevel: lab.thinkingLevel,
+    thinkingLevel: stepThinkingLevel,
     dryRun: lab.dryRun,
     durationMs,
     ok: res.ok,
     error: res.error,
     requestsSent: requestBreakdown.length,
     requestBreakdown,
+    routing: routingTrace,
     promptSent: {
       endpoint: '/api/ai/plan',
       method: 'POST',
@@ -1107,7 +1334,7 @@ async function runSingleCondition(
       system: sysTok,
       input: inputTok,
       tools: toolsTok,
-      total: totalTok,
+      total: step2Tok,
       followupInput: followupInputTok > 0 ? followupInputTok : undefined,
     },
     libraryLookup:
@@ -1119,7 +1346,115 @@ async function runSingleCondition(
           }
         : undefined,
   };
-  return rec;
+}
+
+export async function runAiLabRouteTestOnly(
+  s: GameState,
+  lab: AiLabState,
+  onProgress: () => void
+): Promise<void> {
+  if (lab.running) return;
+  const msg = lab.dmMessage.trim();
+  if (!msg) {
+    lab.statusMessage = 'Type a direct message first to test the Step 1 router.';
+    onProgress();
+    return;
+  }
+  const company = ensurePartnerId(s, lab);
+  if (!company) {
+    lab.statusMessage = 'No AI rival company available.';
+    onProgress();
+    return;
+  }
+  lab.running = true;
+  if (!lab.status) await refreshAiLabStatus(lab);
+  lab.statusMessage = `Testing Step 1 DM router (gemini-decision-2) for ${company.name}...`;
+  onProgress();
+  try {
+    const { simState, simCompany } = cloneStateForCondition(
+      s,
+      company.id,
+      'PLAYER_DM_RECEIVED',
+      msg,
+      lab.economyOverride,
+      lab.cashOverride,
+      lab.dmTranscript
+    );
+    const routerInput = buildDmRouterInput(simState, simCompany, msg);
+    const routerQuestions = buildDmRouterQuestions();
+    const tok = estimateTokens(routerInput) + estimateTokens(routerQuestions);
+    const t0 = performance.now();
+    const res = await callDecisionBrain(routerInput, routerQuestions);
+    const durationMs = Math.round(performance.now() - t0);
+    const parsed = parseDmRouteDecision(res);
+
+    const routing: AiLabRoutingTrace = {
+      routedBy: 'gemini-decision-2',
+      chosenRoute: parsed.route,
+      confidence: parsed.confidence,
+      probabilities: parsed.probabilities,
+      routerInput,
+      routerQuestions,
+      durationMs,
+      tokens: tok,
+      fallbackReason: parsed.fallbackReason,
+      ok: res.ok,
+      error: res.error,
+    };
+
+    const rec: AiLabRunRecord = {
+      id: `RUN-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      timestamp: new Date().toLocaleTimeString(),
+      label: `Step 1 Route Test → ${parsed.route === 'simple_gemma_26b' ? 'Gemma 26B Simple' : 'Flash Lite Complex'}`,
+      mode: 'decision',
+      condition: 'PLAYER_DM_RECEIVED',
+      partnerId: company.id,
+      partnerName: company.name,
+      modelRequested: 'gemini-decision-2',
+      modelUsed: res.modelUsed ?? 'gemini-decision-2',
+      dryRun: true,
+      durationMs,
+      ok: res.ok,
+      error: res.error,
+      requestsSent: 1,
+      requestBreakdown: [
+        {
+          pass: 1,
+          endpoint: '/api/ai/decision',
+          model: res.modelUsed ?? 'gemini-decision-2',
+          inputTokens: tok,
+          durationMs,
+          purpose: `Step 1 DM Route Only → ${parsed.route}`,
+        },
+      ],
+      routing,
+      promptSent: {
+        endpoint: '/api/ai/decision',
+        method: 'POST',
+        payload: { input: routerInput, questions: routerQuestions },
+      },
+      reply: {
+        decisionAnswers: res.answers,
+        rawJson: JSON.stringify(res.rawResult ?? res, null, 2),
+      },
+      result: {
+        summary: res.ok
+          ? `Routed to ${parsed.route} (${Math.round(parsed.confidence * 100)}% confidence) in ${durationMs}ms`
+          : `Router Error (would safely fallback to complex_flash_lite): ${res.error ?? 'Unknown error'}`,
+        decisionOutcome: `${parsed.route} (${Math.round(parsed.confidence * 100)}%)`,
+      },
+      tokens: { system: 0, input: tok, tools: 0, total: tok },
+    };
+    lab.runs.unshift(rec);
+    if (lab.runs.length > 30) lab.runs.length = 30;
+    lab.selectedRunId = rec.id;
+    lab.statusMessage = rec.result.summary;
+  } catch (err) {
+    lab.statusMessage = `Route Test Error: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    lab.running = false;
+    onProgress();
+  }
 }
 
 export async function runAiLabExperiment(
@@ -1160,7 +1495,12 @@ export async function runAiLabExperiment(
       }
       lab.statusMessage = `Batch finished (${batch.length} conditions tested).`;
     } else {
-      lab.statusMessage = `Sending ${lab.mode} request to ${lab.mode === 'decision' ? 'gemini-decision-2' : lab.preferFallback ? lab.fallbackModel : lab.plannerModel}...`;
+      lab.statusMessage =
+        lab.mode === 'dm'
+          ? lab.dmRouteMode === 'auto'
+            ? 'Step 1: Classifying DM with gemini-decision-2 → Step 2 AI reply...'
+            : `Running DM with manual route (${lab.dmRouteMode})...`
+          : `Sending ${lab.mode} request to ${lab.mode === 'decision' ? 'gemini-decision-2' : lab.preferFallback ? lab.fallbackModel : lab.plannerModel}...`;
       onProgress();
       const rec = await runSingleCondition(s, lab, {
         mode: lab.mode,
@@ -1195,6 +1535,7 @@ export async function runAiLabExperiment(
           thoughts: rec.reply.thoughts,
           requestsSent: rec.requestsSent,
           tokens: rec.tokens?.total,
+          routeLabel: formatRouteLabel(rec.routing),
           effects: rec.result.effects,
         });
         if (lab.dmTranscript.length > 60) lab.dmTranscript = lab.dmTranscript.slice(-60);
@@ -1233,7 +1574,10 @@ export async function runAiLabQuickDm(
     onProgress();
     return;
   }
-  lab.statusMessage = `Sending test DM to ${company.name}...`;
+  lab.statusMessage =
+    lab.dmRouteMode === 'auto'
+      ? `Step 1 Decision-2 routing DM → ${company.name}...`
+      : `Sending test DM (${lab.dmRouteMode}) to ${company.name}...`;
   onProgress();
   try {
     const rec = await runSingleCondition(s, lab, {
@@ -1268,11 +1612,12 @@ export async function runAiLabQuickDm(
       thoughts: rec.reply.thoughts,
       requestsSent: rec.requestsSent,
       tokens: rec.tokens?.total,
+      routeLabel: formatRouteLabel(rec.routing),
       effects: rec.result.effects,
     });
     if (lab.dmTranscript.length > 60) lab.dmTranscript = lab.dmTranscript.slice(-60);
     lab.statusMessage = rec.ok
-      ? `DM reply received from ${company.name} in ${rec.durationMs}ms.`
+      ? `DM reply received from ${company.name} in ${rec.durationMs}ms (${formatRouteLabel(rec.routing) ?? 'done'}).`
       : `DM failed: ${rec.error ?? 'Unknown error'}`;
   } catch (err) {
     lab.statusMessage = `DM Error: ${err instanceof Error ? err.message : String(err)}`;
@@ -1282,10 +1627,47 @@ export async function runAiLabQuickDm(
   }
 }
 
+function renderRoutingPipelineHtml(routing: AiLabRoutingTrace, modelUsed?: string, durationTotalMs?: number): string {
+  const isSimple = routing.chosenRoute === 'simple_gemma_26b';
+  const verdictText = isSimple
+    ? 'SIMPLE → gemma-4-26b-a4b-it (1 step, low TPM)'
+    : 'COMPLEX → gemini-3.5-flash-lite (fallback 3.1-flash-lite)';
+  const pct = routing.confidence > 0 ? `${Math.round(routing.confidence * 100)}%` : '—';
+  const probs = routing.probabilities
+    ? Object.entries(routing.probabilities)
+        .map(([k, v]) => `${k}: ${(v * 100).toFixed(1)}%`)
+        .join(' · ')
+    : '';
+  return `
+    <div style="padding:10px 12px;border:1px solid ${isSimple ? 'var(--good-border, #3c8)' : 'var(--primary-blue)'};border-radius:6px;background:${isSimple ? 'var(--soft-success-bg)' : 'var(--soft-info-bg)'};display:flex;flex-direction:column;gap:6px;">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;">
+        <div style="font-size:13px;font-weight:700;">
+          Step 1 DM Router (${routing.routedBy === 'gemini-decision-2' ? 'gemini-decision-2' : 'Manual Override'}):
+          <span class="mono">${esc(verdictText)}</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <span class="tag ${routing.ok ? (isSimple ? 'good' : 'info') : 'bad'}" style="font-size:11px;">Confidence: ${esc(pct)}</span>
+          ${routing.durationMs > 0 ? `<span class="tag" style="font-size:11px;">${routing.durationMs}ms · ~${routing.tokens} tok</span>` : ''}
+          ${modelUsed && durationTotalMs ? `<span class="tag" style="font-size:11px;">Step 2: ${esc(modelUsed)}</span>` : ''}
+        </div>
+      </div>
+      ${probs ? `<div class="tiny mono muted">Probabilities: ${esc(probs)}</div>` : ''}
+      ${routing.fallbackReason ? `<div class="tiny" style="color:var(--soft-danger-text);">Fallback reason: ${esc(routing.fallbackReason)}${routing.error ? ` — ${esc(routing.error)}` : ''}</div>` : ''}
+      <details style="margin-top:2px;background:var(--card-bg);border:1px solid var(--border);border-radius:4px;">
+        <summary style="padding:6px 10px;cursor:pointer;font-size:12px;font-weight:600;">Inspect Step 1 Router Input &amp; Decision Criteria (~${routing.tokens} tok)</summary>
+        <div style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+          <pre class="mono" style="margin:0;white-space:pre-wrap;font-size:12px;line-height:1.45;">${esc(routing.routerInput)}</pre>
+          <pre class="mono" style="margin:0;white-space:pre-wrap;font-size:11.5px;line-height:1.45;color:var(--text-2);">${esc(JSON.stringify(routing.routerQuestions, null, 2))}</pre>
+        </div>
+      </details>
+    </div>
+  `;
+}
+
 export function renderAiLabTab(s: GameState, lab: AiLabState): string {
   ensurePartnerId(s, lab);
+  const preview = buildLabPromptPreview(s, lab);
   if (!lab.promptDirty) {
-    const preview = buildLabPromptPreview(s, lab);
     lab.customSystemPrompt = preview.systemPrompt;
     lab.customUserPrompt = preview.userPrompt;
   }
@@ -1329,6 +1711,10 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         .join('')
     : `<div class="tiny muted" style="padding:12px;text-align:center;border:1px dashed var(--border);border-radius:4px;">Run an experiment or smoke test to populate history.</div>`;
 
+  const selectedRunToolCount = Array.isArray(selectedRun?.promptSent.payload.tools)
+    ? selectedRun!.promptSent.payload.tools.length
+    : AI_TOOL_DECLARATIONS.length;
+
   const inspectorHtml = selectedRun
     ? `
       <div style="display:flex;flex-direction:column;gap:10px;">
@@ -1342,6 +1728,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
             <span class="tag ${selectedRun.ok ? 'good' : 'bad'}">${selectedRun.ok ? 'HTTP 200 OK' : 'FAILED'}</span>
           </div>
         </div>
+        ${selectedRun.routing ? renderRoutingPipelineHtml(selectedRun.routing, selectedRun.modelUsed ?? selectedRun.modelRequested, selectedRun.durationMs) : ''}
         ${
           selectedRun.requestBreakdown && selectedRun.requestBreakdown.length > 0
             ? `<div style="display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px;background:var(--card-bg);border:1px solid var(--border);border-radius:6px;font-size:12.5px;">
@@ -1360,7 +1747,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         <div class="wiki-section" style="margin-top:0;">
           <div class="wiki-section-title">
             <span>1. Exact Prompt Sent to AI${selectedRun.tokens ? ` <span class="mono tiny muted" style="font-weight:500;">(~${selectedRun.tokens.total.toLocaleString()} tokens: sys ${selectedRun.tokens.system.toLocaleString()} · input ${selectedRun.tokens.input.toLocaleString()}${selectedRun.tokens.tools > 0 ? ` · tools ${selectedRun.tokens.tools.toLocaleString()}` : ''}${selectedRun.tokens.followupInput ? ` · pass2 ${selectedRun.tokens.followupInput.toLocaleString()}` : ''})</span>` : ''}</span>
-            <button class="btn btn-xs" data-action="ailab-toggle-tools">${lab.showToolsJson ? 'Hide' : 'Show'} Tools JSON (${AI_TOOL_DECLARATIONS.length})</button>
+            <button class="btn btn-xs" data-action="ailab-toggle-tools">${lab.showToolsJson ? 'Hide' : 'Show'} Tools JSON (${selectedRunToolCount})</button>
           </div>
           ${
             selectedRun.libraryLookup
@@ -1382,7 +1769,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
           ${
             lab.showToolsJson && selectedRun.promptSent.payload.tools
               ? `<div style="margin-top:10px;">
-                  <div class="tiny muted" style="font-weight:700;margin-bottom:4px;font-size:12px;">TOOLS SENT (${AI_TOOL_DECLARATIONS.length})</div>
+                  <div class="tiny muted" style="font-weight:700;margin-bottom:4px;font-size:12px;">TOOLS SENT (${selectedRunToolCount})</div>
                   <pre class="mono" style="margin:0;padding:12px 14px;background:var(--input-bg);border:1px solid var(--border);border-radius:6px;white-space:pre-wrap;font-size:13px;line-height:1.5;max-height:360px;overflow:auto;">${esc(JSON.stringify(selectedRun.promptSent.payload.tools, null, 2))}</pre>
                 </div>`
               : ''
@@ -1405,7 +1792,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                   </div>`
                 : selectedRun.ok
                 ? `<div style="margin-bottom:10px;padding:8px 12px;background:var(--well-bg);border:1px dashed var(--border-strong);border-radius:6px;font-size:12.5px;color:var(--text-2);">
-                    <strong>AI Thought Process:</strong> No thought summary was returned by the model for this call${selectedRun.thinkingLevel === 'minimal' ? ' (try thinking level <code>low</code>/<code>medium</code>/<code>high</code>)' : ' (this model/endpoint did not emit exposed <code>thought</code> steps; inspect <em>Show Raw SDK JSON</em> to confirm)'}.
+                    <strong>AI Thought Process:</strong> No thought summary was returned by the model for this call${selectedRun.thinkingLevel === 'minimal' ? ' (low-TPM minimal thinking used)' : ' (inspect <em>Show Raw SDK JSON</em> to confirm)'}.
                   </div>`
                 : ''
               : ''
@@ -1449,7 +1836,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                               <td class="mono"><strong>${esc(a.id)}</strong></td>
                               <td>${esc(a.type)}</td>
                               <td class="mono">${esc(a.choice ?? a.score ?? a.noul ?? a.value ?? '')}</td>
-                              <td class="mono">${esc(a.scores ? JSON.stringify(a.scores) : typeof a.probability === 'number' ? a.probability.toFixed(3) : '—')}</td>
+                              <td class="mono">${esc(a.scores ? JSON.stringify(a.scores) : typeof a.confidence === 'number' ? `conf=${a.confidence.toFixed(3)}` : typeof a.probability === 'number' ? a.probability.toFixed(3) : '—')}</td>
                             </tr>`
                           )
                           .join('')}
@@ -1517,8 +1904,10 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
     `
     : `<div class="wiki-section" style="margin-top:0;padding:36px 18px;text-align:center;">
         <h3 style="margin-bottom:6px;">No Experiment Selected</h3>
-        <div class="muted" style="font-size:13px;">Choose a mode and condition on the left, then click <strong>Run Experiment</strong> (or <strong>Run All 5 Conditions</strong>) to inspect the exact prompt sent, the raw Gemini reply, and the resulting tool execution.</div>
+        <div class="muted" style="font-size:13px;">Choose a mode and condition on the left, then click <strong>Run Experiment</strong> (or <strong>Test Route (Decision-2)</strong> / <strong>Send Test DM</strong> below) to inspect Step 1 Decision-2 routing, Step 2 prompts &amp; replies, and Step 3 results.</div>
       </div>`;
+
+  const isDmSetup = lab.mode === 'dm' || lab.condition === 'PLAYER_DM_RECEIVED';
 
   return `
     <div style="display:flex;flex-direction:column;gap:12px;">
@@ -1527,7 +1916,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         <div class="panel-header" style="flex-wrap:wrap;gap:8px;">
           <div>
             <div class="panel-title">AI Experiential Testing Lab</div>
-            <div class="panel-sub">Inspect exact prompts, raw Gemini Interactions / Decisions API replies, and tool execution results across conditions.</div>
+            <div class="panel-sub">Inspect Step 1 Decision-2 DM routing, exact prompts, Gemma 4 / Flash Lite replies, and tool execution results.</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             ${statusBadge}
@@ -1539,8 +1928,9 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         <div style="display:flex;flex-wrap:wrap;gap:16px;padding:10px 14px;background:var(--well-bg);border-top:1px solid var(--border);font-size:12px;align-items:center;">
           <div><span class="muted">Key Source:</span> <strong class="mono">${esc(st?.keySource ?? 'none')}</strong></div>
           <div><span class="muted">Masked Key:</span> <strong class="mono">${esc(st?.keyMask ?? '—')}</strong></div>
-          <div><span class="muted">Fast Model:</span> <strong class="mono">${esc(st?.fastModel ?? 'gemini-decision-2')}</strong></div>
-          <div><span class="muted">Planner:</span> <strong class="mono">${esc(st?.plannerModel ?? 'gemini-3.5-flash-lite')}</strong></div>
+          <div><span class="muted">Router:</span> <strong class="mono">${esc(st?.fastModel ?? 'gemini-decision-2')}</strong></div>
+          <div><span class="muted">Planner / Complex DM:</span> <strong class="mono">${esc(st?.plannerModel ?? 'gemini-3.5-flash-lite')}</strong></div>
+          <div><span class="muted">Simple DM:</span> <strong class="mono">gemma-4-26b-a4b-it</strong></div>
           <div>${smokeHtml}</div>
         </div>
       </div>
@@ -1561,10 +1951,23 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                 <select data-ailab="mode">
                   <option value="planner" ${lab.mode === 'planner' ? 'selected' : ''}>Planner (Interactions API + Tools)</option>
                   <option value="decision" ${lab.mode === 'decision' ? 'selected' : ''}>Fast Triage (Decisions API)</option>
-                  <option value="dm" ${lab.mode === 'dm' ? 'selected' : ''}>DM Negotiation (Interactions API)</option>
+                  <option value="dm" ${lab.mode === 'dm' ? 'selected' : ''}>DM Negotiation (Two-Tier Router + Reply)</option>
                   <option value="batch" ${lab.mode === 'batch' ? 'selected' : ''}>Multi-Condition Batch (5 Runs)</option>
                 </select>
               </div>
+
+              ${
+                isDmSetup
+                  ? `<div class="field">
+                      <label>DM Routing Pipeline (Step 1 → Step 2)</label>
+                      <select data-ailab="dmRouteMode">
+                        <option value="auto" ${lab.dmRouteMode === 'auto' ? 'selected' : ''}>Auto (Decision-2 → Gemma 4 26B Simple OR Flash 3.5 Complex)</option>
+                        <option value="force_simple_gemma" ${lab.dmRouteMode === 'force_simple_gemma' ? 'selected' : ''}>Force Simple (Gemma 4 26B · ~1.2k tok · 1 Step)</option>
+                        <option value="force_complex_flash" ${lab.dmRouteMode === 'force_complex_flash' ? 'selected' : ''}>Force Complex (Gemini 3.5 Flash Lite → 3.1 Fallback)</option>
+                      </select>
+                    </div>`
+                  : ''
+              }
 
               <div class="form-row" style="margin-bottom:0;">
                 <div class="field">
@@ -1607,11 +2010,13 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                 lab.mode !== 'decision'
                   ? `<div class="form-row" style="margin-bottom:0;">
                       <div class="field">
-                        <label>Planner Model</label>
+                        <label>${isDmSetup ? 'Planner Model (non-DM / fallback ref)' : 'Planner Model'}</label>
                         <select data-ailab="plannerModel">
                           <option value="gemini-3.5-flash-lite" ${lab.plannerModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite</option>
                           <option value="gemini-3.1-flash-lite" ${lab.plannerModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>gemini-3.1-flash-lite</option>
                           <option value="gemini-2.5-flash" ${lab.plannerModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash</option>
+                          <option value="gemma-4-26b-a4b-it" ${lab.plannerModel === 'gemma-4-26b-a4b-it' ? 'selected' : ''}>gemma-4-26b-a4b-it (Compact ≤10k)</option>
+                          <option value="gemma-4-31b-it" ${lab.plannerModel === 'gemma-4-31b-it' ? 'selected' : ''}>gemma-4-31b-it (Compact ≤10k)</option>
                         </select>
                       </div>
                       <div class="field">
@@ -1636,7 +2041,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                   lab.mode !== 'decision'
                     ? `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
                         <input type="checkbox" data-ailab-check="includeTools" ${lab.includeTools ? 'checked' : ''} />
-                        Include Tools (${AI_TOOL_DECLARATIONS.length})
+                        Include Tools (${preview.activeTools.length})
                       </label>
                       <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
                         <input type="checkbox" data-ailab-check="preferFallback" ${lab.preferFallback ? 'checked' : ''} />
@@ -1656,6 +2061,20 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                           <button class="btn btn-xs" data-action="ailab-reset-prompt">Reset</button>
                         </div>
                       </div>
+                      ${
+                        preview.routerPreview
+                          ? `<details style="border:1px solid var(--primary-blue);border-radius:6px;background:var(--soft-info-bg);overflow:hidden;">
+                              <summary style="padding:8px 12px;cursor:pointer;font-size:13px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                                <span>Step 1 Router (gemini-decision-2) → Simple ~${preview.routerPreview.simpleCompareTokens.toLocaleString()} tok vs Complex ~${preview.routerPreview.complexCompareTokens.toLocaleString()} tok</span>
+                                <span class="mono" style="font-size:12px;">~${(estimateTokens(preview.routerPreview.input) + estimateTokens(preview.routerPreview.questions)).toLocaleString()} tok</span>
+                              </summary>
+                              <div style="padding:8px 12px;background:var(--card-bg);border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px;">
+                                <pre class="mono" style="margin:0;font-size:12px;white-space:pre-wrap;">${esc(preview.routerPreview.input)}</pre>
+                                <pre class="mono" style="margin:0;font-size:11.5px;white-space:pre-wrap;color:var(--text-2);">${esc(JSON.stringify(preview.routerPreview.questions, null, 2))}</pre>
+                              </div>
+                            </details>`
+                          : ''
+                      }
                       ${(() => {
                         const sysT = lab.mode !== 'decision' ? estimateTokens(lab.customSystemPrompt) : 0;
                         const userT = estimateTokens(lab.customUserPrompt);
@@ -1663,10 +2082,16 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                           lab.mode === 'decision'
                             ? estimateTokens(DEFAULT_DECISION_QUESTIONS)
                             : lab.includeTools
-                            ? estimateTokens(AI_TOOL_DECLARATIONS)
+                            ? estimateTokens(preview.activeTools)
                             : 0;
                         const totalT = sysT + userT + toolsT;
-                        return `<div class="mono" style="padding:8px 10px;background:var(--well-bg);border:1px solid var(--border);border-radius:6px;color:var(--text-1);font-size:13px;">Est. input: <strong>~${totalT.toLocaleString()} tokens</strong> (sys ${sysT.toLocaleString()} · input ${userT.toLocaleString()} · ${lab.mode === 'decision' ? 'questions' : 'tools'} ${toolsT.toLocaleString()})</div>`;
+                        const activeModel = lab.preferFallback ? lab.fallbackModel : lab.plannerModel;
+                        const compactBadge = preview.isSimpleGemmaPreview
+                          ? ` <span class="tag good" style="font-size:10.5px;padding:1px 6px;margin-left:6px;">Simple Gemma 26B (Low-TPM)</span>`
+                          : lab.mode !== 'decision' && isGemma4Model(activeModel)
+                          ? ` <span class="tag ${totalT <= 10000 ? 'good' : 'warn'}" style="font-size:10.5px;padding:1px 6px;margin-left:6px;">Gemma 4 Compact${totalT <= 10000 ? ' ≤10k' : ' >10k'}</span>`
+                          : '';
+                        return `<div class="mono" style="padding:8px 10px;background:var(--well-bg);border:1px solid var(--border);border-radius:6px;color:var(--text-1);font-size:13px;">Est. Step 2 input: <strong>~${totalT.toLocaleString()} tokens</strong>${compactBadge} (sys ${sysT.toLocaleString()} · input ${userT.toLocaleString()} · ${lab.mode === 'decision' ? 'questions' : `tools (${preview.activeTools.length})`} ${toolsT.toLocaleString()})</div>`;
                       })()}
                       ${
                         lab.promptViewMode === 'divided'
@@ -1705,13 +2130,15 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
             </div>
             <div style="padding:12px;display:flex;flex-direction:column;gap:10px;">
               <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                <button class="btn btn-xs" data-action="ailab-dm-preset" data-msg="Can we set up a recurring bulk supply deal at 4% below Exchange spot price?">Bulk Discount</button>
-                <button class="btn btn-xs" data-action="ailab-dm-preset" data-msg="I have surplus raw materials ready to sell fairly. What do you need most right now?">Supply Offer</button>
-                <button class="btn btn-xs" data-action="ailab-dm-preset" data-msg="Calculate exactly how much you will make over the next 8 hours from your currently active plots only.">Exact 8h Profit</button>
+                <button class="btn btn-xs" data-action="ailab-dm-preset" data-msg="Hey there! How is business going today?">[Simple] Greeting</button>
+                <button class="btn btn-xs" data-action="ailab-dm-preset" data-msg="Thanks for the quick update! Glad we are good partners.">[Simple] Thanks</button>
+                <button class="btn btn-xs" data-action="ailab-dm-preset" data-msg="Can we set up a recurring bulk supply deal at 4% below Exchange spot price?">[Complex] Bulk Deal</button>
+                <button class="btn btn-xs" data-action="ailab-dm-preset" data-msg="Calculate exactly how much you will make over the next 8 hours from your currently active plots only.">[Complex] Exact 8h Profit</button>
               </div>
-              <div style="display:flex;gap:8px;align-items:stretch;">
-                <textarea data-ailab-input="dmMessage" rows="2" placeholder="Write a direct message to test this AI rival CEO..." style="flex:1;font-size:14px;line-height:1.45;padding:9px 11px;border-radius:6px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--text-0);resize:vertical;">${esc(lab.dmMessage)}</textarea>
-                <button class="btn btn-primary" data-action="ailab-send-dm" ${lab.running ? 'disabled' : ''} style="padding:0 16px;font-weight:700;font-size:13.5px;white-space:nowrap;">Send Test DM</button>
+              <textarea data-ailab-input="dmMessage" rows="2" placeholder="Write a direct message to test Step 1 Decision-2 routing + Step 2 reply..." style="width:100%;font-size:14px;line-height:1.45;padding:9px 11px;border-radius:6px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--text-0);resize:vertical;">${esc(lab.dmMessage)}</textarea>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn" data-action="ailab-test-dm-route" ${lab.running ? 'disabled' : ''} style="flex:1;min-width:160px;height:38px;font-weight:700;font-size:13px;">Test Route (Decision-2)</button>
+                <button class="btn btn-primary" data-action="ailab-send-dm" ${lab.running ? 'disabled' : ''} style="flex:1;min-width:150px;height:38px;font-weight:700;font-size:13.5px;">Send Test DM</button>
               </div>
               ${
                 lab.dmTranscript.length > 0
@@ -1719,7 +2146,10 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                       ${lab.dmTranscript
                         .map(
                           (m) => `<div style="align-self:${m.from === 'player' ? 'flex-end' : 'flex-start'};max-width:90%;padding:9px 12px;border-radius:8px;background:${m.from === 'player' ? 'var(--primary-blue)' : m.ok ? 'var(--card-bg)' : 'var(--soft-danger-bg)'};color:${m.from === 'player' ? '#fff' : 'var(--text-0)'};border:1px solid ${m.from === 'player' ? 'transparent' : 'var(--border)'};font-size:14px;line-height:1.5;">
-                            <div style="font-size:11px;opacity:0.85;margin-bottom:3px;font-weight:700;">${m.from === 'player' ? 'You' : esc(m.partnerName)} · ${esc(m.timestamp)}${m.from === 'ai' && m.requestsSent ? ` · ${m.requestsSent} req${m.requestsSent > 1 ? 's' : ''}` : ''}${m.from === 'ai' && m.tokens ? ` · ~${m.tokens.toLocaleString()} tok` : ''}</div>
+                            <div style="font-size:11px;opacity:0.88;margin-bottom:4px;font-weight:700;display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+                              <span>${m.from === 'player' ? 'You' : esc(m.partnerName)} · ${esc(m.timestamp)}${m.from === 'ai' && m.requestsSent ? ` · ${m.requestsSent} req${m.requestsSent > 1 ? 's' : ''}` : ''}${m.from === 'ai' && m.tokens ? ` · ~${m.tokens.toLocaleString()} tok` : ''}</span>
+                              ${m.from === 'ai' && m.routeLabel ? `<span class="tag info" style="font-size:10px;padding:1px 5px;">${esc(m.routeLabel)}</span>` : ''}
+                            </div>
                             <div style="white-space:pre-wrap;word-break:break-word;">${esc(m.text)}</div>
                             ${m.from === 'ai' ? renderMessageEffectsHtml(m.effects) : ''}
                             ${
@@ -1734,7 +2164,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                         )
                         .join('')}
                     </div>`
-                  : `<div style="font-size:13px;color:var(--text-2);padding:8px;text-align:center;border:1px dashed var(--border);border-radius:6px;">Send a test DM above to see how ${esc(partners.find((p) => p.id === lab.partnerId)?.name ?? 'this rival')} remembers the chat and responds honestly.</div>`
+                  : `<div style="font-size:13px;color:var(--text-2);padding:8px;text-align:center;border:1px dashed var(--border);border-radius:6px;">Send a test DM above (or test Step 1 routing alone) to see how ${esc(partners.find((p) => p.id === lab.partnerId)?.name ?? 'this rival')} classifies and answers.</div>`
               }
             </div>
           </div>

@@ -24,6 +24,7 @@ import {
 import { startBackgroundCanvas } from './canvasBg';
 import {
   acceptIncomingContract,
+  advanceGameTime,
   buyBondFromListing,
   buyNowAuction,
   buyNpcBond,
@@ -135,9 +136,11 @@ import {
   refreshAiLabStatus,
   runAiLabExperiment,
   runAiLabQuickDm,
+  runAiLabRouteTestOnly,
   runAiLabSmokeTest,
   serializeAiLabState,
   type AiLabCondition,
+  type AiLabDmRouteMode,
   type AiLabMode,
 } from './ui/aiLab';
 
@@ -241,6 +244,7 @@ const simCallbacks: SimCallbacks = {
   onToast: (text, tone) => pushToast(text, tone),
   onSfx: (sfx) => playSfx(sfx),
   onAiTrigger: (companyId, event, context) => aiController.enqueue(companyId, event, context),
+  onOfflineAiWakeup: (eventsByCompany, elapsedSec) => aiController.handleOfflineWakeup(eventsByCompany, elapsedSec),
 };
 
 function syncWindowGame(): void {
@@ -304,7 +308,7 @@ function isUserEditingInput(): boolean {
 function renderAll(forceWorkspace = false): void {
   applyTheme();
   if (state.screen !== 'playing') return;
-  renderTopbar(topbarEl, state, isMuted(), isMusicMuted());
+  renderTopbar(topbarEl, state, isMuted(), isMusicMuted(), draft.timeSkipInput);
   renderDrawer(drawerRootEl, state, draft, isMuted(), isMusicMuted());
   renderNavbar(navbarEl, state);
   renderOnboarding(onboardingEl, state);
@@ -412,6 +416,30 @@ document.addEventListener('click', (e) => {
     case 'toggle-dev-mode': {
       toggleDevMode(state, simCallbacks);
       persistActiveSave();
+      break;
+    }
+    case 'skip-time': {
+      const secs = parseTimeSkipSeconds(draft.timeSkipInput);
+      if (secs <= 0) {
+        pushToast('Enter a valid duration (e.g. 30m, 6h, 1.5h, 1d, 2h30m).', 'warn');
+        playSfx('error');
+        break;
+      }
+      const skipped = advanceGameTime(state, secs, simCallbacks);
+      if (skipped > 0) {
+        const hrs = skipped / 3600;
+        const label = hrs >= 1 ? `${hrs.toFixed(hrs % 1 === 0 ? 0 : 1)}h` : `${Math.round(skipped / 60)}m`;
+        pushToast(`Skipped ${label} forward.`, 'good');
+        playSfx('cash');
+        if (skipped >= 300 && state.pendingOfflineSummary) {
+          draft.modal = { kind: 'offline_summary', plotIndex: state.selectedPlot };
+        }
+        resetRenderCaches();
+        uiDirty = true;
+        renderAll(true);
+        syncWindowGame();
+        persistActiveSave();
+      }
       break;
     }
     case 'toggle-drawer': {
@@ -1257,6 +1285,15 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'ailab-test-dm-route': {
+      void runAiLabRouteTestOnly(state, draft.aiLab, () => {
+        renderAll(true);
+      }).then(() => {
+        persistActiveSave();
+      });
+      playSfx('click');
+      break;
+    }
     case 'ailab-toggle-raw': {
       draft.aiLab.showRawJson = !draft.aiLab.showRawJson;
       playSfx('click');
@@ -1841,6 +1878,7 @@ document.addEventListener('change', (e) => {
   if (el.dataset.ailab) {
     const k = el.dataset.ailab;
     if (k === 'mode') draft.aiLab.mode = el.value as AiLabMode;
+    else if (k === 'dmRouteMode') draft.aiLab.dmRouteMode = el.value as AiLabDmRouteMode;
     else if (k === 'partnerId') draft.aiLab.partnerId = el.value;
     else if (k === 'condition') draft.aiLab.condition = el.value as AiLabCondition;
     else if (k === 'economyOverride') draft.aiLab.economyOverride = el.value as 'live' | 'recession' | 'normal' | 'boom';
@@ -1994,7 +2032,7 @@ document.addEventListener('input', (e) => {
     return;
   }
   const di = el.dataset.draftInput;
-  if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft') {
+  if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft' || di === 'timeSkipInput') {
     const selStart = el.selectionStart ?? el.value.length;
     draft[di] = el.value;
     if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch') {
@@ -2106,10 +2144,49 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+function parseTimeSkipSeconds(raw: string): number {
+  const s = (raw || '').trim().toLowerCase().replace(/,/g, '');
+  if (!s) return 0;
+  const maxSec = 7 * 86400;
+  // Bare number => hours (e.g. "6" or "0.5")
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    return Math.min(maxSec, Math.max(0, Math.round(Number(s) * 3600)));
+  }
+  let totalSec = 0;
+  let matched = false;
+  const re = /(\d+(?:\.\d+)?)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(s)) !== null) {
+    matched = true;
+    const val = Number(m[1]);
+    if (!Number.isFinite(val)) continue;
+    const unit = m[2];
+    if (unit.startsWith('d')) totalSec += val * 86400;
+    else if (unit.startsWith('h')) totalSec += val * 3600;
+    else if (unit.startsWith('m')) totalSec += val * 60;
+    else totalSec += val;
+  }
+  if (!matched) return 0;
+  return Math.min(maxSec, Math.max(0, Math.round(totalSec)));
+}
+
+function saveTimestampNow(): void {
+  if (state.screen === 'playing') {
+    state.lastRealTimestampMs = Date.now();
+    persistActiveSave();
+  }
+}
+
+window.addEventListener('pagehide', saveTimestampNow);
+window.addEventListener('beforeunload', saveTimestampNow);
+
 // Catch up wall-clock offline/backgrounded time when player returns to tab
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.screen === 'playing') {
     const caughtUp = syncRealTimeClock(state, simCallbacks);
+    if (caughtUp >= 300 && state.pendingOfflineSummary) {
+      draft.modal = { kind: 'offline_summary', plotIndex: state.selectedPlot };
+    }
     if (caughtUp >= 1) {
       uiDirty = true;
       renderAll(true);
@@ -2148,7 +2225,7 @@ async function boot(): Promise<void> {
     getKey: () => SAVE_KEY(),
   });
 
-  void aiController.init();
+  await aiController.init();
   aiController.start();
 
   syncWindowGame();

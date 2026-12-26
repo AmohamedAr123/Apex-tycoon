@@ -100,11 +100,14 @@ export interface SimCallbacks {
   onToast?: (text: string, tone: 'info' | 'good' | 'warn' | 'bad') => void;
   onSfx?: (sfx: 'click' | 'cash' | 'build' | 'contract' | 'research' | 'error') => void;
   onAiTrigger?: (companyId: string, event: AiTriggerEvent, context?: { contractId?: string; dmText?: string; plotIndex?: number }) => void;
+  onOfflineAiWakeup?: (eventsByCompany: Map<string, AiTriggerEvent[]>, elapsedSec: number) => void;
 }
 
 // Temporary counters used while catching up offline wall-clock time
 let activeOfflineAccum: {
   productionFinished: number;
+  buildingsFinished: number;
+  upgradesFinished: number;
   retailUnitsSold: number;
   contractsCompleted: number;
   contractsExpired: number;
@@ -1782,6 +1785,10 @@ function completeConstruction(s: GameState, plot: PlotState, cb?: SimCallbacks):
   const job = plot.construction;
   plot.level = job.targetLevel;
   plot.construction = null;
+  if (activeOfflineAccum) {
+    if (job.kind === 'upgrading') activeOfflineAccum.upgradesFinished += 1;
+    else activeOfflineAccum.buildingsFinished += 1;
+  }
   const abSpec = job.kind === 'building' ? ABUNDANCE_SPECS[plot.buildingType] : undefined;
   if (abSpec) {
     grantPlayerXp(s, abSpec.prospectingXp, cb);
@@ -3764,10 +3771,13 @@ export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
   const cashBefore = s.cash;
   const contractsCompletedBefore = s.totalContractsCompleted ?? 0;
   const prevTaxes = s.lastAccountingOverheadPaid ?? 0;
+  const phaseBefore = s.economyPhase;
   const captureReport = elapsedSec >= 300;
   if (captureReport) {
     activeOfflineAccum = {
       productionFinished: 0,
+      buildingsFinished: 0,
+      upgradesFinished: 0,
       retailUnitsSold: 0,
       contractsCompleted: 0,
       contractsExpired: 0,
@@ -3776,13 +3786,70 @@ export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
     };
   }
 
+  // Deduplicated offline AI trigger collector (expands '__ALL__' to enabled AI companies)
+  const collectedEvents = new Map<string, Set<AiTriggerEvent>>();
+  const recordOfflineTrigger = (companyId: string, event: AiTriggerEvent) => {
+    if (!s.aiCompanies) return;
+    if (companyId === '__ALL__') {
+      for (const comp of Object.values(s.aiCompanies)) {
+        if (!comp.enabled) continue;
+        let set = collectedEvents.get(comp.id);
+        if (!set) {
+          set = new Set();
+          collectedEvents.set(comp.id, set);
+        }
+        set.add(event);
+      }
+      return;
+    }
+    const comp = s.aiCompanies[companyId];
+    if (!comp || !comp.enabled) return;
+    let set = collectedEvents.get(comp.id);
+    if (!set) {
+      set = new Set();
+      collectedEvents.set(comp.id, set);
+    }
+    set.add(event);
+  };
+
+  // Silent catch-up callback: suppresses noisy live toasts/SFX and collects AI triggers instead of dropping them
+  const offlineCb: SimCallbacks = {
+    onToast: undefined,
+    onSfx: undefined,
+    onAiTrigger: (companyId, event) => recordOfflineTrigger(companyId, event),
+  };
+
   let remaining = elapsedSec;
   const chunkSec = 300; // 5-minute steps ensure hourly & UTC events fire in exact order
   while (remaining > 0) {
     const step = Math.min(chunkSec, remaining);
-    stepSimulation(s, step, elapsedSec > 3600 ? undefined : cb);
+    stepSimulation(s, step, offlineCb);
     remaining -= step;
   }
+
+  const economyPhaseChanged = s.economyPhase !== phaseBefore;
+  if (economyPhaseChanged) {
+    recordOfflineTrigger('__ALL__', 'ECONOMY_PHASE_SHIFT');
+  }
+
+  // Post-loop check: wake up enabled AI companies whose 2-6h strategic review timer expired while away
+  if (s.aiCompanies) {
+    for (const comp of Object.values(s.aiCompanies)) {
+      if (!comp.enabled) continue;
+      const nextReviewAtMs = comp.memory.strategicPlan?.nextReviewAtMs ?? 0;
+      if (nowMs >= nextReviewAtMs) {
+        recordOfflineTrigger(comp.id, 'PLAN_REVIEW_DUE');
+      }
+    }
+  }
+
+  const eventsByCompany = new Map<string, AiTriggerEvent[]>();
+  for (const [cid, evSet] of collectedEvents.entries()) {
+    if (evSet.size > 0) {
+      eventsByCompany.set(cid, Array.from(evSet));
+    }
+  }
+  const triggeredIds = Array.from(eventsByCompany.keys());
 
   if (captureReport && activeOfflineAccum) {
     const taxesDelta = Math.max(0, (s.lastAccountingOverheadPaid ?? 0) - prevTaxes);
@@ -3791,16 +3858,26 @@ export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
       elapsedHours: round2(elapsedSec / 3600),
       cashDelta: round2(s.cash - cashBefore),
       productionFinished: activeOfflineAccum.productionFinished,
+      buildingsFinished: activeOfflineAccum.buildingsFinished,
+      upgradesFinished: activeOfflineAccum.upgradesFinished,
       retailUnitsSold: activeOfflineAccum.retailUnitsSold,
       contractsCompleted: Math.max(0, (s.totalContractsCompleted ?? 0) - contractsCompletedBefore),
       contractsExpired: activeOfflineAccum.contractsExpired,
       taxesAndInterestPaid: round2(taxesDelta + activeOfflineAccum.taxesAndInterestPaid),
       aiActionsTaken: activeOfflineAccum.aiActionsTaken,
+      economyPhaseChanged,
+      aiWakeupsTriggered: triggeredIds.length,
+      aiTriggeredCompanies: triggeredIds,
       recordedAtMs: nowMs,
     };
     activeOfflineAccum = null;
   } else {
     activeOfflineAccum = null;
+  }
+
+  // Emit ONE consolidated post-catch-up batch wakeup call (never per-chunk onAiTrigger)
+  if (eventsByCompany.size > 0) {
+    cb?.onOfflineAiWakeup?.(eventsByCompany, elapsedSec);
   }
 
   if (elapsedSec >= 60) {
@@ -3813,6 +3890,30 @@ export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
     );
   }
   return elapsedSec;
+}
+
+/**
+ * Testing time-skip helper: rewinds lastRealTimestampMs and runs the exact same
+ * silent offline catch-up + deduplicated AI wake-up pipeline for both player and AI rivals.
+ */
+export function advanceGameTime(s: GameState, skipSeconds: number, cb?: SimCallbacks): number {
+  const clampedSec = Math.min(7 * 86400, Math.max(0, skipSeconds));
+  if (clampedSec < 1 || s.screen !== 'playing') return 0;
+  s.lastRealTimestampMs = Date.now() - clampedSec * 1000;
+  // Also advance AI strategic plan review timers & cooldowns so skipped hours reflect realistic AI cadence
+  if (s.aiCompanies) {
+    const shiftMs = clampedSec * 1000;
+    for (const comp of Object.values(s.aiCompanies)) {
+      if (comp.cooldownUntilMs > 0) comp.cooldownUntilMs = Math.max(0, comp.cooldownUntilMs - shiftMs);
+      if (comp.memory.strategicPlan && comp.memory.strategicPlan.nextReviewAtMs > 0) {
+        comp.memory.strategicPlan.nextReviewAtMs -= shiftMs;
+      }
+      if (comp.lastBlockedPlannerAtMs && comp.lastBlockedPlannerAtMs > 0) {
+        comp.lastBlockedPlannerAtMs -= shiftMs;
+      }
+    }
+  }
+  return syncRealTimeClock(s, cb);
 }
 
 function fmtShort(n: number): string {
@@ -4881,6 +4982,8 @@ const ALLOWED_AI_MODELS: AiPlannerModel[] = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-2.5-flash',
+  'gemma-4-26b-a4b-it',
+  'gemma-4-31b-it',
 ];
 const ALLOWED_AI_THINKING: AiThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
 

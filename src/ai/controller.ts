@@ -11,9 +11,26 @@ import {
   fetchAiServerStatus,
   type AiServerStatus,
 } from './clients';
-import { buildCompactAiSnapshot } from './snapshot';
-import { AI_TOOL_DECLARATIONS, executeAiTool } from './tools';
-import type { AiCompanyState, AiTriggerEvent, PendingAiTrigger } from './types';
+import {
+  buildDmRouterInput,
+  buildDmRouterQuestions,
+  GEMMA_SIMPLE_SYSTEM_PROMPT,
+  parseDmRouteDecision,
+  resolveRoutedDmModels,
+} from './dmRouter';
+import {
+  buildCompactAiSnapshot,
+  buildCompactAiSnapshotForGemma4,
+  buildGemmaSimpleSnapshot,
+  isGemma4Model,
+} from './snapshot';
+import {
+  AI_TOOL_DECLARATIONS,
+  executeAiTool,
+  GEMMA_PLANNER_TOOL_DECLARATIONS,
+  GEMMA_SIMPLE_TOOL_DECLARATIONS,
+} from './tools';
+import type { AiCompanyState, AiDecisionLogEntry, AiPlannerModel, AiTriggerEvent, PendingAiTrigger } from './types';
 
 const FAST_DEBOUNCE_MS = 75_000;
 const FAST_TRIAGE_COOLDOWN_MS = 300_000;
@@ -32,6 +49,23 @@ export const GENERAL_GAME_MECHANICS_PROMPT = [
   'EXCHANGE VS B2B CONTRACTS & GOLDEN RULE: Exchange buyers pay 0% fee and 0 transport; Exchange sellers pay 3% fee + 1.0x Transport. B2B contracts (player or `ecosystemPeers`) pay 0% fee + 0.5x Transport. Non-exchangeable items must be sold via Sales Office, retail, or B2B contracts. Fair deals sit between Exchange seller net (`spot * 0.97 - transport`) and Exchange buyer spot (`spot * 1.00`). High trust (>=60): up to 1.5% concession; neutral (0..59): >= Exchange net; low trust (<0): >= +2% buffer. Never ghost a partner—accept fair deals or `decline_contract` with a brief reason/counter-offer. Always reply to a player DM via `send_dm(targetCompanyId="player", message=...)`.',
   'LONG-SIGHTED ROADMAP: Use `horizonHours` between 4 and 6 (unless an urgent pivot needs 2–3h), rich `planSteps`, `milestones`, `optionsConsidered`, `reasoningSummary`, `preferredPartners`, `partnerTrustUpdates`, and `fallbackAction`. Never invent prices, items, or `recipeId`s missing from `buildingCatalog` or a library lookup result.',
 ].join('\n\n');
+
+export const GEMMA4_COMPACT_SYSTEM_PROMPT = [
+  'You are an elite, long-sighted CEO AI in Apex Supply Tycoon. Compact snapshot keys are explained in `legend`.',
+  'RULES: `wagePerHr = baseWagePerHrLv1*level*(hasRobots?0.97:1)`. `outputPerHr = unitsPerHrLv1*level*(hasAbundance?max(0.25,abundance):1)`. `start_production` and `start_retail` REQUIRE an IDLE plot (not busy/constructing). Never start on a busy plot unless you call `cancel_production` first (50% wage refund).',
+  'READING DATA: `buildingCatalog` lists owned buildingTypes once (`"i"`=internal_input judged by unitCost, `"s"`=sellable_good). `idleRunQuotes` has exact `h2`/`h4`/`h6` quotes keyed by each idle plot\'s `quoteKey` (`qk`). `activeForecast8h` is ground truth for jobs finishing within 8h. `libIds` lists unowned specialty buildings — call `lookup_building_library` ONLY if constructing/comparing one this turn.',
+  'TRUTH & DM RULES: Check `inv`, `plots`, `activeForecast8h`, `recentDms` (last 14), and `olderDmMemory` before replying. NEVER promise stock/qty/ETA you do not have, are not making in `activeForecast8h`, or are not starting now. Quote profit STRICTLY from `activeForecast8h`. Reply to player DMs via `send_dm(targetCompanyId="player", message=...)`.',
+  'PLANNING (1 REQUEST): Compare 2–3 options (vertical integration vs 4–6h high-margin runs, upgrades, robots, retail, R&D, bonds). Verify `totalCashRequired <= cash` from `idleRunQuotes`. NEVER queue tiny 1-min batches — target 2–6 real hours. Batch ALL coordinated tool calls in ONE turn and record `optionsConsidered` + `reasoningSummary` in `update_long_term_plan`.',
+  'PRICING & TRUST: Exchange buyer: 0% fee, 0 transport; seller: 3% fee + 1.0x transport. B2B contracts: 0% fee + 0.5x transport. High trust (>=60): up to 1.5% concession; neutral: >=Exchange net; low (<0): >=+2%. Never ghost — accept fair deals or `decline_contract` with reason.',
+].join('\n');
+
+function modelToBrainLabel(model?: string): AiDecisionLogEntry['brain'] {
+  if (model === 'gemini-3.1-flash-lite') return '3.1-flash-lite';
+  if (model === 'gemini-2.5-flash') return '2.5-flash';
+  if (model === 'gemma-4-26b-a4b-it') return 'gemma-4-26b';
+  if (model === 'gemma-4-31b-it') return 'gemma-4-31b';
+  return '3.5-flash-lite';
+}
 
 export interface CompanyMemorySnapshot {
   trust: number;
@@ -138,6 +172,12 @@ export class AiRivalController {
   private callTimestamps: number[] = [];
   private timer: number | null = null;
   private planCheckTimer: number | null = null;
+  private offlineFlushTimer: number | null = null;
+  private serverReady = false;
+  private pendingOfflineWakeups: Array<{
+    eventsByCompany: Map<string, AiTriggerEvent[]>;
+    elapsedSec: number;
+  }> = [];
   public serverStatus: AiServerStatus = {
     configured: false,
     fastModel: 'gemini-decision-2',
@@ -153,7 +193,14 @@ export class AiRivalController {
 
   public async init(): Promise<void> {
     this.serverStatus = await fetchAiServerStatus();
+    this.serverReady = true;
     this.syncBudgetFromStorage(this.getState());
+    if (this.pendingOfflineWakeups.length > 0) {
+      const buffered = this.pendingOfflineWakeups.splice(0);
+      for (const item of buffered) {
+        this.handleOfflineWakeup(item.eventsByCompany, item.elapsedSec);
+      }
+    }
     this.onChanged();
   }
 
@@ -174,6 +221,10 @@ export class AiRivalController {
     if (this.planCheckTimer !== null) {
       window.clearInterval(this.planCheckTimer);
       this.planCheckTimer = null;
+    }
+    if (this.offlineFlushTimer !== null) {
+      window.clearTimeout(this.offlineFlushTimer);
+      this.offlineFlushTimer = null;
     }
   }
 
@@ -300,6 +351,89 @@ export class AiRivalController {
       });
     }
     void this.flush();
+  }
+
+  /**
+   * Handles a single consolidated catch-up wakeup after offline elapsed time or time-skip.
+   * Buffers if /api/ai/status hasn't resolved yet, deduplicates per company into one queue
+   * entry, skips companies with zero triggers, staggers sequentially via inFlight, and
+   * returns each company to dormant cooldown afterwards.
+   */
+  public handleOfflineWakeup(
+    eventsByCompany: Map<string, AiTriggerEvent[]>,
+    elapsedSec: number
+  ): void {
+    if (!this.serverReady) {
+      this.pendingOfflineWakeups.push({
+        eventsByCompany: new Map(
+          Array.from(eventsByCompany.entries()).map(([k, v]) => [k, [...v]])
+        ),
+        elapsedSec,
+      });
+      return;
+    }
+    const s = this.getState();
+    if (!s.aiCompanies || elapsedSec <= 0) return;
+
+    const offlineHours = Math.round((elapsedSec / 3600) * 100) / 100;
+    const priorityRank: Record<PendingAiTrigger['priority'], number> = {
+      immediate: 0,
+      high: 1,
+      normal: 2,
+      low: 3,
+    };
+
+    let queuedAny = false;
+    for (const [companyId, rawEvents] of eventsByCompany.entries()) {
+      if (!rawEvents || rawEvents.length === 0) continue;
+      const company = s.aiCompanies[companyId];
+      if (!company || !company.enabled) continue;
+
+      const dedupedEvents = Array.from(new Set(rawEvents));
+      let bestPriority: PendingAiTrigger['priority'] = 'normal';
+      for (const ev of dedupedEvents) {
+        const p: PendingAiTrigger['priority'] =
+          ev === 'PLAYER_DM_RECEIVED'
+            ? 'immediate'
+            : ev === 'CONTRACT_RECEIVED' || ev === 'AI_CONTRACT_RECEIVED' || ev === 'AI_DM_RECEIVED'
+            ? 'high'
+            : ev === 'ECONOMY_PHASE_SHIFT' ||
+              ev === 'DAILY_STRATEGIC_REVIEW' ||
+              ev === 'PLAN_REVIEW_DUE' ||
+              ev === 'PLAN_BLOCKED'
+            ? 'low'
+            : 'normal';
+        if (priorityRank[p] < priorityRank[bestPriority]) bestPriority = p;
+      }
+
+      // Clear stale cooldown ONLY for companies that actually had offline triggers
+      company.cooldownUntilMs = 0;
+
+      const existing = this.queue.get(companyId);
+      if (existing) {
+        for (const ev of dedupedEvents) {
+          if (!existing.events.includes(ev)) existing.events.push(ev);
+        }
+        if (priorityRank[bestPriority] < priorityRank[existing.priority]) {
+          existing.priority = bestPriority;
+        }
+        existing.enqueuedAtMs = 0; // Bypass debounce for single catch-up reaction
+        existing.context = { ...existing.context, offlineElapsedHours: offlineHours };
+      } else {
+        this.queue.set(companyId, {
+          companyId,
+          events: dedupedEvents,
+          priority: bestPriority,
+          enqueuedAtMs: 0, // Bypass debounce for single catch-up reaction
+          context: { offlineElapsedHours: offlineHours },
+        });
+      }
+      queuedAny = true;
+    }
+
+    if (queuedAny) {
+      void this.flush();
+    }
   }
 
   private async flush(): Promise<void> {
@@ -480,6 +614,14 @@ export class AiRivalController {
     } finally {
       this.inFlight = false;
       this.onChanged();
+      // Gently stagger any remaining offline catch-up wakeups sequentially
+      if (this.queue.size > 0 && Array.from(this.queue.values()).some((q) => q.enqueuedAtMs === 0)) {
+        if (this.offlineFlushTimer !== null) window.clearTimeout(this.offlineFlushTimer);
+        this.offlineFlushTimer = window.setTimeout(() => {
+          this.offlineFlushTimer = null;
+          void this.flush();
+        }, 400);
+      }
     }
   }
 
@@ -490,23 +632,75 @@ export class AiRivalController {
     preferFallback: boolean
   ): Promise<{ ok: boolean; error?: string; fallbackTriggered?: boolean }> {
     const now = Date.now();
-    const snapshot = buildCompactAiSnapshot(s, company);
     const isDm = trigger.events.includes('PLAYER_DM_RECEIVED');
+    const dmText = trigger.context?.dmText ?? '';
+
+    let plannerModel: AiPlannerModel = s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite';
+    let fallbackModel: AiPlannerModel = s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite';
+    let isSimpleGemmaDm = false;
+
+    if (isDm) {
+      const routeInput = buildDmRouterInput(s, company, dmText);
+      const routeRes = await callDecisionBrain(routeInput, buildDmRouterQuestions());
+      const routed = parseDmRouteDecision(routeRes);
+      if (routeRes.ok) {
+        this.recordApiCall(s);
+      }
+      const mapped = resolveRoutedDmModels(routed.route);
+      plannerModel = mapped.plannerModel;
+      fallbackModel = mapped.fallbackModel;
+      isSimpleGemmaDm = mapped.isSimpleGemma;
+
+      appendAiDecisionLog(s, company, {
+        brain: 'decision-2',
+        event: 'PLAYER_DM_RECEIVED',
+        action: isSimpleGemmaDm ? 'route:gemma-4-26b-simple' : 'route:3.5-flash-lite-complex',
+        rationale: routeRes.ok
+          ? `conf=${(routed.confidence * 100).toFixed(0)}%${routed.fallbackReason ? ` (${routed.fallbackReason})` : ''}`
+          : `router_err=${routed.fallbackReason ?? 'err'} → default 3.5-flash-lite`,
+        ok: routeRes.ok,
+      });
+    }
+
+    const targetModel = preferFallback ? fallbackModel : plannerModel;
+    const useGemma4 = isGemma4Model(targetModel);
+    const systemInstruction = isSimpleGemmaDm
+      ? GEMMA_SIMPLE_SYSTEM_PROMPT
+      : useGemma4
+      ? GEMMA4_COMPACT_SYSTEM_PROMPT
+      : GENERAL_GAME_MECHANICS_PROMPT;
+    const snapshotPayload = isSimpleGemmaDm
+      ? buildGemmaSimpleSnapshot(s, company)
+      : useGemma4
+      ? buildCompactAiSnapshotForGemma4(s, company)
+      : buildCompactAiSnapshot(s, company);
+    const toolsPayload = isSimpleGemmaDm
+      ? GEMMA_SIMPLE_TOOL_DECLARATIONS
+      : useGemma4
+      ? GEMMA_PLANNER_TOOL_DECLARATIONS
+      : AI_TOOL_DECLARATIONS;
+    const maxToolCalls = isSimpleGemmaDm ? 3 : useGemma4 ? 6 : 20;
+    const offlineNote =
+      typeof trigger.context?.offlineElapsedHours === 'number' && trigger.context.offlineElapsedHours > 0
+        ? `\nOffline catch-up elapsed: ${trigger.context.offlineElapsedHours.toFixed(2)}h passed while away (all simulation clocks, production, retail, and contracts have already caught up). React once and return to a calm 4–6h plan.`
+        : '';
 
     const prompt = isDm
-      ? `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${trigger.context?.dmText ?? ''}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(snapshot)}`
-      : `Events: ${trigger.events.join(', ')}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches), call lookup_building_library ONLY if constructing an unowned building, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
+      ? isSimpleGemmaDm
+        ? `Event: PLAYER_DM_RECEIVED${offlineNote}\nPlayer DM: "${dmText}"\nReply concisely & honestly in-character via send_dm(targetCompanyId="player", message=...). Check inv, ops.running, ctrIn, recentDms, and olderDmMemory.\nData: ${JSON.stringify(snapshotPayload)}`
+        : `Event: PLAYER_DM_RECEIVED${offlineNote}\nPlayer DM: "${dmText}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(snapshotPayload)}`
+      : `Events: ${trigger.events.join(', ')}${offlineNote}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches), call lookup_building_library ONLY if constructing an unowned building, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshotPayload)}`;
 
-    const plannerModel = s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite';
-    const fallbackModel = s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite';
-    const thinkingLevel = isDm
+    const thinkingLevel = isSimpleGemmaDm
+      ? 'minimal'
+      : isDm
       ? (s.aiSettings?.dmThinkingLevel ?? 'low')
       : (s.aiSettings?.thinkingLevel ?? 'medium');
 
     const res = await callPlannerBrain({
       input: prompt,
-      system_instruction: GENERAL_GAME_MECHANICS_PROMPT,
-      tools: AI_TOOL_DECLARATIONS,
+      system_instruction: systemInstruction,
+      tools: toolsPayload,
       thinking_level: thinkingLevel,
       planner_model: plannerModel,
       fallback_model: fallbackModel,
@@ -519,12 +713,7 @@ export class AiRivalController {
       company.lastStatus = 'error';
       console.error(`[AI planner error] ${company.name}:`, errMsg);
       appendAiDecisionLog(s, company, {
-        brain:
-          plannerModel === 'gemini-3.1-flash-lite'
-            ? '3.1-flash-lite'
-            : plannerModel === 'gemini-2.5-flash'
-            ? '2.5-flash'
-            : '3.5-flash-lite',
+        brain: modelToBrainLabel(targetModel),
         event: trigger.events[0] ?? 'PLAN_REVIEW_DUE',
         action: 'api_error',
         rationale: errMsg.slice(0, 180),
@@ -546,12 +735,7 @@ export class AiRivalController {
       );
     }
 
-    const brain =
-      res.modelUsed === 'gemini-3.1-flash-lite'
-        ? '3.1-flash-lite'
-        : res.modelUsed === 'gemini-2.5-flash'
-        ? '2.5-flash'
-        : '3.5-flash-lite';
+    const brain = modelToBrainLabel(res.modelUsed ?? targetModel);
     let sentDm = false;
     let updatedPlan = false;
     let totalExecCount = 0;
@@ -562,7 +746,7 @@ export class AiRivalController {
     const lookupBuildings: Record<string, unknown> = {};
     const lookupNotFound: string[] = [];
 
-    for (const tc of res.toolCalls.slice(0, 20)) {
+    for (const tc of res.toolCalls.slice(0, maxToolCalls)) {
       totalExecCount += 1;
       const tr = executeAiTool(
         s,
@@ -594,8 +778,8 @@ export class AiRivalController {
       });
     }
 
-    // Bounded 2-pass stateless loop (max 1 follow-up call) when the AI requests unowned specialty building specs
-    if (Object.keys(lookupBuildings).length > 0 && totalExecCount < 20) {
+    // Bounded 2-pass stateless loop (NEVER executed for Gemma 4 or simple DM so it stays strictly 1 pass / low TPM)
+    if (!isSimpleGemmaDm && !useGemma4 && Object.keys(lookupBuildings).length > 0 && totalExecCount < maxToolCalls) {
       const followupContext = {
         companyId: company.id,
         companyName: company.name,
@@ -612,7 +796,7 @@ export class AiRivalController {
 
       const res2 = await callPlannerBrain({
         input: followupPrompt,
-        system_instruction: GENERAL_GAME_MECHANICS_PROMPT,
+        system_instruction: systemInstruction,
         tools: AI_TOOL_DECLARATIONS,
         thinking_level: thinkingLevel,
         planner_model: plannerModel,
@@ -621,12 +805,7 @@ export class AiRivalController {
       });
       if (res2.ok) {
         this.recordApiCall(s);
-        const brain2 =
-          res2.modelUsed === 'gemini-3.1-flash-lite'
-            ? '3.1-flash-lite'
-            : res2.modelUsed === 'gemini-2.5-flash'
-            ? '2.5-flash'
-            : '3.5-flash-lite';
+        const brain2 = modelToBrainLabel(res2.modelUsed ?? targetModel);
         for (const tc of res2.toolCalls) {
           if (totalExecCount >= 20) break;
           if (tc.name === 'lookup_building_library') continue;

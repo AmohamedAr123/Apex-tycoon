@@ -125,6 +125,7 @@ export async function callDecisionBrain(
             : typeof val?.probability === 'number'
             ? val.probability
             : undefined,
+        confidence: typeof val?.confidence === 'number' ? val.confidence : undefined,
         value: (val?.choice ?? val?.score ?? val?.noul ?? val?.value) as DecisionAnswer['value'],
         scores:
           val?.scores && typeof val.scores === 'object'

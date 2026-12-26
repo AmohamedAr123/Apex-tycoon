@@ -201,6 +201,8 @@ export interface UiDraft {
   viewingCompanyId: string | null;
   viewingCompanyTab: 'map' | 'profile' | 'executives';
   viewingCompanyPlot: number;
+  // Testing time-skip control draft
+  timeSkipInput: string;
   // Experiential AI Testing Lab state
   aiLab: AiLabState;
 }
@@ -280,6 +282,7 @@ export function createInitialDraft(): UiDraft {
     viewingCompanyId: null,
     viewingCompanyTab: 'map',
     viewingCompanyPlot: 0,
+    timeSkipInput: '6h',
     aiLab: createAiLabState(),
   };
 }
@@ -616,7 +619,8 @@ export function renderTopbar(
   el: HTMLElement,
   s: GameState,
   muted: boolean,
-  musicMuted: boolean
+  musicMuted: boolean,
+  timeSkipInput = '6h'
 ): void {
   const phaseMeta = ECONOMY_PHASE_META[s.economyPhase];
   const xpNeed = xpForNextLevel(s.playerLevel);
@@ -660,6 +664,10 @@ export function renderTopbar(
         ${phaseMeta.label}
       </span>
       <div class="clock-box" id="tb-clock">${fmtClock(s.day, s.hour)}</div>
+      <div class="tb-time-skip" style="display:flex;align-items:center;gap:4px;margin-left:2px;">
+        <input type="text" data-draft-input="timeSkipInput" value="${timeSkipInput.replace(/"/g, '&quot;')}" placeholder="6h" aria-label="Skip time amount" title="Type duration to skip (e.g. 30m, 6h, 1.5h, 1d, 2h30m)" style="width:54px;height:26px;padding:0 6px;font-size:11.5px;font-family:var(--font-mono);border-radius:4px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--text-0);" />
+        <button class="btn btn-xs" data-action="skip-time" title="Advance simulation &amp; AI rivals by typed duration" style="height:26px;padding:0 7px;font-size:11px;font-weight:700;white-space:nowrap;">Skip</button>
+      </div>
     </div>
 
     <div class="tb-center">
@@ -2704,11 +2712,18 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
           <div class="kpi-grid" style="grid-template-columns:repeat(2,1fr);gap:8px;">
             <div class="kpi-tile"><span class="k">Cash Delta</span><span class="v mono ${rep.cashDelta >= 0 ? 'pos' : 'neg'}">${fmtMoney(rep.cashDelta)}</span></div>
             <div class="kpi-tile"><span class="k">Production Finished</span><span class="v mono">${rep.productionFinished}</span></div>
+            <div class="kpi-tile"><span class="k">Buildings / Upgrades</span><span class="v mono">${rep.buildingsFinished ?? 0} / ${rep.upgradesFinished ?? 0}</span></div>
             <div class="kpi-tile"><span class="k">Retail Units Sold</span><span class="v mono">${rep.retailUnitsSold.toLocaleString()}</span></div>
             <div class="kpi-tile"><span class="k">Contracts Done / Exp</span><span class="v mono">${rep.contractsCompleted} / ${rep.contractsExpired}</span></div>
             <div class="kpi-tile"><span class="k">Taxes &amp; Interest</span><span class="v mono neg">${fmtMoney(rep.taxesAndInterestPaid)}</span></div>
-            <div class="kpi-tile"><span class="k">AI Rival Actions</span><span class="v mono">${rep.aiActionsTaken}</span></div>
+            <div class="kpi-tile"><span class="k">Economy Shift</span><span class="v mono">${rep.economyPhaseChanged ? 'Yes' : 'No'}</span></div>
+            <div class="kpi-tile"><span class="k">AI Wake-ups / Actions</span><span class="v mono">${rep.aiWakeupsTriggered ?? 0} / ${rep.aiActionsTaken}</span></div>
           </div>
+          ${
+            rep.aiTriggeredCompanies && rep.aiTriggeredCompanies.length > 0
+              ? `<div class="tiny muted" style="margin-top:8px;">Woke AI rival(s): <strong>${rep.aiTriggeredCompanies.join(', ')}</strong></div>`
+              : ''
+          }
         </div>
         <div class="modal-footer">
           <button class="btn btn-primary" data-action="dismiss-offline-summary">Back to Business</button>
@@ -3111,7 +3126,7 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
       return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}`).join(',')}`;
     case 'ai_lab': {
       const l = draft.aiLab;
-      return `ailab:${l.status?.configured ? 1 : 0}:${l.status?.keyMask ?? ''}:${l.lastSmokeTest?.ok ?? 'n'}:${l.mode}:${l.condition}:${l.partnerId}:${l.plannerModel}:${l.thinkingLevel}:${l.economyOverride}:${l.dryRun ? 1 : 0}:${l.includeTools ? 1 : 0}:${l.preferFallback ? 1 : 0}:${l.promptDirty ? 1 : 0}:${l.promptViewMode}:${l.running ? 1 : 0}:${l.statusMessage}:${l.selectedRunId ?? ''}:${l.runs.length}:${l.dmTranscript.length}:${l.showAllToolsTable ? 1 : 0}:${l.showToolsJson ? 1 : 0}:${l.showRawJson ? 1 : 0}`;
+      return `ailab:${l.status?.configured ? 1 : 0}:${l.status?.keyMask ?? ''}:${l.lastSmokeTest?.ok ?? 'n'}:${l.mode}:${l.dmRouteMode}:${l.dmMessage}:${l.condition}:${l.partnerId}:${l.plannerModel}:${l.thinkingLevel}:${l.economyOverride}:${l.dryRun ? 1 : 0}:${l.includeTools ? 1 : 0}:${l.preferFallback ? 1 : 0}:${l.promptDirty ? 1 : 0}:${l.promptViewMode}:${l.running ? 1 : 0}:${l.statusMessage}:${l.selectedRunId ?? ''}:${l.runs.length}:${l.dmTranscript.length}:${l.showAllToolsTable ? 1 : 0}:${l.showToolsJson ? 1 : 0}:${l.showRawJson ? 1 : 0}`;
     }
     default:
       return '';

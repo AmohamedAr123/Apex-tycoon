@@ -27,7 +27,9 @@ export type AiRuntimeStatus = 'live' | 'thinking' | 'heuristic' | 'error' | 'dis
 export type AiPlannerModel =
   | 'gemini-3.5-flash-lite'
   | 'gemini-3.1-flash-lite'
-  | 'gemini-2.5-flash';
+  | 'gemini-2.5-flash'
+  | 'gemma-4-26b-a4b-it'
+  | 'gemma-4-31b-it';
 
 export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
@@ -36,7 +38,14 @@ export interface AiDecisionLogEntry {
   day: number;
   hour: number;
   timestampMs: number;
-  brain: 'decision-2' | '3.5-flash-lite' | '3.1-flash-lite' | '2.5-flash' | 'heuristic';
+  brain:
+    | 'decision-2'
+    | '3.5-flash-lite'
+    | '3.1-flash-lite'
+    | '2.5-flash'
+    | 'gemma-4-26b'
+    | 'gemma-4-31b'
+    | 'heuristic';
   event: AiTriggerEvent;
   action: string;
   rationale: string;
@@ -176,6 +185,7 @@ export interface PendingAiTrigger {
     contractId?: string;
     dmText?: string;
     plotIndex?: number;
+    offlineElapsedHours?: number;
   };
 }
 
@@ -184,6 +194,7 @@ export interface DecisionQuestion {
   type: 'noul' | 'choice' | 'score';
   prompt: string;
   options?: string[];
+  criteria?: Record<string, string>;
   levels?: string[];
 }
 
@@ -194,6 +205,7 @@ export interface DecisionAnswer {
   choice?: string;
   score?: number | string;
   probability?: number;
+  confidence?: number;
   value?: boolean | string | number;
   scores?: Record<string, number>;
 }
