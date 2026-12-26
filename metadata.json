@@ -1,0 +1,8 @@
+{
+  "name": "Apex Supply Tycoon",
+  "description": "Industrial and retail supply chain simulation with economy cycles, quality-indexed commodities, and AI-powered rival companies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

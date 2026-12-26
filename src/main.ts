@@ -56,6 +56,7 @@ import {
   listBuildingForAuction,
   marketBuy,
   marketSell,
+  moveBuilding,
   placeAuctionBid,
   placeExchangeBuyOrder,
   poachExecutive,
@@ -128,6 +129,17 @@ import {
 } from './ui/render';
 import { createCampusMapController, preloadCampusAssets } from './ui/campusMap';
 import { openEncBuildingInDraft, openEncItemInDraft } from './ui/wiki';
+import {
+  createAiLabState,
+  hydrateAiLabState,
+  refreshAiLabStatus,
+  runAiLabExperiment,
+  runAiLabQuickDm,
+  runAiLabSmokeTest,
+  serializeAiLabState,
+  type AiLabCondition,
+  type AiLabMode,
+} from './ui/aiLab';
 
 let activeSlotId = loadSlotRegistry().activeSlotId;
 const SAVE_KEY = () => getSlotStorageKey(activeSlotId);
@@ -140,7 +152,15 @@ let toastSeq = 1;
 let uiDirty = true;
 let lastUiRender = 0;
 
+function resetOrHydrateAiLab(saved?: unknown): void {
+  const prevStatus = draft.aiLab.status;
+  draft.aiLab = createAiLabState();
+  draft.aiLab.status = prevStatus;
+  if (saved) hydrateAiLabState(draft.aiLab, saved);
+}
+
 function persistActiveSave(): void {
+  state.aiLabSave = serializeAiLabState(draft.aiLab);
   const reg = loadSlotRegistry();
   const existing = reg.slots.find((sl) => sl.id === activeSlotId);
   upsertSlotMeta({
@@ -159,6 +179,7 @@ const aiController = new AiRivalController(
   () => state,
   () => {
     draft.aiServerConfigured = aiController.serverStatus.configured;
+    draft.aiLab.status = aiController.serverStatus;
     uiDirty = true;
     renderAll(true);
     persistActiveSave();
@@ -312,6 +333,7 @@ function enterGame(resumeExisting: boolean): void {
   playSfx('click');
   if (!resumeExisting) {
     state = createInitialState();
+    resetOrHydrateAiLab();
     draft.modal = null;
   }
   draft.drawerOpen = false;
@@ -536,6 +558,29 @@ document.addEventListener('click', (e) => {
     case 'close-modal': {
       draft.modal = null;
       playSfx('click');
+      break;
+    }
+    case 'open-move-modal': {
+      const plotIndex = Number(target.dataset.plot);
+      const plot = state.plots[plotIndex];
+      if (plot?.buildingType) {
+        draft.showBuildingMore = false;
+        draft.modal = {
+          kind: 'move',
+          plotIndex,
+        };
+        playSfx('click');
+      }
+      break;
+    }
+    case 'confirm-move': {
+      const from = Number(target.dataset.from);
+      const to = Number(target.dataset.to);
+      if (moveBuilding(state, from, to, simCallbacks)) {
+        state.selectedPlot = to;
+        draft.modal = null;
+        persistActiveSave();
+      }
       break;
     }
     case 'confirm-rename': {
@@ -889,6 +934,7 @@ document.addEventListener('click', (e) => {
       fresh.companyName = `New Corp (${label})`;
       fresh.lastRealTimestampMs = Date.now();
       state = fresh;
+      resetOrHydrateAiLab();
       upsertSlotMeta({
         id,
         label,
@@ -898,6 +944,7 @@ document.addEventListener('click', (e) => {
         netWorth: Math.round(getNetWorth(state)),
         updatedAtMs: Date.now(),
       });
+      state.aiLabSave = serializeAiLabState(draft.aiLab);
       void saveState(SAVE_KEY(), state);
       draft.companyNameDraft = state.companyName;
       draft.modal = null;
@@ -916,6 +963,7 @@ document.addEventListener('click', (e) => {
         if (loaded) {
           state = hydrateState(loaded);
           state.screen = 'playing';
+          resetOrHydrateAiLab(state.aiLabSave);
           syncRealTimeClock(state, simCallbacks);
           draft.companyNameDraft = state.companyName;
           draft.modal = state.pendingOfflineSummary ? { kind: 'offline_summary', plotIndex: state.selectedPlot } : null;
@@ -936,6 +984,7 @@ document.addEventListener('click', (e) => {
         activeSlotId = reg.activeSlotId;
         void loadState<GameState | null>(SAVE_KEY(), null).then((loaded) => {
           state = loaded ? hydrateState(loaded) : createInitialState();
+          resetOrHydrateAiLab(state.aiLabSave);
           state.screen = 'playing';
           resetRenderCaches();
           uiDirty = true;
@@ -968,6 +1017,7 @@ document.addEventListener('click', (e) => {
           }
           state = hydrateState(parsed.rawState);
           state.screen = 'playing';
+          resetOrHydrateAiLab(state.aiLabSave);
           draft.companyNameDraft = state.companyName;
           draft.modal = null;
           applyTheme();
@@ -993,6 +1043,7 @@ document.addEventListener('click', (e) => {
       fresh.screen = 'playing';
       fresh.lastRealTimestampMs = Date.now();
       state = fresh;
+      resetOrHydrateAiLab();
       draft.companyNameDraft = state.companyName;
       draft.modal = null;
       resetRenderCaches();
@@ -1096,6 +1147,119 @@ document.addEventListener('click', (e) => {
       window.setTimeout(() => {
         workspaceEl.querySelector('#ai-settings-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 60);
+      break;
+    }
+    case 'ailab-refresh-status': {
+      void refreshAiLabStatus(draft.aiLab).then((st) => {
+        draft.aiServerConfigured = st.configured;
+        draft.aiLab.statusMessage = st.configured
+          ? `Server connected (${st.keySource ?? 'key'} ${st.keyMask ?? ''}).`
+          : 'Server reports no API key configured.';
+        uiDirty = true;
+        renderAll(true);
+      });
+      playSfx('click');
+      break;
+    }
+    case 'ailab-smoke-test': {
+      draft.aiLab.running = true;
+      draft.aiLab.statusMessage = `Running smoke test on ${draft.aiLab.plannerModel}...`;
+      renderAll(true);
+      void runAiLabSmokeTest(state, draft.aiLab).then((rec) => {
+        draft.aiLab.running = false;
+        draft.aiLab.statusMessage = rec.ok
+          ? `Smoke test OK (${rec.durationMs}ms).`
+          : `Smoke test failed: ${rec.error ?? 'Unknown error'}`;
+        persistActiveSave();
+        uiDirty = true;
+        renderAll(true);
+      });
+      playSfx('click');
+      break;
+    }
+    case 'ailab-run': {
+      void runAiLabExperiment(
+        state,
+        draft.aiLab,
+        () => {
+          uiDirty = true;
+          renderAll(true);
+        },
+        (text, tone) => pushToast(text, tone)
+      ).then(() => {
+        persistActiveSave();
+      });
+      playSfx('click');
+      break;
+    }
+    case 'ailab-select-run': {
+      draft.aiLab.selectedRunId = target.dataset.runId ?? null;
+      playSfx('click');
+      break;
+    }
+    case 'ailab-clear-history': {
+      draft.aiLab.runs = [];
+      draft.aiLab.selectedRunId = null;
+      draft.aiLab.statusMessage = 'History cleared.';
+      persistActiveSave();
+      playSfx('click');
+      break;
+    }
+    case 'ailab-reset-prompt': {
+      draft.aiLab.promptDirty = false;
+      draft.aiLab.statusMessage = 'Prompt reset to auto-generated condition preview.';
+      playSfx('click');
+      break;
+    }
+    case 'ailab-toggle-prompt-view': {
+      draft.aiLab.promptViewMode = draft.aiLab.promptViewMode === 'divided' ? 'raw' : 'divided';
+      playSfx('click');
+      break;
+    }
+    case 'ailab-dm-preset': {
+      const msg = target.dataset.msg ?? '';
+      if (msg) {
+        draft.aiLab.dmMessage = msg;
+        draft.aiLab.promptDirty = false;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'ailab-send-dm': {
+      void runAiLabQuickDm(
+        state,
+        draft.aiLab,
+        () => {
+          uiDirty = true;
+          renderAll(true);
+        },
+        (text, tone) => pushToast(text, tone)
+      ).then(() => {
+        persistActiveSave();
+      });
+      playSfx('click');
+      break;
+    }
+    case 'ailab-toggle-all-tools': {
+      draft.aiLab.showAllToolsTable = !draft.aiLab.showAllToolsTable;
+      playSfx('click');
+      break;
+    }
+    case 'ailab-clear-dm': {
+      draft.aiLab.dmTranscript = [];
+      draft.aiLab.promptDirty = false;
+      persistActiveSave();
+      playSfx('click');
+      break;
+    }
+    case 'ailab-toggle-tools': {
+      draft.aiLab.showToolsJson = !draft.aiLab.showToolsJson;
+      playSfx('click');
+      break;
+    }
+    case 'ailab-toggle-raw': {
+      draft.aiLab.showRawJson = !draft.aiLab.showRawJson;
+      playSfx('click');
       break;
     }
     case 'start-research': {
@@ -1602,11 +1766,13 @@ document.addEventListener('click', (e) => {
     case 'view-company': {
       const pid = target.dataset.partner ?? '';
       if (pid) {
+        const rawPlot = target.dataset.plot;
+        const plotIdx = rawPlot !== undefined ? Number(rawPlot) : 0;
         draft.modal = null;
         draft.drawerOpen = false;
         draft.viewingCompanyId = pid;
         draft.viewingCompanyTab = 'map';
-        draft.viewingCompanyPlot = 0;
+        draft.viewingCompanyPlot = Number.isFinite(plotIdx) ? Math.max(0, Math.min(11, Math.floor(plotIdx))) : 0;
         playSfx('click');
       }
       break;
@@ -1669,6 +1835,29 @@ document.addEventListener('change', (e) => {
     }
     playSfx('click');
     persistActiveSave();
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.ailab) {
+    const k = el.dataset.ailab;
+    if (k === 'mode') draft.aiLab.mode = el.value as AiLabMode;
+    else if (k === 'partnerId') draft.aiLab.partnerId = el.value;
+    else if (k === 'condition') draft.aiLab.condition = el.value as AiLabCondition;
+    else if (k === 'economyOverride') draft.aiLab.economyOverride = el.value as 'live' | 'recession' | 'normal' | 'boom';
+    else if (k === 'plannerModel') draft.aiLab.plannerModel = el.value as AiPlannerModel;
+    else if (k === 'thinkingLevel') draft.aiLab.thinkingLevel = el.value as AiThinkingLevel;
+    draft.aiLab.promptDirty = false;
+    playSfx('click');
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.ailabCheck) {
+    const k = el.dataset.ailabCheck;
+    const checked = Boolean((el as HTMLInputElement).checked);
+    if (k === 'dryRun') draft.aiLab.dryRun = checked;
+    else if (k === 'includeTools') draft.aiLab.includeTools = checked;
+    else if (k === 'preferFallback') draft.aiLab.preferFallback = checked;
+    playSfx('click');
     renderAll(true);
     return;
   }
@@ -1785,8 +1974,25 @@ document.addEventListener('change', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  const el = e.target as HTMLInputElement | null;
+  const el = e.target as HTMLInputElement | HTMLTextAreaElement | null;
   if (!el) return;
+  if (el.dataset.ailabInput) {
+    const k = el.dataset.ailabInput;
+    if (k === 'dmMessage') {
+      draft.aiLab.dmMessage = el.value;
+      draft.aiLab.promptDirty = false;
+    } else if (k === 'cashOverride') {
+      draft.aiLab.cashOverride = el.value;
+      draft.aiLab.promptDirty = false;
+    } else if (k === 'customSystemPrompt') {
+      draft.aiLab.customSystemPrompt = el.value;
+      draft.aiLab.promptDirty = true;
+    } else if (k === 'customUserPrompt') {
+      draft.aiLab.customUserPrompt = el.value;
+      draft.aiLab.promptDirty = true;
+    }
+    return;
+  }
   const di = el.dataset.draftInput;
   if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft') {
     const selStart = el.selectionStart ?? el.value.length;
@@ -1930,6 +2136,7 @@ async function boot(): Promise<void> {
     Number.isFinite(saved.cash)
   ) {
     state = hydrateState(saved);
+    resetOrHydrateAiLab(state.aiLabSave);
     draft.companyNameDraft = state.companyName;
     hasSavedRun = true;
     btnContinue.style.display = 'inline-flex';

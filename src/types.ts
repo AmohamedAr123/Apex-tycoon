@@ -514,6 +514,14 @@ export interface NewspaperIssue {
   phase: EconomyPhase;
 }
 
+export interface AiMessageEffect {
+  trustBefore: number;
+  trustAfter: number;
+  trustDelta: number;
+  memoryChanges: string[];
+  actionsTaken: string[];
+}
+
 export interface PartnerMessage {
   id: string;
   partnerId: string;
@@ -523,6 +531,7 @@ export interface PartnerMessage {
   hour: number;
   channel?: 'general' | 'trade' | 'help' | 'dms';
   authorName?: string;
+  effects?: AiMessageEffect;
 }
 
 export interface PlayerChatMessage {
@@ -586,7 +595,8 @@ export type TabId =
   | 'library'
   | 'auctions'
   | 'profile'
-  | 'chat';
+  | 'chat'
+  | 'ai_lab';
 
 export type HqSubTab =
   | 'overview'
@@ -685,6 +695,9 @@ export interface GameState {
   // v4 Autonomous AI Rivals & Final Parity fields (all optional-safe on hydrate)
   aiCompanies?: Record<string, import('./ai/types').AiCompanyState>;
   aiSettings?: import('./ai/types').AiSettings;
+  aiContracts?: import('./ai/types').AiPeerContract[];
+  aiPeerMessages?: import('./ai/types').AiPeerMessage[];
+  aiLabSave?: unknown;
   contractTemplates?: ContractTemplate[];
   pendingOfflineSummary?: OfflineSummary | null;
   execCompetingOffer?: ExecCompetingOffer | null;

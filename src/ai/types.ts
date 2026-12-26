@@ -13,9 +13,13 @@ export type AiTriggerEvent =
   | 'PRODUCTION_FINISHED'
   | 'RETAIL_SOLD_OUT'
   | 'CONTRACT_RECEIVED'
+  | 'AI_CONTRACT_RECEIVED'
   | 'PLAYER_DM_RECEIVED'
+  | 'AI_DM_RECEIVED'
   | 'ECONOMY_PHASE_SHIFT'
   | 'DAILY_STRATEGIC_REVIEW'
+  | 'PLAN_REVIEW_DUE'
+  | 'PLAN_BLOCKED'
   | 'IDLE_PLOT_CHECK';
 
 export type AiRuntimeStatus = 'live' | 'thinking' | 'heuristic' | 'error' | 'disabled';
@@ -39,12 +43,83 @@ export interface AiDecisionLogEntry {
   ok: boolean;
 }
 
+export interface AiPartnerAgreement {
+  direction: 'buy' | 'sell';
+  itemId: ResourceId;
+  quality: number;
+  targetQtyPerDay: number;
+  targetPriceVsSpotPct: number;
+  expiresDay?: number;
+  summary: string;
+}
+
+export interface AiPartnerRelation {
+  partnerId: string;
+  isPlayer: boolean;
+  trust: number;
+  dealsCompleted: number;
+  dealsDeclined: number;
+  lastDealDay?: number;
+  lastInteractionAtMs?: number;
+  notes: string;
+  activeAgreement?: AiPartnerAgreement;
+}
+
+export type AiStrategicPhase = 'expansion' | 'optimization' | 'research' | 'liquidity' | 'retail_push';
+
+export interface AiStrategicMilestone {
+  id: string;
+  action: string;
+  targetMetric: string;
+  status: 'pending' | 'in_progress' | 'done' | 'blocked';
+}
+
+export interface AiStrategicPlan {
+  currentGoal: string;
+  horizonHours: number;
+  createdAtMs: number;
+  nextReviewAtMs: number;
+  phase: AiStrategicPhase;
+  milestones: AiStrategicMilestone[];
+  preferredPartners: string[];
+  fallbackAction: string;
+  reasoningSummary?: string;
+  optionsConsidered?: string[];
+}
+
+export interface AiPeerContract {
+  id: string;
+  fromCompanyId: string;
+  toCompanyId: string;
+  direction: 'buy_from_target' | 'sell_to_target';
+  itemId: ResourceId;
+  quality: number;
+  qty: number;
+  unitPrice: number;
+  status: 'pending' | 'completed' | 'declined' | 'expired';
+  createdDay: number;
+  createdAtMs: number;
+  expiresInHours: number;
+}
+
+export interface AiPeerMessage {
+  id: string;
+  fromCompanyId: string;
+  toCompanyId: string;
+  text: string;
+  day: number;
+  hour: number;
+  timestampMs: number;
+}
+
 export interface AiCompanyMemory {
   currentGoal: string;
   planSteps: string[];
   playerTrust: number; // -100 to +100
   notesToSelf: string;
   lastDecisions: string[]; // rolling cap 8
+  partnerRelations?: Record<string, AiPartnerRelation>;
+  strategicPlan?: AiStrategicPlan;
 }
 
 export interface AiCompanyState {
@@ -67,6 +142,7 @@ export interface AiCompanyState {
   cvHistory?: { day: number; value: number }[];
   lastDecisionAtMs: number;
   cooldownUntilMs: number;
+  lastBlockedPlannerAtMs?: number;
   lastStatus?: AiRuntimeStatus;
   lastError?: string;
   lastInteractionId?: string;

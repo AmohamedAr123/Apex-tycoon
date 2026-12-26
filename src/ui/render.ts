@@ -44,6 +44,7 @@ import {
   renderProfileTab,
 } from './extraTabs';
 import { renderEncyclopediaWiki } from './wiki';
+import { createAiLabState, renderAiLabTab, type AiLabState } from './aiLab';
 import { buildingIconSvg, resourceIconSvg, sparklineSvg } from '../icons';
 import {
   estimateContractAcceptance,
@@ -115,7 +116,7 @@ import type {
 } from '../types';
 
 export interface ActiveModal {
-  kind: 'construction' | 'rename' | 'company' | 'companies' | 'saves' | 'auction_list' | 'offline_summary' | 'confirm_reset';
+  kind: 'construction' | 'rename' | 'move' | 'company' | 'companies' | 'saves' | 'auction_list' | 'offline_summary' | 'confirm_reset';
   plotIndex: number;
   buildingType?: string;
   targetLevel?: number;
@@ -200,6 +201,8 @@ export interface UiDraft {
   viewingCompanyId: string | null;
   viewingCompanyTab: 'map' | 'profile' | 'executives';
   viewingCompanyPlot: number;
+  // Experiential AI Testing Lab state
+  aiLab: AiLabState;
 }
 
 export function createInitialDraft(): UiDraft {
@@ -277,6 +280,7 @@ export function createInitialDraft(): UiDraft {
     viewingCompanyId: null,
     viewingCompanyTab: 'map',
     viewingCompanyPlot: 0,
+    aiLab: createAiLabState(),
   };
 }
 
@@ -491,6 +495,7 @@ function navIcon(id: TabId): string {
     case 'auctions': return `<svg ${s}><path d="m14 13-7.5 7.5c-.83.83-2.17.83-3 0 0 0 0 0 0 0a2.12 2.12 0 0 1 0-3L11 10"/><path d="m16 16 6-6"/><path d="m8 8 6-6"/><path d="m9 7 8 8"/><path d="m21 11-8-8"/></svg>`;
     case 'profile': return `<svg ${s}><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
     case 'chat': return `<svg ${s}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+    case 'ai_lab': return `<svg ${s}><path d="M9 3h6"/><path d="M10 3v6.5L5.2 18A2 2 0 0 0 7 21h10a2 2 0 0 0 1.8-3L14 9.5V3"/><line x1="7.5" y1="15" x2="16.5" y2="15"/></svg>`;
   }
 }
 
@@ -729,6 +734,7 @@ export function renderDrawer(el: HTMLElement, s: GameState, draft: UiDraft, mute
         <span class="q-badge" style="${s.devMode ? 'background:#16a34a;color:#fff;border-color:#4ade80;' : ''}">${s.devMode ? 'ON ∞' : 'OFF'}</span>
       </button>
       <button class="simco-drawer-item" data-action="open-ai-settings"><span>AI Models &amp; Thinking</span><span class="q-badge">${(s.aiSettings?.thinkingLevel ?? 'medium').toUpperCase()}</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'ai_lab' ? 'active' : ''}" data-action="drawer-nav" data-tab="ai_lab"><span>AI Testing Lab</span><span class="q-badge" style="background:var(--primary-blue);color:#fff;">LAB</span></button>
       <button class="simco-drawer-item" data-action="browse-companies"><span>Browse Companies (${PARTNERS.length})</span><span>›</span></button>
       <button class="simco-drawer-item" data-action="drawer-hq" data-sub="overview"><span>Headquarters &amp; Settings</span><span>›</span></button>
       <button class="simco-drawer-item" data-action="switch-realm" data-realm="${s.realm === 0 ? 1 : 0}"><span>Realms (Active: R${s.realm})</span><span>⇄</span></button>
@@ -760,6 +766,7 @@ export function renderNavbar(el: HTMLElement, s: GameState): void {
     { id: 'auctions', label: 'Auctions', badge: openAuc > 0 ? `${openAuc}` : undefined, cls: 'amber' },
     { id: 'profile', label: 'Profile' },
     { id: 'chat', label: 'Chat' },
+    { id: 'ai_lab', label: 'AI Lab', badge: 'LAB', cls: 'blue' },
   ];
 
   el.innerHTML = tabs
@@ -1263,20 +1270,22 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
       ? parseSmartProductionInput(draft.prodSmartInput, activeMeta.ratePerHr, maxQueueHrs)
       : null;
 
-    // Sim Companies 2-column selectable product tiles
+    // Sim Companies 2-column selectable product tiles (level-scaled batch sizes)
     const productTilesHtml =
       def.recipes.length > 0
         ? `
-          <div class="simco-prod-section-hdr">SELECT A PRODUCT TO PRODUCE</div>
+          <div class="simco-prod-section-hdr">SELECT A PRODUCT TO PRODUCE <span class="mono muted" style="font-size:10px;font-weight:600;margin-left:4px;">(Lv.${plot.level} batch)</span></div>
           <div class="simco-prod-grid">
             ${def.recipes
               .map((rec) => {
                 const outDef = RESOURCES[rec.outputId];
                 if (!outDef) return '';
                 const isSel = rec.id === activeRecipeId;
+                const rawScaledQty = Math.round(rec.outputQty * levelScale);
+                const scaledBatchQty = plot.buildingType === 'launch_pad' ? Math.min(30, rawScaledQty) : rawScaledQty;
                 return `
-                  <button class="simco-prod-tile ${isSel ? 'selected' : ''}" data-action="select-recipe" data-recipe="${rec.id}">
-                    <span class="simco-prod-qty">+${rec.outputQty.toLocaleString()}</span>
+                  <button class="simco-prod-tile ${isSel ? 'selected' : ''}" data-action="select-recipe" data-recipe="${rec.id}" title="${outDef.name} — Lv.${plot.level} batch: +${scaledBatchQty.toLocaleString()} units">
+                    <span class="simco-prod-qty">+${scaledBatchQty.toLocaleString()}</span>
                     <div class="simco-prod-img-wrap">
                       <img class="simco-prod-img" src="${getItemArtworkUrl(rec.outputId)}" alt="${outDef.name}" loading="lazy" decoding="async" />
                     </div>
@@ -1318,8 +1327,9 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
                 : Math.max(1, Math.ceil(inp.qty * batchRatio));
             const have = getStockQty(s, inp.itemId, requiredInputQ);
             if (have < need) canProduce = false;
-            const qSuffix = requiredInputQ > 0 ? ` (Q${requiredInputQ}+)` : '';
-            return `<span class="mono ${have >= need ? '' : 'neg'}" style="font-size:11px;font-weight:${have >= need ? 400 : 700};margin-right:8px;">${RESOURCES[inp.itemId]?.name ?? inp.itemId}${qSuffix}: ${Math.floor(have)}/${need}</span>`;
+            const qSuffix = requiredInputQ > 0 ? ` Q${requiredInputQ}+` : '';
+            const itemName = RESOURCES[inp.itemId]?.name ?? inp.itemId;
+            return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;background:var(--well-bg);border:1px solid ${have >= need ? 'var(--border)' : 'var(--danger-border)'};font-size:11px;font-weight:${have >= need ? 500 : 700};" class="${have >= need ? '' : 'neg'}"><span style="display:inline-flex;align-items:center;width:16px;height:16px;flex:0 0 16px;">${resourceIconSvg(inp.itemId)}</span><span>${itemName}${qSuffix}</span><span class="mono">${Math.floor(have)}/${need}</span></span>`;
           })
           .join('');
 
@@ -1337,7 +1347,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
                 Wages: <strong class="mono">${fmtMoney(wage)}</strong> ·
                 Est. Time: <strong class="mono">${fmtShortHm(estHrs)}</strong>
               </div>
-              <div>${inpPills || `<span class="pos" style="font-size:11px;">No raw inputs required</span>`}</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">${inpPills || `<span class="pos" style="font-size:11px;">No raw inputs required</span>`}</div>
             </div>
             <div class="action-button">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
@@ -1410,6 +1420,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
           <div class="simco-sq-toolbar">
             <button class="simco-sq-btn" data-action="toggle-building-more" title="More Building Actions">•••</button>
             <button class="simco-sq-btn" ${isBusy ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}" title="Upgrade Building">↑</button>
+            <button class="simco-sq-btn" data-action="open-move-modal" data-plot="${plotIndex}" title="Move / Swap Building">⇄</button>
             <button class="simco-sq-btn" data-action="open-rename-modal" data-plot="${plotIndex}" title="Rename Building">✎</button>
             <button class="simco-sq-btn" ${isBusy ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="Scrap Building">🗑</button>
           </div>
@@ -1424,6 +1435,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
           ? `<div class="simco-more-list">
               <button class="simco-more-row" data-action="toggle-building-more"><span>⚙</span><span>Control / Production</span></button>
               ${def.eligibleForRobots ? `<button class="simco-more-row" data-action="toggle-robots" data-plot="${plotIndex}"><span>🤖</span><span>${plot.hasRobots ? 'Robots ON (-3% wages)' : plot.robotsInstalled ? 'Enable Robots' : `Install Robots (${fmtMoney(robotCost)})`}</span></button>` : ''}
+              <button class="simco-more-row" data-action="open-move-modal" data-plot="${plotIndex}"><span>⇄</span><span>Move / Swap Building</span></button>
               <button class="simco-more-row" data-action="open-rename-modal" data-plot="${plotIndex}"><span>✎</span><span>Rename</span></button>
               <button class="simco-more-row" ${isBusy ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}"><span>↑</span><span>Upgrade to Level ${plot.level + 1}</span></button>
               <button class="simco-more-row" ${isBusy || (plot.productionQueue?.length ?? 0) > 0 ? 'disabled' : ''} data-action="open-auction-list-modal" data-plot="${plotIndex}"><span>🔨</span><span>List for Auction</span></button>
@@ -2757,27 +2769,60 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
     const roman = ['I', 'II', 'III', 'IV', 'V', 'VI'];
     const totalLevels = plots.reduce((acc, bp) => acc + bp.level, 0);
 
+    const livePlots = s.aiCompanies?.[p.id]?.plots ?? [];
     const plotCards = plots.map((bp, idx) => {
-      const bdef = BUILDINGS[bp.buildingType];
-      const tier = bp.level >= 15 ? 6 : bp.level >= 10 ? 5 : bp.level >= 6 ? 4 : bp.level >= 3 ? 3 : bp.level >= 2 ? 2 : 1;
-      const itemDef = bp.itemId ? RESOURCES[bp.itemId] : undefined;
-      const isRetail = Boolean(bdef?.isRetail);
-      const statusLabel = itemDef ? (isRetail ? `Selling ${itemDef.name}` : `Producing ${itemDef.name}`) : 'Support / HQ';
+      const livePlot = livePlots[idx];
+      const bType = livePlot?.buildingType ?? bp.buildingType;
+      const bLevel = livePlot?.buildingType ? livePlot.level : bp.level;
+      const bdef = BUILDINGS[bType];
+      const tier = bLevel >= 15 ? 6 : bLevel >= 10 ? 5 : bLevel >= 6 ? 4 : bLevel >= 3 ? 3 : bLevel >= 2 ? 2 : 1;
+      const prod = livePlot?.production;
+      const ret = livePlot?.retail;
+      const cons = livePlot?.construction;
+      const activeItemId = prod?.outputId ?? ret?.itemId ?? (!livePlot ? bp.itemId : undefined);
+      const itemDef = activeItemId ? RESOURCES[activeItemId] : undefined;
+      const isRetail = Boolean(ret || (!livePlot && bdef?.isRetail));
+      let statusLabel = 'Idle';
+      let statusCls = 'support';
+      let etaNote = '';
+      if (cons) {
+        statusLabel = `Upgrading → Lv.${cons.targetLevel}`;
+        statusCls = 'prod';
+        const rem = Math.max(0, cons.hoursTotal - cons.hoursElapsed);
+        etaNote = `${fmtShortHm(rem)} left`;
+      } else if (prod && itemDef) {
+        statusLabel = `Producing ${itemDef.name}`;
+        statusCls = 'prod';
+        const rem = Math.max(0, (prod.batchesTotal - prod.batchesDone) * prod.hoursPerBatch - prod.hoursElapsed);
+        etaNote = `${fmtShortHm(rem)} left`;
+      } else if (ret && itemDef) {
+        statusLabel = `Selling ${itemDef.name}`;
+        statusCls = 'retail';
+        const rate = Math.max(0.05, estimateRetailUnitsPerHour(s, Math.max(1, bLevel), ret.itemId, ret.quality, ret.unitPrice));
+        etaNote = `${fmtShortHm(ret.qtyRemaining / rate)} left`;
+      } else if (itemDef) {
+        statusLabel = isRetail ? `Selling ${itemDef.name}` : `Producing ${itemDef.name}`;
+        statusCls = isRetail ? 'retail' : 'prod';
+      } else if (!bdef?.isRetail && !(bdef?.recipes.length)) {
+        statusLabel = 'Support / HQ';
+      }
+      const abPct = typeof livePlot?.abundance === 'number' ? Math.round(livePlot.abundance * 100) : bp.abundancePct;
       return `
-        <button class="company-bldg-tile" data-action="enc-open-building" data-building="${bp.buildingType}" title="Inspect ${bdef?.name ?? bp.buildingType} in Encyclopedia">
+        <button class="company-bldg-tile" data-action="view-company" data-partner="${p.id}" data-plot="${idx}" title="Inspect ${bdef?.name ?? bType} live on ${p.name}'s campus">
           <div class="company-bldg-top">
             <span class="company-slot-num">#${idx + 1}</span>
-            <span class="company-lvl-badge">Lv.${bp.level} · ${roman[tier - 1]}</span>
+            <span class="company-lvl-badge">Lv.${bLevel} · ${roman[tier - 1]}</span>
           </div>
           <div class="company-bldg-art">
-            <img src="${BUILDING_ARTWORK_URL}/${bp.buildingType}.png" alt="${bdef?.name ?? bp.buildingType}" loading="lazy" decoding="async" />
+            <img src="${BUILDING_ARTWORK_URL}/${bType}.png" alt="${bdef?.name ?? bType}" loading="lazy" decoding="async" />
           </div>
-          <div class="company-bldg-name">${bdef?.name ?? bp.buildingType}</div>
-          <div class="company-bldg-status ${itemDef ? (isRetail ? 'retail' : 'prod') : 'support'}">
-            ${itemDef ? `<img src="${getItemArtworkUrl(bp.itemId!)}" style="width:14px;height:14px;object-fit:contain;" loading="lazy" decoding="async" />` : ''}
+          <div class="company-bldg-name">${bdef?.name ?? bType}</div>
+          <div class="company-bldg-status ${statusCls}">
+            ${activeItemId && itemDef ? `<img src="${getItemArtworkUrl(activeItemId)}" style="width:14px;height:14px;object-fit:contain;" loading="lazy" decoding="async" />` : ''}
             <span>${statusLabel}</span>
           </div>
-          ${typeof bp.abundancePct === 'number' ? `<div class="tiny mono" style="color:var(--simco-amber);font-weight:700;">Abundance ${bp.abundancePct}%</div>` : ''}
+          ${etaNote ? `<div class="tiny mono" style="color:var(--primary-blue);font-weight:700;">${etaNote}</div>` : ''}
+          ${typeof abPct === 'number' ? `<div class="tiny mono" style="color:var(--simco-amber);font-weight:700;">Abundance ${abPct}%</div>` : ''}
         </button>
       `;
     }).join('');
@@ -2832,7 +2877,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
           <div class="wiki-section" style="margin:0;">
             <div class="wiki-section-title">
               <span>Company Campus &amp; Buildings (${plots.length})</span>
-              <span class="tiny muted">Click any building for Wiki</span>
+              <span class="tiny muted">Click any building to inspect live status</span>
             </div>
             <div class="company-campus-grid">${plotCards}</div>
           </div>
@@ -2886,6 +2931,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
           })()}
         </div>
         <div class="modal-footer">
+          <button class="btn btn-amber" data-action="view-company" data-partner="${p.id}">Visit Live Campus</button>
           <button class="btn" data-action="open-partner-dm" data-partner="${p.id}">Send Message</button>
           <button class="btn btn-primary" data-action="quick-contract-partner" data-partner="${p.id}">Open in Contracts</button>
           <button class="btn" data-action="close-modal">Close</button>
@@ -2913,6 +2959,46 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
         <div class="modal-footer">
           <button class="btn" data-action="close-modal">Cancel</button>
           <button class="btn btn-primary" data-action="confirm-rename">Save Name</button>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.kind === 'move') {
+    const srcPlot = s.plots[m.plotIndex];
+    const srcDef = srcPlot?.buildingType ? BUILDINGS[srcPlot.buildingType] : undefined;
+    const srcLabel = srcPlot?.customName || srcDef?.name || 'Building';
+    const slotsHtml = s.plots
+      .slice(0, s.unlockedSlots)
+      .map((p, i) => {
+        if (i === m.plotIndex) return '';
+        const tDef = p.buildingType ? BUILDINGS[p.buildingType] : undefined;
+        const isEmpty = !p.buildingType || !tDef;
+        const targetLabel = isEmpty ? 'Empty Slot' : `${p.customName || tDef.name} (Lv.${p.level})`;
+        return `
+          <button class="btn" data-action="confirm-move" data-from="${m.plotIndex}" data-to="${i}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:10px 12px;text-align:left;">
+            <span><strong>Slot #${i + 1}</strong> · ${targetLabel}</span>
+            <span class="tag ${isEmpty ? 'good' : 'warn'}" style="font-size:10px;">${isEmpty ? 'MOVE HERE' : 'SWAP'}</span>
+          </button>
+        `;
+      })
+      .filter(Boolean)
+      .join('');
+    el.innerHTML = `
+      <div class="modal-dialog" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <strong>Move ${srcLabel} (Slot #${m.plotIndex + 1})</strong>
+          <button class="btn btn-xs" data-action="close-modal">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="tiny muted" style="margin-bottom:8px;">Choose a destination slot. Selecting an occupied slot swaps the two buildings cleanly (active jobs and auction listings move with them).</div>
+          <div style="display:flex;flex-direction:column;gap:6px;max-height:360px;overflow-y:auto;">
+            ${slotsHtml || `<div class="tiny muted">No other unlocked slots available.</div>`}
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" data-action="close-modal">Cancel</button>
         </div>
       </div>
     `;
@@ -3023,6 +3109,10 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
       return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${s.aiSettings?.enabled ? 1 : 0}:${s.aiSettings?.useFastTriage !== false ? 1 : 0}:${s.aiSettings?.plannerModel ?? ''}:${s.aiSettings?.fallbackModel ?? ''}:${s.aiSettings?.thinkingLevel ?? ''}:${s.aiSettings?.dmThinkingLevel ?? ''}:${s.aiSettings?.callsToday ?? 0}:${draft.aiServerConfigured ? 1 : 0}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.enabled ? 1 : 0}:${c.lastStatus ?? ''}`).join(',')}:${Math.floor(getCompanyValue(s) / 500)}`;
     case 'chat':
       return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}`).join(',')}`;
+    case 'ai_lab': {
+      const l = draft.aiLab;
+      return `ailab:${l.status?.configured ? 1 : 0}:${l.status?.keyMask ?? ''}:${l.lastSmokeTest?.ok ?? 'n'}:${l.mode}:${l.condition}:${l.partnerId}:${l.plannerModel}:${l.thinkingLevel}:${l.economyOverride}:${l.dryRun ? 1 : 0}:${l.includeTools ? 1 : 0}:${l.preferFallback ? 1 : 0}:${l.promptDirty ? 1 : 0}:${l.promptViewMode}:${l.running ? 1 : 0}:${l.statusMessage}:${l.selectedRunId ?? ''}:${l.runs.length}:${l.dmTranscript.length}:${l.showAllToolsTable ? 1 : 0}:${l.showToolsJson ? 1 : 0}:${l.showRawJson ? 1 : 0}`;
+    }
     default:
       return '';
   }
@@ -3162,60 +3252,124 @@ function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PAR
   const cons = plot.construction;
   const activeItem = prod?.outputId ?? prod?.recipeId ?? ret?.itemId ?? null;
   const itemDef = activeItem ? RESOURCES[activeItem] : undefined;
-  const prodTotalHrs = prod ? Math.max(0.01, prod.batchesTotal * prod.hoursPerBatch) : 1;
-  const retTotalQty = ret ? Math.max(1, ret.qtySold + ret.qtyRemaining) : 1;
-  const pct = cons
-    ? Math.min(100, (cons.hoursElapsed / Math.max(0.01, cons.hoursTotal)) * 100)
+  const hasRob = Boolean(plot.hasRobots || plot.robotsInstalled);
+  const robotLabel = plot.hasRobots ? 'Robots ON (-3% wages)' : plot.robotsInstalled ? 'Robots Installed (OFF)' : 'No Robots';
+  const hourlyWage = Math.round(
+    AVERAGE_SALARY * (def?.salaryModifier ?? 1) * Math.max(1, plot.level) * (plot.hasRobots ? 0.97 : 1)
+  );
+  const statusPill = cons
+    ? cons.kind
     : prod
-    ? Math.min(100, (prod.hoursElapsed / prodTotalHrs) * 100)
+    ? 'producing'
+    : ret
+    ? 'selling'
+    : 'idle';
+
+  const consTotalHrs = cons ? Math.max(0.01, cons.hoursTotal) : 1;
+  const consElapsedHrs = cons ? Math.min(consTotalHrs, Math.max(0, cons.hoursElapsed)) : 0;
+  const consRemHrs = Math.max(0, consTotalHrs - consElapsedHrs);
+
+  const prodTotalHrs = prod ? Math.max(0.01, prod.batchesTotal * prod.hoursPerBatch) : 1;
+  const prodElapsedHrs = prod ? Math.min(prodTotalHrs, Math.max(0, prod.batchesDone * prod.hoursPerBatch + prod.hoursElapsed)) : 0;
+  const prodRemHrs = Math.max(0, prodTotalHrs - prodElapsedHrs);
+  const prodRecipe = prod && def ? def.recipes.find((r) => r.id === prod.recipeId || r.outputId === prod.outputId) : undefined;
+  const prodTotalUnits = prod
+    ? Math.max(1, Math.round(prod.targetUnits ?? (prodRecipe?.outputQty ?? 1) * prod.batchesTotal))
+    : 0;
+  const prodDoneUnits = prod
+    ? Math.min(prodTotalUnits, Math.round(prodTotalUnits * (prodElapsedHrs / prodTotalHrs)))
+    : 0;
+  const prodRatePerHr = prod && prodTotalHrs > 0 ? prodTotalUnits / prodTotalHrs : 0;
+
+  const retTotalQty = ret ? Math.max(1, ret.qtySold + ret.qtyRemaining) : 1;
+  const retRatePerHr = ret
+    ? Math.max(0.05, estimateRetailUnitsPerHour(s, Math.max(1, plot.level), ret.itemId, ret.quality, ret.unitPrice))
+    : 0;
+  const retRemHrs = ret ? Math.max(0, ret.qtyRemaining / retRatePerHr) : 0;
+
+  const pct = cons
+    ? Math.min(100, (consElapsedHrs / consTotalHrs) * 100)
+    : prod
+    ? Math.min(100, (prodElapsedHrs / prodTotalHrs) * 100)
     : ret
     ? Math.min(100, (ret.qtySold / retTotalQty) * 100)
     : 0;
-  const hasRob = Boolean(plot.hasRobots || plot.robotsInstalled);
 
   return `
     <aside class="panel inspector-panel">
       <div class="panel-header">
         <div class="item-cell">
-          <img src="${BUILDING_ARTWORK_URL}/${plot.buildingType}.png" alt="${def?.name ?? plot.buildingType}" style="width:44px;height:44px;object-fit:contain;border-radius:6px;background:var(--well-bg);padding:2px;" loading="lazy" decoding="async" />
+          <img src="${BUILDING_ARTWORK_URL}/${plot.buildingType}.png" alt="${def?.name ?? plot.buildingType}" style="width:48px;height:48px;object-fit:contain;border-radius:6px;background:var(--well-bg);padding:2px;" loading="lazy" decoding="async" />
           <div>
-            <div class="panel-title">${def?.name ?? plot.buildingType}</div>
-            <div class="panel-sub">Plot #${plotIdx + 1} · Level <b class="mono">${plot.level}</b> (${roman[tier - 1]})${hasRob ? ' · 🤖 Robots' : ''}</div>
+            <div class="panel-title">${plot.customName || def?.name || plot.buildingType} <span class="status-pill ${statusPill}" style="vertical-align:middle;">${statusPill}</span></div>
+            <div class="panel-sub">Plot #${plotIdx + 1} · Level <b class="mono">${plot.level}</b> (${roman[tier - 1]})</div>
           </div>
         </div>
-        <span class="q-badge">Read-Only</span>
+        <span class="q-badge">Live AI</span>
       </div>
 
-      ${typeof plot.abundance === 'number' ? `<div class="sub-card" style="flex-direction:row;justify-content:space-between;align-items:center;"><span>Resource Abundance</span><strong class="mono" style="color:var(--simco-amber);">${Math.round(plot.abundance * 100)}%</strong></div>` : ''}
+      <div class="sub-card" style="font-size:12px;display:flex;flex-direction:column;gap:4px;">
+        <div style="display:flex;justify-content:space-between;"><span>Hourly Wage</span><strong class="mono">${fmtMoney(hourlyWage)}/h</strong></div>
+        <div style="display:flex;justify-content:space-between;"><span>Automation</span><strong class="mono">${hasRob ? '🤖 ' : ''}${robotLabel}</strong></div>
+        ${typeof plot.abundance === 'number' ? `<div style="display:flex;justify-content:space-between;"><span>Resource Abundance</span><strong class="mono" style="color:var(--simco-amber);">${(plot.abundance * 100).toFixed(1)}%</strong></div>` : ''}
+      </div>
 
       <div class="sub-card highlight">
-        <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-2);margin-bottom:4px;">Current Status</div>
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-2);margin-bottom:6px;">Current Activity</div>
         ${
           cons
-            ? `<div style="font-weight:700;">Constructing / Upgrading → Lv.${cons.targetLevel}</div>
-               <div class="progress-bar" style="margin-top:6px;"><div class="progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>`
+            ? `<div style="font-weight:700;">${cons.kind === 'building' ? 'Constructing' : 'Upgrading'} → Level ${cons.targetLevel}</div>
+               <div class="progress-bar" style="margin-top:6px;"><div class="progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
+               <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:6px;">
+                 <span class="mono">${pct.toFixed(1)}% (${fmtShortHm(consElapsedHrs)} / ${fmtShortHm(consTotalHrs)})</span>
+                 <strong class="mono" style="color:var(--primary-blue);">${fmtShortHm(consRemHrs)} left</strong>
+               </div>`
             : prod
-            ? `<div style="display:flex;align-items:center;gap:6px;font-weight:700;">
-                 ${itemDef ? `<img src="${getItemArtworkUrl(prod.outputId)}" style="width:20px;height:20px;object-fit:contain;" />` : ''}
-                 <span>Producing ${itemDef?.name ?? prod.outputId} <span class="q-badge q${prod.quality}">Q${prod.quality}</span></span>
+            ? `<div style="display:flex;align-items:center;gap:8px;font-weight:700;">
+                 ${itemDef ? `<img src="${getItemArtworkUrl(prod.outputId)}" style="width:26px;height:26px;object-fit:contain;" />` : ''}
+                 <div>
+                   <div>Producing ${itemDef?.name ?? prod.outputId} <span class="q-badge q${prod.quality}">Q${prod.quality}</span></div>
+                   <div class="tiny muted mono">${prodTotalUnits.toLocaleString()} units total · ${prodRatePerHr.toFixed(1)} u/hr</div>
+                 </div>
                </div>
-               <div class="progress-bar" style="margin-top:6px;"><div class="progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
-               <div class="panel-sub" style="margin-top:4px;">${Math.floor(prod.batchesDone)} / ${Math.floor(prod.batchesTotal)} units (${pct.toFixed(0)}%)</div>`
+               <div class="progress-bar" style="margin-top:8px;"><div class="progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
+               <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:6px;">
+                 <span class="mono">${prodDoneUnits.toLocaleString()} / ${prodTotalUnits.toLocaleString()} (${pct.toFixed(1)}%)</span>
+                 <strong class="mono" style="color:var(--primary-blue);">${fmtShortHm(prodRemHrs)} left</strong>
+               </div>
+               <div class="tiny muted mono" style="margin-top:4px;">Elapsed: ${fmtShortHm(prodElapsedHrs)} / ${fmtShortHm(prodTotalHrs)} · Est. unit cost: ${fmtMoney(prod.unitCostEstimate ?? 0)}</div>`
             : ret
-            ? `<div style="display:flex;align-items:center;gap:6px;font-weight:700;">
-                 ${itemDef ? `<img src="${getItemArtworkUrl(ret.itemId)}" style="width:20px;height:20px;object-fit:contain;" />` : ''}
-                 <span>Retailing ${itemDef?.name ?? ret.itemId} <span class="q-badge q${ret.quality}">Q${ret.quality}</span></span>
+            ? `<div style="display:flex;align-items:center;gap:8px;font-weight:700;">
+                 ${itemDef ? `<img src="${getItemArtworkUrl(ret.itemId)}" style="width:26px;height:26px;object-fit:contain;" />` : ''}
+                 <div>
+                   <div>Retailing ${itemDef?.name ?? ret.itemId} <span class="q-badge q${ret.quality}">Q${ret.quality}</span></div>
+                   <div class="tiny muted mono">Price: ${fmtMoney(ret.unitPrice)}/u · ~${retRatePerHr.toFixed(1)} u/hr</div>
+                 </div>
                </div>
-               <div class="progress-bar" style="margin-top:6px;"><div class="progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
-               <div class="panel-sub" style="margin-top:4px;">Sold ${Math.floor(ret.qtySold)} / ${Math.floor(retTotalQty)} @ ${fmtMoney(ret.unitPrice)}</div>`
-            : `<div class="muted">${def?.isRetail ? 'Idle retail store' : def?.recipes.length ? 'Idle — awaiting next production order' : 'Support / HQ Facility'}</div>`
+               <div class="progress-bar" style="margin-top:8px;"><div class="progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>
+               <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:6px;">
+                 <span class="mono">Sold ${Math.floor(ret.qtySold).toLocaleString()} / ${Math.floor(retTotalQty).toLocaleString()} (${pct.toFixed(1)}%)</span>
+                 <strong class="mono" style="color:var(--primary-blue);">${fmtShortHm(retRemHrs)} left</strong>
+               </div>
+               <div class="tiny muted mono" style="margin-top:4px;">Remaining stock: ${Math.floor(ret.qtyRemaining).toLocaleString()} units</div>`
+            : `<div class="muted" style="font-size:13px;">${def?.isRetail ? 'Idle retail store — awaiting restock' : def?.recipes.length ? 'Idle — awaiting next production order' : 'Support / HQ Facility'}</div>`
         }
       </div>
 
       ${(plot.productionQueue?.length ?? 0) > 0 ? `
         <div class="sub-card">
-          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-2);margin-bottom:4px;">Queued Jobs (${plot.productionQueue!.length})</div>
-          ${plot.productionQueue!.map((q, qi) => `<div class="tiny" style="display:flex;justify-content:space-between;"><span>#${qi + 1} ${RESOURCES[q.outputId]?.name ?? q.outputId} Q${q.quality}</span><span class="mono">${Math.floor(q.targetUnits ?? q.batchesTotal)}u</span></div>`).join('')}
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-2);margin-bottom:5px;">Queued Jobs (${plot.productionQueue!.length})</div>
+          ${plot.productionQueue!.map((q, qi) => {
+            const qHrs = Math.max(0.01, q.batchesTotal * q.hoursPerBatch);
+            const qDef = RESOURCES[q.outputId];
+            return `<div class="tiny" style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid var(--border);gap:6px;">
+              <span style="display:inline-flex;align-items:center;gap:4px;">
+                ${qDef ? `<img src="${getItemArtworkUrl(q.outputId)}" style="width:14px;height:14px;object-fit:contain;" />` : ''}
+                <b>#${qi + 1}</b> ${qDef?.name ?? q.outputId} <span class="q-badge q${q.quality}">Q${q.quality}</span>
+              </span>
+              <span class="mono">${Math.floor(q.targetUnits ?? q.batchesTotal).toLocaleString()}u · ${fmtShortHm(qHrs)}</span>
+            </div>`;
+          }).join('')}
         </div>
       ` : ''}
 
@@ -3510,6 +3664,9 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       break;
     case 'chat':
       el.innerHTML = renderChatTab(s, draft);
+      break;
+    case 'ai_lab':
+      el.innerHTML = renderAiLabTab(s, draft.aiLab);
       break;
   }
 

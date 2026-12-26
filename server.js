@@ -44,11 +44,18 @@ function isValidSecretString(raw) {
   return true;
 }
 
+function maskKey(key) {
+  if (!key || typeof key !== 'string') return null;
+  const len = key.length;
+  if (len <= 8) return `${'*'.repeat(len)} (${len} chars)`;
+  return `${key.slice(0, 4)}...${key.slice(-4)} (${len} chars)`;
+}
+
 function getApiKeyInfo() {
   const candidates = [
-    ['Api', process.env.Api],
-    ['API', process.env.API],
     ['GEMINI_API_KEY', process.env.GEMINI_API_KEY],
+    ['API', process.env.API],
+    ['Api', process.env.Api],
   ];
   for (const [name, raw] of candidates) {
     if (isValidSecretString(raw)) {
@@ -240,12 +247,61 @@ app.get('/api/ai/status', (_req, res) => {
   res.json({
     configured: Boolean(info.key),
     keySource: info.name || null,
+    keyMask: maskKey(info.key),
     fastModel: FAST_MODEL,
     plannerModel: PLANNER_MODEL,
     fallbackModel: FALLBACK_MODEL,
     availablePlannerModels: [...ALLOWED_PLANNER_MODELS],
     availableThinkingLevels: [...ALLOWED_THINKING_LEVELS],
   });
+});
+
+app.post('/api/ai/test', async (req, res) => {
+  const info = getApiKeyInfo();
+  const keySource = info.name || null;
+  const keyMask = maskKey(info.key);
+  const clients = getClients();
+  if (!clients) {
+    res.status(503).json({
+      ok: false,
+      keySource,
+      keyMask,
+      status: 503,
+      error: 'GEMINI_API_KEY is not configured on the server.',
+    });
+    return;
+  }
+  const requested = req.body?.planner_model;
+  const requestedPlanner = ALLOWED_PLANNER_MODELS.has(requested) ? requested : PLANNER_MODEL;
+  try {
+    await clients.standard.interactions.create({
+      model: requestedPlanner,
+      input: 'Reply with OK',
+      store: false,
+    });
+    res.json({
+      ok: true,
+      keySource,
+      keyMask,
+      modelUsed: requestedPlanner,
+    });
+  } catch (err) {
+    const details = await extractSdkErrorDetails(err);
+    console.error('[AI test error]', {
+      model: requestedPlanner,
+      keySource,
+      keyMask,
+      status: details.status,
+      message: details.message,
+    });
+    res.status(details.status).json({
+      ok: false,
+      keySource,
+      keyMask,
+      status: details.status,
+      error: details.message,
+    });
+  }
 });
 
 app.post('/api/ai/decision', async (req, res) => {
@@ -323,21 +379,38 @@ app.post('/api/ai/plan', async (req, res) => {
     baseParams.previous_interaction_id = previous_interaction_id.trim();
   }
 
-  const buildPlanPayload = (model) => {
+  const buildPlanPayload = (model, includeSummaries = true) => {
     const payload = { model, ...baseParams };
+    if (!baseParams.previous_interaction_id) {
+      payload.store = false;
+    }
     if (model !== 'gemini-2.5-flash') {
-      payload.generation_config = { thinking_level: level };
+      payload.generation_config = includeSummaries
+        ? { thinking_level: level, thinking_summaries: 'auto' }
+        : { thinking_level: level };
     }
     return payload;
   };
 
   const primary = preferFallback ? requestedFallback : requestedPlanner;
-  const primaryPayload = buildPlanPayload(primary);
+  const primaryPayload = buildPlanPayload(primary, true);
   try {
     const interaction = await clients.standard.interactions.create(primaryPayload);
     res.json({ ok: true, modelUsed: primary, interaction });
   } catch (err) {
     const details = await extractSdkErrorDetails(err);
+    if (details.status === 400 && /thinking_summaries/i.test(details.message)) {
+      try {
+        const retryPayload = buildPlanPayload(primary, false);
+        const interaction = await clients.standard.interactions.create(retryPayload);
+        res.json({ ok: true, modelUsed: primary, interaction });
+        return;
+      } catch (retryErr) {
+        const retryDetails = await extractSdkErrorDetails(retryErr);
+        res.status(retryDetails.status).json({ ok: false, error: retryDetails.message });
+        return;
+      }
+    }
     const modelUnavailable = details.status === 404 || /no longer available|not found/i.test(details.message);
     if (!preferFallback && requestedFallback !== primary && (isQuotaError(err, details.message) || modelUnavailable)) {
       const fallbackPayload = buildPlanPayload(requestedFallback);
@@ -389,5 +462,5 @@ app.use((req, res) => {
 app.listen(PORT, HOST, () => {
   const info = getApiKeyInfo();
   console.log(`Apex Supply Tycoon running at http://${HOST}:${PORT}`);
-  console.log(`AI Live Mode: ${info.key ? `CONFIGURED (${info.name} found)` : 'OFFLINE HEURISTIC (Api / GEMINI_API_KEY missing)'}`);
+  console.log(`AI Live Mode: ${info.key ? `CONFIGURED (${info.name} ${maskKey(info.key)})` : 'OFFLINE HEURISTIC (GEMINI_API_KEY / API / Api missing)'}`);
 });

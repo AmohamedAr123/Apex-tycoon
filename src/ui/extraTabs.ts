@@ -717,16 +717,35 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                         <button class="btn tiny" data-action="view-company" data-partner="${esc(activePartner.id)}">View Campus &amp; Buildings</button>
                       </div>
                     </div>
-                    <div style="display:flex;flex-direction:column;gap:6px;max-height:210px;overflow-y:auto;margin-top:8px;">
+                    <div style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;margin-top:8px;">
                       ${(s.partnerMessages ?? [])
                         .filter((m) => m.partnerId === activePartner.id)
-                        .map(
-                          (m) => `
+                        .map((m) => {
+                          const eff = m.sender === 'partner' ? m.effects : undefined;
+                          const effHtml = eff
+                            ? (() => {
+                                const tCls = eff.trustDelta > 0 ? 'good' : eff.trustDelta < 0 ? 'bad' : '';
+                                const tLabel =
+                                  eff.trustDelta === 0
+                                    ? `Trust: ${eff.trustAfter} (unchanged)`
+                                    : `Trust: ${eff.trustBefore} → ${eff.trustAfter} (${eff.trustDelta > 0 ? '+' : ''}${eff.trustDelta})`;
+                                const hasOther = eff.memoryChanges.length > 0 || eff.actionsTaken.length > 0;
+                                return `<div style="margin-top:5px;padding-top:4px;border-top:1px dashed var(--border);display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
+                                  <span class="tiny muted" style="font-weight:700;">Effect:</span>
+                                  <span class="tag ${tCls}" style="font-size:10px;padding:1px 5px;">${esc(tLabel)}</span>
+                                  ${eff.memoryChanges.slice(0, 3).map((mc) => `<span class="tag info" style="font-size:10px;padding:1px 5px;">Memory: ${esc(mc)}</span>`).join('')}
+                                  ${eff.actionsTaken.slice(0, 2).map((ac) => `<span class="tag warn" style="font-size:10px;padding:1px 5px;">Action: ${esc(ac.slice(0, 60))}</span>`).join('')}
+                                  ${!hasOther && eff.trustDelta === 0 ? `<span class="tiny muted">No memory/action changes</span>` : ''}
+                                </div>`;
+                              })()
+                            : '';
+                          return `
                         <div style="padding:7px;border-radius:6px;border:1px solid var(--border);background:${m.sender === 'player' ? 'rgba(59,130,246,0.1)' : 'var(--well-bg)'};">
                           <div class="tiny muted"><b>${m.sender === 'player' ? esc(s.companyName) : esc(activePartner.name)}</b> · D${m.day}</div>
                           <div style="font-size:12px;">${esc(m.text)}</div>
-                        </div>`
-                        )
+                          ${effHtml}
+                        </div>`;
+                        })
                         .join('') || `<div class="tiny muted">No messages with ${esc(activePartner.name)} yet.</div>`}
                     </div>
                     <div style="display:flex;gap:6px;margin-top:8px;">

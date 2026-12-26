@@ -584,6 +584,8 @@ export function createInitialState(): GameState {
     nextNewspaperSeq: 2,
     aiCompanies: createDefaultAiCompanies(),
     aiSettings: createDefaultAiSettings(),
+    aiContracts: [],
+    aiPeerMessages: [],
     contractTemplates: [],
     pendingOfflineSummary: null,
     execCompetingOffer: null,
@@ -738,6 +740,10 @@ export function hydrateState(raw: unknown): GameState {
     nextNewspaperSeq: Number.isFinite(r.nextNewspaperSeq) ? (r.nextNewspaperSeq as number) : base.nextNewspaperSeq,
     aiCompanies: hydrateAiCompanies(r.aiCompanies),
     aiSettings: hydrateAiSettings(r.aiSettings),
+    aiContracts: Array.isArray(r.aiContracts)
+      ? r.aiContracts.filter((c) => c && RESOURCES[c.itemId]).slice(0, 60)
+      : [],
+    aiPeerMessages: Array.isArray(r.aiPeerMessages) ? r.aiPeerMessages.slice(-120) : [],
     contractTemplates: Array.isArray(r.contractTemplates) ? r.contractTemplates : [],
     pendingOfflineSummary: r.pendingOfflineSummary && typeof r.pendingOfflineSummary === 'object' ? (r.pendingOfflineSummary as OfflineSummary) : null,
     execCompetingOffer: r.execCompetingOffer && typeof r.execCompetingOffer === 'object' ? (r.execCompetingOffer as GameState['execCompetingOffer']) : null,
@@ -1833,6 +1839,63 @@ export function renameBuilding(s: GameState, plotIndex: number, name: string): v
   if (!plot || !plot.buildingType) return;
   const clean = name.trim().slice(0, 28);
   plot.customName = clean || null;
+}
+
+export function moveBuilding(
+  s: GameState,
+  fromPlotIndex: number,
+  toPlotIndex: number,
+  cb?: SimCallbacks
+): boolean {
+  const maxUnlocked = Math.min(s.unlockedSlots, s.plots.length);
+  if (
+    fromPlotIndex < 0 ||
+    toPlotIndex < 0 ||
+    fromPlotIndex >= maxUnlocked ||
+    toPlotIndex >= maxUnlocked ||
+    fromPlotIndex === toPlotIndex
+  ) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Invalid destination slot.', 'warn');
+    return false;
+  }
+  const from = s.plots[fromPlotIndex];
+  const to = s.plots[toPlotIndex];
+  if (!from || !to || !from.buildingType) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('No building on the source slot to move.', 'warn');
+    return false;
+  }
+
+  const fromName = from.customName || BUILDINGS[from.buildingType]?.name || from.buildingType;
+  const hadTarget = Boolean(to.buildingType);
+  const toName = to.buildingType
+    ? to.customName || BUILDINGS[to.buildingType]?.name || to.buildingType
+    : '';
+
+  const swappedFrom = { ...to, index: fromPlotIndex };
+  const swappedTo = { ...from, index: toPlotIndex };
+  s.plots[fromPlotIndex] = swappedFrom;
+  s.plots[toPlotIndex] = swappedTo;
+
+  // Keep any active player auction listings pointing at the moved building's new plot index
+  for (const auc of s.auctions) {
+    if (!auc.isPlayerListing) continue;
+    if (auc.playerPlotIndex === fromPlotIndex) {
+      auc.playerPlotIndex = toPlotIndex;
+    } else if (auc.playerPlotIndex === toPlotIndex) {
+      auc.playerPlotIndex = fromPlotIndex;
+    }
+  }
+
+  cb?.onSfx?.('build');
+  cb?.onToast?.(
+    hadTarget
+      ? `Swapped ${fromName} (Slot #${fromPlotIndex + 1}) with ${toName} (Slot #${toPlotIndex + 1}).`
+      : `Moved ${fromName} to Slot #${toPlotIndex + 1}.`,
+    'good'
+  );
+  return true;
 }
 
 export function toggleRobots(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
@@ -3650,6 +3713,20 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
   }
   s.contracts = remainingContracts;
 
+  if (Array.isArray(s.aiContracts) && s.aiContracts.length > 0) {
+    for (const ac of s.aiContracts) {
+      if (ac.status === 'pending') {
+        ac.expiresInHours -= dtHours;
+        if (ac.expiresInHours <= 0) ac.status = 'expired';
+      }
+    }
+    if (s.aiContracts.length > 50) {
+      const pending = s.aiContracts.filter((c) => c.status === 'pending');
+      const closed = s.aiContracts.filter((c) => c.status !== 'pending').slice(0, 30);
+      s.aiContracts = [...pending, ...closed];
+    }
+  }
+
   // 6. Hourly Market, AI Company Timers & UTC Scheduled Events
   const newHourFloor = Math.floor(s.totalHours);
   if (newHourFloor > prevHourFloor) {
@@ -4715,16 +4792,86 @@ const AI_PERSONALITIES: Record<string, string> = {
   verdant: 'Steady agri-commodities producer; values reliable long-term contracts and low debt.',
   ironclad: 'Aggressive industrial expansionist; hoards raw ores, builds high-level mines, prices firmly.',
   novatech: 'Quality perfectionist; pushes R&D patents aggressively and targets high-margin electronics.',
-  orbital: 'High-risk aerospace pioneer; invests heavily in rockets, bonds, and elite executives.',
+  orbital_dynamics: 'High-risk aerospace pioneer; invests heavily in rockets, bonds, and elite executives.',
   meridian: 'Fast-turnover food processor; prefers balanced cash flow and frequent spot trades.',
-  vanguard: 'Vertically integrated automaker; protects supply chains with strong trust-based partnerships.',
-  crestline: 'Conservative cash-hoarder; buys dips on the Exchange and avoids risky leverage.',
-  atelier: 'Luxury retail strategist; seeks Q4+ fashion goods and high-margin storefront sales.',
-  solaris: 'Utility scale operator; maximizes volume output on power and water infrastructure.',
-  clearstream: 'Analytical logistics optimizer; minimizes transport costs and trades opportunistically.',
+  solstice: 'High-volume grocery & dining retailer; secures fresh farm/bakery contracts at steady margins.',
+  vanguard_auto: 'Vertically integrated automaker; protects supply chains with strong trust-based partnerships.',
+  crestline: 'Conservative cash-hoarder and energy wholesaler; buys dips on the Exchange and supplies fuels.',
+  atelier_luxe: 'Luxury retail strategist; seeks Q4+ fashion goods and high-margin storefront sales.',
+  clearstream: 'Analytical utilities & logistics operator; maximizes power, water, and transport reliability.',
 };
 
-const DEFAULT_ENABLED_AI_IDS = new Set(['verdant', 'ironclad', 'novatech', 'orbital']);
+const DEFAULT_ENABLED_AI_IDS = new Set(['verdant', 'ironclad', 'novatech', 'orbital_dynamics']);
+
+function buildInitialPartnerRelations(partner: (typeof PARTNERS)[number], playerTrust: number) {
+  const relations: Record<string, NonNullable<AiCompanyState['memory']['partnerRelations']>[string]> = {
+    player: {
+      partnerId: 'player',
+      isPlayer: true,
+      trust: playerTrust,
+      dealsCompleted: 0,
+      dealsDeclined: 0,
+      notes: 'Primary realm trade counterparty.',
+    },
+  };
+  const myProduces = new Set(partner.producesItems ?? partner.preferredItems);
+  const myNeeds = new Set(partner.needsItems ?? []);
+  for (const other of PARTNERS) {
+    if (other.id === partner.id) continue;
+    const otherProduces = other.producesItems ?? other.preferredItems;
+    const otherNeeds = other.needsItems ?? [];
+    const complementary =
+      otherProduces.some((id) => myNeeds.has(id)) || otherNeeds.some((id) => myProduces.has(id));
+    relations[other.id] = {
+      partnerId: other.id,
+      isPlayer: false,
+      trust: complementary ? 12 : 0,
+      dealsCompleted: 0,
+      dealsDeclined: 0,
+      notes: complementary ? `Complementary supply chain (${other.specialty}).` : '',
+    };
+  }
+  return relations;
+}
+
+function buildInitialStrategicPlan(
+  partner: (typeof PARTNERS)[number],
+  nowMs: number,
+  staggerMinutes: number
+): NonNullable<AiCompanyState['memory']['strategicPlan']> {
+  const primaryItem = RESOURCES[partner.preferredItems[0]]?.name ?? 'specialty goods';
+  const partnerPeers = PARTNERS.filter(
+    (o) =>
+      o.id !== partner.id &&
+      ((o.producesItems ?? []).some((id) => (partner.needsItems ?? []).includes(id)) ||
+        (o.needsItems ?? []).some((id) => (partner.producesItems ?? []).includes(id)))
+  )
+    .slice(0, 2)
+    .map((o) => o.id);
+  return {
+    currentGoal: `Grow ${partner.specialty} output and trade ${primaryItem} profitably.`,
+    horizonHours: 4,
+    createdAtMs: nowMs,
+    nextReviewAtMs: nowMs + staggerMinutes * 60_000,
+    phase: 'optimization',
+    milestones: [
+      {
+        id: 'M1',
+        action: `Keep core ${partner.specialty} plots actively producing`,
+        targetMetric: '0 idle production plots',
+        status: 'in_progress',
+      },
+      {
+        id: 'M2',
+        action: 'Negotiate fair win-win B2B supply contracts and maintain cash buffer',
+        targetMetric: 'Cash > $25,000',
+        status: 'pending',
+      },
+    ],
+    preferredPartners: ['player', ...partnerPeers],
+    fallbackAction: `Produce ${primaryItem} and sell surplus above Exchange net`,
+  };
+}
 
 function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
@@ -4823,6 +4970,10 @@ function createInitialAiPlots(partner: (typeof PARTNERS)[number]): PlotState[] {
 
 export function createDefaultAiCompanies(): Record<string, AiCompanyState> {
   const map: Record<string, AiCompanyState> = {};
+  const nowMs = Date.now();
+  let enabledIdx = 0;
+  let disabledIdx = 0;
+
   for (const p of PARTNERS) {
     const baseCv = p.cv ?? 120_000;
     const inv = p.preferredItems.slice(0, 3).map((itemId) => ({
@@ -4836,15 +4987,21 @@ export function createDefaultAiCompanies(): Record<string, AiCompanyState> {
       COO: createExecutiveCandidate(`ai_${p.id}_coo`, 'COO', Math.max(2, Math.round(baseCv / 180_000)), nameBase),
       CFO: baseCv > 180_000 ? createExecutiveCandidate(`ai_${p.id}_cfo`, 'CFO', 3, nameBase + 7) : null,
       CMO: null,
-      CTO: p.id === 'novatech' || p.id === 'orbital' ? createExecutiveCandidate(`ai_${p.id}_cto`, 'CTO', 4, nameBase + 13) : null,
+      CTO: p.id === 'novatech' || p.id === 'orbital_dynamics' ? createExecutiveCandidate(`ai_${p.id}_cto`, 'CTO', 4, nameBase + 13) : null,
     };
+    const isEnabled = DEFAULT_ENABLED_AI_IDS.has(p.id);
+    const staggerMin = isEnabled ? 2 + enabledIdx++ * 12 : 45 + disabledIdx++ * 12;
+    const playerTrust = Math.round((p.reliability - 70) * 0.8);
+    const strategicPlan = buildInitialStrategicPlan(p, nowMs, staggerMin);
+    const partnerRelations = buildInitialPartnerRelations(p, playerTrust);
+
     map[p.id] = {
       id: p.id,
       name: p.name,
       personality: AI_PERSONALITIES[p.id] ?? 'Balanced industrial competitor.',
       specialty: p.specialty,
       preferredItems: [...p.preferredItems],
-      enabled: DEFAULT_ENABLED_AI_IDS.has(p.id),
+      enabled: isEnabled,
       cash: Math.round(Math.max(45_000, baseCv * 0.22)),
       playerLevel: Math.max(3, Math.min(25, Math.round(baseCv / 80_000))),
       plots: createInitialAiPlots(p),
@@ -4854,17 +5011,20 @@ export function createDefaultAiCompanies(): Record<string, AiCompanyState> {
       executives,
       bondsIssued: [],
       memory: {
-        currentGoal: `Grow ${p.specialty} output and trade ${RESOURCES[p.preferredItems[0]]?.name ?? 'goods'} profitably.`,
+        currentGoal: strategicPlan.currentGoal,
         planSteps: ['Keep core plots producing', 'Sell surplus at fair margin', 'Build trust with strong B2B partners'],
-        playerTrust: Math.round((p.reliability - 70) * 0.8),
-        notesToSelf: 'Monitor Exchange prices and player contract offers.',
+        playerTrust,
+        notesToSelf: 'Monitor Exchange prices and B2B contract offers.',
         lastDecisions: [],
+        partnerRelations,
+        strategicPlan,
       },
       decisionLog: [],
       cvHistory: [{ day: 1, value: Math.round(baseCv) }],
       lastDecisionAtMs: 0,
       cooldownUntilMs: 0,
-      lastStatus: DEFAULT_ENABLED_AI_IDS.has(p.id) ? 'live' : 'heuristic',
+      lastBlockedPlannerAtMs: 0,
+      lastStatus: isEnabled ? 'live' : 'heuristic',
     };
   }
   return map;
@@ -4877,11 +5037,37 @@ export function hydrateAiCompanies(raw: unknown): Record<string, AiCompanyState>
   for (const id of Object.keys(base)) {
     const incoming = r[id];
     if (!incoming || typeof incoming !== 'object') continue;
+    const playerTrust =
+      incoming.memory && Number.isFinite(incoming.memory.playerTrust)
+        ? Math.max(-100, Math.min(100, incoming.memory.playerTrust))
+        : base[id].memory.playerTrust;
+
+    const mergedRelations = {
+      ...(base[id].memory.partnerRelations ?? {}),
+      ...(incoming.memory?.partnerRelations && typeof incoming.memory.partnerRelations === 'object'
+        ? incoming.memory.partnerRelations
+        : {}),
+    };
+    if (mergedRelations.player) {
+      mergedRelations.player = { ...mergedRelations.player, trust: playerTrust };
+    }
+
+    const incomingPlan = incoming.memory?.strategicPlan;
+    const mergedPlan =
+      incomingPlan && typeof incomingPlan === 'object'
+        ? {
+            ...base[id].memory.strategicPlan!,
+            ...incomingPlan,
+            horizonHours: Math.max(2, Math.min(6, Number(incomingPlan.horizonHours ?? 4))),
+          }
+        : base[id].memory.strategicPlan;
+
     base[id] = {
       ...base[id],
       ...incoming,
       id,
       name: typeof incoming.name === 'string' && incoming.name ? incoming.name : base[id].name,
+      personality: AI_PERSONALITIES[id] ?? base[id].personality,
       enabled: typeof incoming.enabled === 'boolean' ? incoming.enabled : base[id].enabled,
       cash: Number.isFinite(incoming.cash) ? Math.max(0, incoming.cash!) : base[id].cash,
       plots: Array.isArray(incoming.plots) && incoming.plots.length > 0 ? incoming.plots : base[id].plots,
@@ -4896,15 +5082,18 @@ export function hydrateAiCompanies(raw: unknown): Record<string, AiCompanyState>
         ? {
             currentGoal: typeof incoming.memory.currentGoal === 'string' ? incoming.memory.currentGoal : base[id].memory.currentGoal,
             planSteps: Array.isArray(incoming.memory.planSteps) ? incoming.memory.planSteps.slice(0, 6) : base[id].memory.planSteps,
-            playerTrust: Number.isFinite(incoming.memory.playerTrust) ? Math.max(-100, Math.min(100, incoming.memory.playerTrust)) : base[id].memory.playerTrust,
+            playerTrust,
             notesToSelf: typeof incoming.memory.notesToSelf === 'string' ? incoming.memory.notesToSelf : base[id].memory.notesToSelf,
             lastDecisions: Array.isArray(incoming.memory.lastDecisions) ? incoming.memory.lastDecisions.slice(0, 8) : [],
+            partnerRelations: mergedRelations,
+            strategicPlan: mergedPlan,
           }
         : base[id].memory,
       decisionLog: Array.isArray(incoming.decisionLog) ? incoming.decisionLog.slice(0, 30) : [],
       cvHistory: Array.isArray(incoming.cvHistory) && incoming.cvHistory.length > 0 ? incoming.cvHistory.slice(-30) : base[id].cvHistory,
       lastDecisionAtMs: Number.isFinite(incoming.lastDecisionAtMs) ? incoming.lastDecisionAtMs! : 0,
       cooldownUntilMs: Number.isFinite(incoming.cooldownUntilMs) ? incoming.cooldownUntilMs! : 0,
+      lastBlockedPlannerAtMs: Number.isFinite(incoming.lastBlockedPlannerAtMs) ? incoming.lastBlockedPlannerAtMs! : 0,
     };
   }
   return base;
