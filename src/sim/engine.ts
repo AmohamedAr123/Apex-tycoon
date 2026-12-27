@@ -1,15 +1,26 @@
 import {
   ABUNDANCE_SPECS,
   ACCOUNTING_OVERHEAD_TIERS,
+  AUCTION_DURATION_HOURS,
+  AUCTION_EXTRA_LISTING_COSTS,
+  AUCTION_MIN_ABUNDANCE,
+  AUCTION_MIN_BUILDING_LEVEL,
+  AUCTION_SELLER_FEE_RATE,
+  AUCTION_UNLOCK_LEVEL,
   AVERAGE_SALARY,
   BASE_PATENT_PROBABILITY,
   BASE_ROBOT_COST,
+  BOND_INCREMENT_USD,
+  BOND_MATURITY_DAYS,
+  BOND_MAX_RATE_PCT,
+  BOND_MIN_RATE_PCT,
   BONDS_UNLOCK_LEVEL,
   BUILDING_LIST,
   BUILDINGS,
   BUY_ORDER_BOOST_COST,
   BUY_ORDER_UNLOCK_LEVEL,
   CREDIT_RATINGS,
+  DISRUPTION_EVENT_TEMPLATES,
   ECONOMY_PHASE_META,
   EXEC_ACCOUNTING_TAX_THRESHOLD_PER_POINT,
   EXEC_COMMUNICATION_RETAIL_SPEED_PER_POINT,
@@ -20,13 +31,22 @@ import {
   EXEC_TRAINING_COST_USD,
   EXEC_TRAINING_HOURS,
   EXCHANGE_FEE_REFUND_DELAY_HOURS,
+  EXCHANGE_MARKET_FEE_RATE,
+  ICE_CREAM_DECAY_PER_HOUR,
   LEVEL_XP_TABLE,
   MATERIALS_PER_COST_UNIT,
   MAX_WEATHER_SPEED_MULTIPLIER,
   MIN_WEATHER_SPEED_MULTIPLIER,
+  NEW_PLAYER_SPEEDUP_MAX_LEVEL,
+  NEW_PLAYER_SPEEDUP_MULT,
   NON_EXCHANGEABLE_ITEMS,
   PARTNERS,
   PATENTS_PER_QUALITY,
+  POACH_RETAIN_RATIO,
+  POACH_TRAINING_REIMBURSE_USD,
+  POACH_TRAINING_WINDOW_DAYS,
+  POACH_TRIGGER_RAISE_RATIO,
+  POACH_WINDOW_HOURS,
   PRODUCTION_SPEED_MODIFIER_DAYS,
   PRODUCTION_SPEED_MODIFIER_RESOURCES,
   REALM_MODIFIER_SNAPSHOTS,
@@ -35,6 +55,7 @@ import {
   RECREATION_UPKEEP_BOOSTS,
   RECREATION_XP_PER_HOUR,
   REF_PRICES_Q0,
+  REPOSITION_QUEUE_MAX,
   RESEARCH_TYPE_CV,
   RESOURCE_LIST,
   RESOURCES,
@@ -42,10 +63,15 @@ import {
   SALARY_MID,
   SALES_OFFICE_PRODUCTS,
   SEASONAL_CALENDAR,
+  SIMBOOST_CASH_EXCHANGE_DAILY_CAP,
   SIMBOOST_EXTRA_BUILDING_SLOTS,
   SIMBOOST_EXTRA_STAFF_SLOTS,
+  SIMBOOST_NAME_CHANGE_COST,
   TAG_EXPIRY_DAYS,
+  createDefaultGameSettings,
   createExecutiveCandidate,
+  getMaxBondInvestorPct,
+  getOpenExchangeOrderLimit,
   getRequiredResearchItem,
   getResearchTypeForItem,
   getRetailCurveForItem,
@@ -63,11 +89,13 @@ import type {
 } from '../ai/types';
 import type {
   AccountingLedger,
+  ActiveDisruptionEvent,
   ActiveModifier,
   B2BContract,
   BondMarketListing,
   BuildingAuction,
   BuildingType,
+  CampusZoneLabel,
   CertificateEntry,
   CollectibleEntry,
   ContractDirection,
@@ -79,6 +107,7 @@ import type {
   Executive,
   ExecutiveRole,
   ExecutiveSkills,
+  GameSettings,
   GameState,
   GovernmentOrder,
   MarketEntry,
@@ -89,10 +118,14 @@ import type {
   PartnerMessage,
   PlayerChatMessage,
   PlotState,
+  PriceAlertRule,
   QualityOrderBook,
   RealmId,
+  RepositionQueueItem,
   ResourceId,
   SeasonId,
+  StandingOrder,
+  TimelineSnapshot,
   TransactionCategory,
 } from '../types';
 
@@ -113,6 +146,10 @@ let activeOfflineAccum: {
   contractsExpired: number;
   taxesAndInterestPaid: number;
   aiActionsTaken: number;
+  auctionsSettled: number;
+  eventsTriggered: number;
+  standingOrdersFilled: number;
+  iceCreamDecayed: number;
 } | null = null;
 
 // Reference baseline wage (SALARY_MID explicitly wired into economy baseline calculations)
@@ -234,7 +271,7 @@ function getModifiersForRealm(realm: RealmId, baseDay = 1): ActiveModifier[] {
   }));
 }
 
-function rollGaussianAbundance(): number {
+export function rollGaussianAbundance(): number {
   // Box-Muller transform: min(1.0, max(0.1, gauss(mu=0.60, sigma=0.15)))
   const u1 = Math.max(1e-6, Math.random());
   const u2 = Math.random();
@@ -276,10 +313,7 @@ export function grantPlayerXp(s: GameState, amount: number, cb?: SimCallbacks): 
   while (s.playerLevel < 60 && s.playerXp >= xpForNextLevel(s.playerLevel)) {
     s.playerXp -= xpForNextLevel(s.playerLevel);
     s.playerLevel += 1;
-    // Unlock extra plots naturally as player levels up
-    if (s.unlockedSlots < 12 && s.playerLevel % 2 === 0) {
-      s.unlockedSlots = Math.min(12, s.unlockedSlots + 1);
-    }
+    // CMP-078: Slots 9-12 are unlocked strictly via Sim Boosts [50, 100, 500, 500]
     const boostReward = Math.min(20, 2 + Math.floor(s.playerLevel / 5) * 2);
     s.simBoosts = Math.max(0, Math.round(s.simBoosts + boostReward));
     cb?.onToast?.(`Level Up! Reached Company Level ${s.playerLevel} (+${boostReward} Boosts).`, 'good');
@@ -592,6 +626,27 @@ export function createInitialState(): GameState {
     contractTemplates: [],
     pendingOfflineSummary: null,
     execCompetingOffer: null,
+    settings: createDefaultGameSettings(),
+    activeDisruption: null,
+    nextDisruptionTotalHours: 48 + Math.floor(Math.random() * 48),
+    standingOrders: [],
+    timelineSnapshots: [],
+    lastTimelineSnapshotHours: 0,
+    priceAlerts: [],
+    nextAlertSeq: 1,
+    campusZoneLabels: [],
+    repositionQueue: [],
+    simBoostCashDay: initialDay,
+    simBoostCashToday: 0,
+    lastIceCreamDecayHours: 0,
+    simcalcLastScenario: undefined,
+    execTrainingTimestamps: {},
+    extraAuctionSlotsUsed: 0,
+    govOrderForfeitedDeposits: 0,
+    retailXpAccumHours: 0,
+    prodXpAccumHours: 0,
+    rdXpAccumHours: 0,
+    evaScore: 0,
   };
   generateBondMarketListings(initialState);
   generateDailyAuctions(initialState);
@@ -603,7 +658,7 @@ export function hydrateState(raw: unknown): GameState {
   const base = createInitialState();
   if (!raw || typeof raw !== 'object') return base;
   const r = raw as Partial<GameState>;
-  if (r.schemaVersion !== 1 && r.schemaVersion !== 2 && r.schemaVersion !== 3) return base;
+  if (r.schemaVersion !== 1 && r.schemaVersion !== 2 && r.schemaVersion !== 3 && r.schemaVersion !== 4 && r.schemaVersion !== 5) return base;
 
   const mergedMarket: Record<ResourceId, MarketEntry> = { ...base.market };
   if (r.market && typeof r.market === 'object') {
@@ -750,6 +805,39 @@ export function hydrateState(raw: unknown): GameState {
     contractTemplates: Array.isArray(r.contractTemplates) ? r.contractTemplates : [],
     pendingOfflineSummary: r.pendingOfflineSummary && typeof r.pendingOfflineSummary === 'object' ? (r.pendingOfflineSummary as OfflineSummary) : null,
     execCompetingOffer: r.execCompetingOffer && typeof r.execCompetingOffer === 'object' ? (r.execCompetingOffer as GameState['execCompetingOffer']) : null,
+    settings: (() => {
+      const def = createDefaultGameSettings();
+      const rawSet = r.settings as Partial<GameSettings> | undefined;
+      if (!rawSet || typeof rawSet !== 'object') return def;
+      return {
+        gfx: { ...def.gfx, ...(rawSet.gfx ?? {}) },
+        map: { ...def.map, ...(rawSet.map ?? {}) },
+        gameplay: { ...def.gameplay, ...(rawSet.gameplay ?? {}) },
+        timeline: { ...def.timeline, ...(rawSet.timeline ?? {}) },
+        qol: { ...def.qol, ...(rawSet.qol ?? {}) },
+        sim: { ...def.sim, ...(rawSet.sim ?? {}) },
+      };
+    })(),
+    activeDisruption: r.activeDisruption && typeof r.activeDisruption === 'object' ? (r.activeDisruption as ActiveDisruptionEvent) : null,
+    nextDisruptionTotalHours: Number.isFinite(r.nextDisruptionTotalHours) ? (r.nextDisruptionTotalHours as number) : 48,
+    standingOrders: Array.isArray(r.standingOrders) ? r.standingOrders : [],
+    timelineSnapshots: Array.isArray(r.timelineSnapshots) ? r.timelineSnapshots.slice(-180) : [],
+    lastTimelineSnapshotHours: Number.isFinite(r.lastTimelineSnapshotHours) ? (r.lastTimelineSnapshotHours as number) : 0,
+    priceAlerts: Array.isArray(r.priceAlerts) ? r.priceAlerts : [],
+    nextAlertSeq: Number.isFinite(r.nextAlertSeq) ? (r.nextAlertSeq as number) : 1,
+    campusZoneLabels: Array.isArray(r.campusZoneLabels) ? r.campusZoneLabels : [],
+    repositionQueue: Array.isArray(r.repositionQueue) ? r.repositionQueue.slice(0, REPOSITION_QUEUE_MAX) : [],
+    simBoostCashDay: Number.isFinite(r.simBoostCashDay) ? (r.simBoostCashDay as number) : (r.day ?? 1),
+    simBoostCashToday: Number.isFinite(r.simBoostCashToday) ? (r.simBoostCashToday as number) : 0,
+    lastIceCreamDecayHours: Number.isFinite(r.lastIceCreamDecayHours) ? (r.lastIceCreamDecayHours as number) : (r.totalHours ?? 0),
+    simcalcLastScenario: r.simcalcLastScenario && typeof r.simcalcLastScenario === 'object' ? r.simcalcLastScenario : undefined,
+    execTrainingTimestamps: r.execTrainingTimestamps && typeof r.execTrainingTimestamps === 'object' ? { ...r.execTrainingTimestamps } : {},
+    extraAuctionSlotsUsed: Number.isFinite(r.extraAuctionSlotsUsed) ? (r.extraAuctionSlotsUsed as number) : 0,
+    govOrderForfeitedDeposits: Number.isFinite(r.govOrderForfeitedDeposits) ? (r.govOrderForfeitedDeposits as number) : 0,
+    retailXpAccumHours: Number.isFinite(r.retailXpAccumHours) ? (r.retailXpAccumHours as number) : 0,
+    prodXpAccumHours: Number.isFinite(r.prodXpAccumHours) ? (r.prodXpAccumHours as number) : 0,
+    rdXpAccumHours: Number.isFinite(r.rdXpAccumHours) ? (r.rdXpAccumHours as number) : 0,
+    evaScore: Number.isFinite(r.evaScore) ? (r.evaScore as number) : 0,
   };
   if (hydrated.bondMarketListings.length === 0) generateBondMarketListings(hydrated);
   if (hydrated.auctions.length === 0) generateDailyAuctions(hydrated);
@@ -854,6 +942,8 @@ export interface ConstructionBreakdown {
   missingCostUsd: number;
   missingItems: Array<{ itemId: ResourceId; name: string; need: number; have: number; missing: number; estCost: number }>;
   refDeltaUsd: number; // marketCost - targetReferenceValueUsd (positive = inflation loss, negative = savings)
+  inflationCost: number; // CMP-014: marketCostUsd - (l1Ref * mult)
+  scrapValueLoss: number; // CMP-014: L3+ non-recoverable (mult - 1) * l1Ref
   incomeStatementLoss: number;
   hourlyWage: number;
 }
@@ -868,6 +958,8 @@ export function getConstructionBreakdown(
   const mult = targetLevel <= 2 ? 1 : targetLevel - 1;
   const l1Ref = 3450 * costUnits;
   const l1BuildHrs = Math.max(0.5, def?.buildTimeHrs ?? 2);
+  // CMP-089: New-player speedup (2x faster construction when playerLevel <= 5)
+  const speedupMult = s.playerLevel <= NEW_PLAYER_SPEEDUP_MAX_LEVEL ? NEW_PLAYER_SPEEDUP_MULT : 1.0;
   const materials = {
     reinforced_concrete: MATERIALS_PER_COST_UNIT.reinforced_concrete * costUnits * mult,
     bricks: MATERIALS_PER_COST_UNIT.bricks * costUnits * mult,
@@ -888,7 +980,10 @@ export function getConstructionBreakdown(
     missingCostUsd += estCost;
     missingItems.push({ itemId: k, name: RESOURCES[k]?.name ?? k, need, have, missing, estCost });
   }
-  const refDeltaUsd = round2(marketCostUsd - l1Ref);
+  const targetRef = l1Ref * mult;
+  const inflationCost = round2(marketCostUsd - targetRef);
+  const scrapValueLoss = targetLevel <= 2 ? 0 : Math.max(0, round2((mult - 1) * l1Ref));
+  const refDeltaUsd = inflationCost;
   const incomeStatementLoss = targetLevel <= 2 ? 0 : Math.max(0, round2(marketCostUsd - l1Ref));
   const salaryMod = def?.salaryModifier ?? ((def?.wagePerHr ?? 0) / AVERAGE_SALARY);
   const hourlyWage = round2(AVERAGE_SALARY * salaryMod * targetLevel);
@@ -897,14 +992,16 @@ export function getConstructionBreakdown(
     costUnits,
     upgradeMultiplier: mult,
     targetLevel,
-    buildDurationHours: round2(l1BuildHrs * mult),
+    buildDurationHours: round2((l1BuildHrs * mult) / speedupMult),
     materials,
     l1ReferenceValueUsd: l1Ref,
-    targetReferenceValueUsd: l1Ref * mult,
+    targetReferenceValueUsd: targetRef,
     marketCostUsd: round2(marketCostUsd),
     missingCostUsd: round2(missingCostUsd),
     missingItems,
     refDeltaUsd,
+    inflationCost,
+    scrapValueLoss,
     incomeStatementLoss,
     hourlyWage,
   };
@@ -1034,23 +1131,33 @@ export function getAcademyExecBonus(s: GameState): number {
   return Math.min(0.4, bonus);
 }
 
-export function getBankUpkeepReduction(s: GameState): number {
-  let red = 0;
+export function getBankAccountingLift(s: GameState): number {
+  // CMP-023: Bank L1-40 adds +$50k * skill/lvl to AO threshold; L41-50 adds +$25k * skill/lvl
+  const skill = getEffectiveAccountingSkill(s);
+  if (skill <= 0) return 0;
+  let lift = 0;
   for (const p of s.plots) {
-    if (!p.buildingType) continue;
-    const def = BUILDINGS[p.buildingType];
-    if (def?.upkeepReductionPerLevel) {
-      red += def.upkeepReductionPerLevel * p.level;
-    }
+    if (p.buildingType !== 'bank' || p.level <= 0) continue;
+    const lvl = Math.min(50, p.level);
+    const basePart = Math.min(40, lvl) * 50_000 * skill;
+    const highPart = Math.max(0, lvl - 40) * 25_000 * skill;
+    lift += basePart + highPart;
   }
-  return Math.min(0.5, red);
+  return Math.round(lift);
+}
+
+export function getBankUpkeepReduction(_s: GameState): number {
+  // CMP-023: Bank no longer reduces upkeep or Exchange fees; it amplifies CFO accounting overhead lift.
+  return 0;
 }
 
 // ---------- Executive & Campus Multipliers ----------
 
 export function getProductionSpeedMult(s: GameState): number {
+  // CMP-020: COO reduces AO/wages only, NOT production speed directly.
   const econMult = getEconomyPhaseMult(s, 'prod');
-  return (1 + getEffectiveManagementSkill(s) * 0.015 + getRecreationSpeedBonus(s)) * econMult;
+  const dis = getDisruptionModifiers(s);
+  return (1 + getRecreationSpeedBonus(s)) * econMult * dis.prodSpeedMult;
 }
 
 export function getEffectiveProductionSpeed(s: GameState, plot: PlotState, itemId: ResourceId): number {
@@ -1072,14 +1179,14 @@ export function getEffectiveProductionSpeed(s: GameState, plot: PlotState, itemI
   return baseMult * modMult * abundanceMult;
 }
 
-export function getMarketFeeRate(s: GameState): number {
-  const cfoFactor = Math.max(0.35, 1 - getEffectiveAccountingSkill(s) * 0.015);
-  return Math.max(0.005, 0.03 * cfoFactor * (1 - getBankUpkeepReduction(s) * 0.5));
+export function getMarketFeeRate(_s: GameState): number {
+  // CMP-024: Exchange fee is flat 3%, unaffected by CFO or Bank.
+  return EXCHANGE_MARKET_FEE_RATE;
 }
 
 export function getUpkeepMult(s: GameState): number {
   const cfoRed = getEffectiveAccountingSkill(s) * 0.01;
-  return Math.max(0.35, 1 - cfoRed - getBankUpkeepReduction(s));
+  return Math.max(0.35, 1 - cfoRed);
 }
 
 export function getRetailSpeedBonusFraction(s: GameState): number {
@@ -1088,7 +1195,8 @@ export function getRetailSpeedBonusFraction(s: GameState): number {
 }
 
 export function getRetailSpeedMult(s: GameState): number {
-  return (1 + getRetailSpeedBonusFraction(s)) * getEconomyPhaseMult(s, 'retail');
+  const dis = getDisruptionModifiers(s);
+  return (1 + getRetailSpeedBonusFraction(s)) * getEconomyPhaseMult(s, 'retail') * dis.retailSpeedMult;
 }
 
 export function getRetailMarginBonus(s: GameState): number {
@@ -1127,10 +1235,12 @@ export function getBondsSoldTotal(s: GameState): number {
 export function getAccountingOverheadBreakdown(s: GameState): {
   base: number;
   cfoLift: number;
+  bankLift: number;
   dailyFee: number;
 } {
   const cfoLift = getEffectiveAccountingSkill(s) * EXEC_ACCOUNTING_TAX_THRESHOLD_PER_POINT;
-  const rawBase = getBondsPurchasedTotal(s) - getBondsSoldTotal(s) + s.cash - cfoLift;
+  const bankLift = getBankAccountingLift(s);
+  const rawBase = getBondsPurchasedTotal(s) - getBondsSoldTotal(s) + s.cash - cfoLift - bankLift;
   const base = Math.max(0, rawBase);
   let fee = 0;
   for (const tier of ACCOUNTING_OVERHEAD_TIERS) {
@@ -1138,7 +1248,7 @@ export function getAccountingOverheadBreakdown(s: GameState): {
     const upper = tier.max === null ? base : Math.min(base, tier.max);
     fee += (upper - tier.min) * tier.rate;
   }
-  return { base: Math.round(base), cfoLift: Math.round(cfoLift), dailyFee: Math.ceil(fee) };
+  return { base: Math.round(base), cfoLift: Math.round(cfoLift + bankLift), bankLift: Math.round(bankLift), dailyFee: Math.ceil(fee) };
 }
 
 export function getPatentCompanyValue(s: GameState): number {
@@ -1596,7 +1706,8 @@ export function constructBuilding(
       'good'
     );
   } else {
-    grantPlayerXp(s, 30, cb);
+    // CMP-074: Construction start grants 36.5 XP/hr of build duration
+    grantPlayerXp(s, Math.max(10, Math.round(36.5 * bd.buildDurationHours)), cb);
     cb?.onToast?.(`Construction started: ${def.name} on Plot #${plotIndex + 1} (${bd.buildDurationHours}h).`, 'good');
   }
   recordTransaction(s, 'construction', `Constructed ${def.name} (Plot #${plotIndex + 1})`, -bd.missingCostUsd);
@@ -1621,6 +1732,13 @@ export function upgradeBuilding(
     return false;
   }
   const targetLvl = plot.level + 1;
+  const defCheck = BUILDINGS[plot.buildingType];
+  // CMP-084: Enforce per-building maxLevel cap (e.g., Bank L50, Research Lab, etc.)
+  if (defCheck?.maxLevel && targetLvl > defCheck.maxLevel) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`${defCheck.name} has reached its maximum level (Lv.${defCheck.maxLevel}).`, 'warn');
+    return false;
+  }
   const bd = getConstructionBreakdown(s, plot.buildingType, targetLvl);
   if (bd.missingCostUsd > 0) {
     if (!buyMissing) {
@@ -1711,7 +1829,7 @@ export function rushPlotJob(s: GameState, plotIndex: number, cb?: SimCallbacks):
       const abSpec = ABUNDANCE_SPECS[plot.buildingType];
       const completionXp = abSpec
         ? abSpec.normalXp
-        : Math.max(5, Math.round(ord.batchesTotal * ord.hoursPerBatch * 2));
+        : Math.max(12, Math.round(ord.batchesTotal * ord.hoursPerBatch * 12)); // CMP-072: 12 XP/hr
       grantPlayerXp(s, completionXp, cb);
       cb?.onToast?.(
         `Rushed (${s.devMode ? 'DEV ∞' : `-${boostCost} ◆`})! Collected ${producedQty} ${RESOURCES[ord.outputId]?.name ?? ord.outputId} (Q${ord.quality}).`,
@@ -1797,9 +1915,11 @@ function completeConstruction(s: GameState, plot: PlotState, cb?: SimCallbacks):
       'good'
     );
   } else {
-    grantPlayerXp(s, job.kind === 'upgrading' ? Math.max(5, 5 * Math.max(1, job.targetLevel - 1)) : 8, cb);
+    // CMP-073/074: Upgrade/build completion grants 36 XP/hr of job duration
+    const xpAward = Math.max(8, Math.round(36 * job.hoursTotal));
+    grantPlayerXp(s, xpAward, cb);
     cb?.onToast?.(
-      `${job.kind === 'upgrading' ? `Upgraded ${def.name} to Lv.${plot.level}` : `${def.name} ready for operations`}!`,
+      `${job.kind === 'upgrading' ? `Upgraded ${def.name} to Lv.${plot.level}` : `${def.name} ready for operations`} (+${xpAward} XP)!`,
       'good'
     );
   }
@@ -1816,6 +1936,17 @@ export function demolishBuilding(s: GameState, plotIndex: number, cb?: SimCallba
   const def = BUILDINGS[plot.buildingType];
   const costUnits = Math.max(1, def.constructionUnits ?? 4);
   const lvl = Math.max(1, plot.level);
+  // CMP-015: Bond collateral rule — remaining BV must stay >= 80% of issued bonds
+  const bondsTotal = getBondsSoldTotal(s);
+  const scrapValCheck = lvl * 3450 * costUnits;
+  if (bondsTotal > 0 && getBuildingValue(s) - scrapValCheck < bondsTotal * 0.8) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(
+      `Cannot scrap: remaining Building Value must stay ≥ 80% of outstanding bonds ($${Math.ceil(bondsTotal * 0.8).toLocaleString()}).`,
+      'bad'
+    );
+    return false;
+  }
   // Scrap returns currentLevel * l1_materials as Q0 construction materials (per Aspect 3 spec)
   const rc = MATERIALS_PER_COST_UNIT.reinforced_concrete * costUnits * lvl;
   const br = MATERIALS_PER_COST_UNIT.bricks * costUnits * lvl;
@@ -2356,15 +2487,53 @@ export function marketSell(
   if (usedTransport > 0) {
     consumeInventoryAnyQuality(s, 'transport', usedTransport);
   }
-  const transportValueUsed = round2(usedTransport * (s.market.transport?.price ?? 0.35));
+  const transportValueUsed = round2(usedTransport * (s.market.transport?.price ?? 0.37));
   if (transportValueUsed > 0) {
     s.accounting.transportCosts = round2(s.accounting.transportCosts + transportValueUsed);
   }
 
-  const unitPrice = customPrice ? Math.max(0.05, customPrice) : getSpotPrice(s, itemId, quality);
+  const spot = getSpotPrice(s, itemId, quality);
+  const unitPrice = customPrice ? Math.max(0.05, customPrice) : spot;
   const feeRate = getMarketFeeRate(s);
   const gross = round2(unitPrice * count);
   const fee = round2(gross * feeRate);
+
+  // CMP-082: Custom sell price meaningfully above spot posts an OPEN limit sell order (7d expiry, capped by level)
+  if (customPrice && customPrice > spot * 1.005) {
+    const openCount = s.exchangeOrders.filter((o) => o.status === 'OPEN').length;
+    const limit = getOpenExchangeOrderLimit(s.playerLevel);
+    if (openCount >= limit) {
+      // Restore consumed inventory & transport
+      addInventory(s, itemId, quality, count, res.costBasis / count);
+      if (usedTransport > 0) addInventory(s, 'transport', 0, usedTransport, s.market.transport?.price ?? 0.37);
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Open Exchange order limit reached (${openCount}/${limit} at Lv.${s.playerLevel}).`, 'warn');
+      return false;
+    }
+    const trUnitBasis = usedTransport > 0 ? round2(transportValueUsed / usedTransport) : round2(s.market.transport?.price ?? 0.37);
+    const order: ExchangeOrder = {
+      id: `ORD-${s.nextOrderSeq++}`,
+      type: 'SELL',
+      itemId,
+      quality,
+      quantity: count,
+      unitPrice: round2(unitPrice),
+      feePaid: fee,
+      transportReserved: usedTransport,
+      transportUnitCostBasis: trUnitBasis,
+      createdTotalHours: s.totalHours,
+      feeRefundableAtTotalHours: s.totalHours + EXCHANGE_FEE_REFUND_DELAY_HOURS,
+      expiresAtTotalHours: s.totalHours + 168,
+      status: 'OPEN',
+    };
+    s.exchangeOrders.unshift(order);
+    s.accounting.marketFees = round2(s.accounting.marketFees + fee);
+    deductCash(s, fee);
+    cb?.onSfx?.('click');
+    cb?.onToast?.(`Listed Sell Order ${order.id}: ${count} ${RESOURCES[itemId].name} Q${quality} @ $${order.unitPrice} (7d expiry).`, 'info');
+    return true;
+  }
+
   const proceeds = round2(gross - fee);
   s.cash = round2(s.cash + proceeds);
   s.dailyRevenue = round2(s.dailyRevenue + proceeds);
@@ -2395,7 +2564,7 @@ export function marketSell(
   }
 
   recordTransaction(s, 'trade', `Sold ${count} ${RESOURCES[itemId].name} Q${quality}`, proceeds, itemId, count);
-  grantPlayerXp(s, Math.max(2, Math.round(Math.sqrt(proceeds) * 0.15)), cb);
+  // CMP-075: Exchange sales award NO player XP
   cb?.onSfx?.('cash');
   cb?.onToast?.(
     `Sold ${count} ${RESOURCES[itemId].name} (Q${quality}) for $${proceeds.toLocaleString()}${transportNeed > 0 ? ` (${transportNeed} tr)` : ''}.`,
@@ -2438,6 +2607,13 @@ export function placeExchangeBuyOrder(
     cb?.onToast?.(`Need $${totalCash.toLocaleString()} cash to escrow Buy Order.`, 'bad');
     return false;
   }
+  const openCount = s.exchangeOrders.filter((o) => o.status === 'OPEN').length;
+  const limit = getOpenExchangeOrderLimit(s.playerLevel);
+  if (openCount >= limit) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Open Exchange order limit reached (${openCount}/${limit} at Lv.${s.playerLevel}).`, 'warn');
+    return false;
+  }
   spendBoosts(s, BUY_ORDER_BOOST_COST);
   deductCash(s, totalCash);
   const order: ExchangeOrder = {
@@ -2451,6 +2627,7 @@ export function placeExchangeBuyOrder(
     transportReserved: 0,
     createdTotalHours: s.totalHours,
     feeRefundableAtTotalHours: s.totalHours,
+    expiresAtTotalHours: s.totalHours + 168,
     status: 'OPEN',
   };
   s.exchangeOrders.unshift(order);
@@ -2469,7 +2646,10 @@ export function cancelExchangeOrder(s: GameState, orderId: string, cb?: SimCallb
     cb?.onToast?.(`Cancelled Buy Order ${ord.id}: refunded $${refund.toLocaleString()}.`, 'info');
   } else {
     addInventory(s, ord.itemId, ord.quality, ord.quantity, ord.unitPrice);
-    if (ord.transportReserved > 0) addInventory(s, 'transport', 0, ord.transportReserved, 0.35);
+    // CMP-081: Refund exact transport unit cost basis reserved at listing time
+    if (ord.transportReserved > 0) {
+      addInventory(s, 'transport', 0, ord.transportReserved, ord.transportUnitCostBasis ?? (s.market.transport?.price ?? 0.37));
+    }
     const feeReady = s.totalHours >= ord.feeRefundableAtTotalHours;
     if (feeReady && ord.feePaid > 0) {
       s.cash = round2(s.cash + ord.feePaid);
@@ -2513,8 +2693,9 @@ export function issueBond(
     cb?.onToast?.(`Corporate Bonds unlock at Company Level ${BONDS_UNLOCK_LEVEL}.`, 'warn');
     return false;
   }
-  const amt = Math.max(1000, Math.round(principal / 1000) * 1000);
-  const maxAllowed = Math.max(0, Math.floor((getBuildingValue(s) * 0.65) / 1000) * 1000);
+  // CMP-044: Bonds strictly in $5,000 increments, 0.50%-2.00%/d coupon, fixed 14d call lock
+  const amt = Math.max(BOND_INCREMENT_USD, Math.round(principal / BOND_INCREMENT_USD) * BOND_INCREMENT_USD);
+  const maxAllowed = Math.max(0, Math.floor((getBuildingValue(s) * 0.65) / BOND_INCREMENT_USD) * BOND_INCREMENT_USD);
   const currentDebt = getBondsSoldTotal(s);
   if (currentDebt + amt > maxAllowed) {
     cb?.onSfx?.('error');
@@ -2524,10 +2705,9 @@ export function issueBond(
   const cr = getCreditRating(s);
   const finalRate =
     typeof ratePct === 'number' && Number.isFinite(ratePct)
-      ? Math.max(0.25, Math.min(3.5, Math.round(ratePct * 100) / 100))
-      : cr.fairRatePct;
-  const finalMaturity =
-    typeof maturityDays === 'number' && [7, 14, 30].includes(maturityDays) ? maturityDays : 14;
+      ? Math.max(BOND_MIN_RATE_PCT, Math.min(BOND_MAX_RATE_PCT, Math.round(ratePct * 100) / 100))
+      : Math.max(BOND_MIN_RATE_PCT, Math.min(BOND_MAX_RATE_PCT, cr.fairRatePct));
+  const finalMaturity = typeof maturityDays === 'number' && maturityDays >= BOND_MATURITY_DAYS ? BOND_MATURITY_DAYS : BOND_MATURITY_DAYS;
   s.issuedBonds.push({
     id: `BND-${s.nextBondSeq++}`,
     principal: amt,
@@ -2579,10 +2759,11 @@ export function buyNpcBond(
     cb?.onToast?.(`Corporate Bonds unlock at Company Level ${BONDS_UNLOCK_LEVEL}.`, 'warn');
     return false;
   }
-  const amt = Math.max(1000, Math.round(principal / 1000) * 1000);
+  const amt = Math.max(BOND_INCREMENT_USD, Math.round(principal / BOND_INCREMENT_USD) * BOND_INCREMENT_USD);
   const nw = getNetWorth(s);
-  const capPct = s.playerLevel >= 21 ? 0.05 : s.playerLevel >= 16 ? 0.03 : 0.01;
-  const maxSingle = Math.max(5000, Math.floor((nw * capPct) / 1000) * 1000);
+  // CMP-069: Single-issuer investor cap via getMaxBondInvestorPct()
+  const capPct = getMaxBondInvestorPct(s.playerLevel);
+  const maxSingle = Math.max(BOND_INCREMENT_USD, Math.floor((nw * capPct) / BOND_INCREMENT_USD) * BOND_INCREMENT_USD);
   if (amt > maxSingle) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Single-issuer cap at Lv.${s.playerLevel} is ${(capPct * 100).toFixed(0)}% of NW ($${maxSingle.toLocaleString()}).`, 'warn');
@@ -2799,6 +2980,9 @@ export function trainExecutive(
   s.accounting.executiveSalaries = round2(s.accounting.executiveSalaries + EXEC_TRAINING_COST_USD);
   ex.trainingHoursLeft = EXEC_TRAINING_HOURS;
   ex.trainingCategory = courseToRole[chosenCourse];
+  if (!s.execTrainingTimestamps) s.execTrainingTimestamps = {};
+  if (!s.execTrainingTimestamps[role]) s.execTrainingTimestamps[role] = [];
+  s.execTrainingTimestamps[role].push(s.day);
   recordTransaction(s, 'exec', `Training ${ex.name} (${chosenCourse})`, -EXEC_TRAINING_COST_USD);
   s.achievements.trainer = true;
   checkAchievements(s, cb);
@@ -2943,7 +3127,7 @@ export function acceptIncomingContract(s: GameState, contractId: string, cb?: Si
     c.qty
   );
 
-  grantPlayerXp(s, 18, cb);
+  // CMP-076: B2B contract sales award NO player XP
   checkAchievements(s, cb);
   checkCertificates(s, cb);
   cb?.onSfx?.('contract');
@@ -3013,7 +3197,7 @@ export function sendOutgoingContract(
     unitPrice: price,
     status: 'pending_outgoing',
     createdDay: s.day,
-    expiresInHours: 2,
+    expiresInHours: 168, // CMP-083: 7-day outgoing contract expiry
     isOutgoing: true,
     transportReserved: reservedTransport > 0 ? reservedTransport : undefined,
   };
@@ -3358,12 +3542,27 @@ function tickUtcEventsForHour(s: GameState, hourOfDay: number, cb?: SimCallbacks
     checkAchievements(s, cb);
     checkCertificates(s, cb);
     spawnIncomingContract(s);
+    // Reset daily SB->Cash cap & compute EVA
+    if ((s.simBoostCashDay ?? 0) !== s.day) {
+      s.simBoostCashDay = s.day;
+      s.simBoostCashToday = 0;
+    }
+    s.evaScore = computeEvaScore(s);
+    // F-014: Execute active Standing Orders once per day
+    processDailyStandingOrders(s, cb);
+    // F-025: Record daily Empire Growth Timeline snapshot
+    recordTimelineSnapshot(s);
+    // F-032: Check price alerts
+    evaluatePriceAlerts(s, cb);
   } else if (hourOfDay === 4) {
-    // 04:00 UTC: Executive salaries & strike rule
+    // 04:00 UTC: Executive salaries & strike rule (CMP-090: cap salary growth based on gross profit)
+    const grossProfitRef = Math.max(0, (s.accountingYesterday?.retailRevenue ?? 0) + (s.accountingYesterday?.contractRevenue ?? 0) + (s.accountingYesterday?.exchangeRevenue ?? 0) - (s.accountingYesterday?.cogs ?? 0));
+    const maxDailySalaryCap = Math.max(25000, Math.round(grossProfitRef * 0.25));
     let salaries = 0;
     for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
       const ex = s.executives[role];
       if (ex) {
+        if (ex.dailySalary > maxDailySalaryCap) ex.dailySalary = maxDailySalaryCap;
         salaries += ex.dailySalary;
         ex.daysEmployed = (ex.daysEmployed ?? 0) + 1;
         if (ex.daysEmployed % 2 === 0) ex.age = (ex.age ?? 30) + 1;
@@ -3405,19 +3604,29 @@ function tickUtcEventsForHour(s: GameState, hourOfDay: number, cb?: SimCallbacks
       }
     }
   } else if (hourOfDay === 14) {
-    // 14:00 UTC: Executive daily XP gain
+    // CMP-004: 14:00 UTC talent-based executive daily XP roll (not flat +25)
     for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
       const ex = s.executives[role];
-      if (ex) {
-        ex.xp = (ex.xp ?? 0) + 25;
-        if (ex.xp >= 100 && ex.skill < 20) {
-          ex.xp -= 100;
-          ex.skill += 1;
-          if (!ex.skills) ex.skills = defaultExecSkills(role, ex.skill);
-          const skKey: keyof ExecutiveSkills =
-            role === 'COO' ? 'management' : role === 'CFO' ? 'accounting' : role === 'CMO' ? 'communication' : 'science';
-          ex.skills[skKey] += 1;
-          cb?.onToast?.(`14:00 UTC: ${ex.name} (${role}) leveled up to Skill Lv.${ex.skill}!`, 'good');
+      if (!ex || ex.onStrike) continue;
+      const talentRoll = Math.round(8 + Math.random() * 14 + (ex.skill <= 5 ? 6 : 0));
+      ex.xp = (ex.xp ?? 0) + talentRoll;
+      if (ex.xp >= 100 && ex.skill < 25) {
+        ex.xp -= 100;
+        ex.skill += 1;
+        if (!ex.skills) ex.skills = defaultExecSkills(role, ex.skill);
+        const skKey: keyof ExecutiveSkills =
+          role === 'COO' ? 'management' : role === 'CFO' ? 'accounting' : role === 'CMO' ? 'communication' : 'science';
+        ex.skills[skKey] += 1;
+        cb?.onToast?.(`14:00 UTC: ${ex.name} (${role}) leveled up to Skill Lv.${ex.skill}!`, 'good');
+      }
+    }
+    // Apprentice/staff slot gains 50% accelerated talent roll
+    if (Array.isArray(s.apprentices)) {
+      for (const app of s.apprentices) {
+        app.xp = (app.xp ?? 0) + Math.round((8 + Math.random() * 14) * 1.5);
+        if (app.xp >= 100 && app.skill < 20) {
+          app.xp -= 100;
+          app.skill += 1;
         }
       }
     }
@@ -3479,6 +3688,13 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
     }
     const effSpeed = getEffectiveProductionSpeed(s, plot, order.outputId);
     order.hoursElapsed += dtHours * effSpeed;
+    // CMP-072: Running production accumulates 12 XP/hr continuously
+    s.prodXpAccumHours = (s.prodXpAccumHours ?? 0) + dtHours;
+    if (s.prodXpAccumHours >= 1) {
+      const wholeHrs = Math.floor(s.prodXpAccumHours);
+      s.prodXpAccumHours -= wholeHrs;
+      grantPlayerXp(s, wholeHrs * 12, cb);
+    }
     while (order.hoursElapsed >= order.hoursPerBatch && order.batchesDone < order.batchesTotal) {
       order.hoursElapsed -= order.hoursPerBatch;
       order.batchesDone += 1;
@@ -3493,7 +3709,7 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
           s.totalRocketsLaunched = (s.totalRocketsLaunched ?? 0) + Math.max(1, order.batchesTotal);
         }
         const abSpec = ABUNDANCE_SPECS[plot.buildingType];
-        grantPlayerXp(s, abSpec ? abSpec.normalXp : Math.max(5, Math.round(order.batchesTotal * order.hoursPerBatch * 2)), cb);
+        if (abSpec) grantPlayerXp(s, abSpec.normalXp, cb);
         if (activeOfflineAccum) activeOfflineAccum.productionFinished += 1;
         cb?.onToast?.(
           `${plot.customName ?? def.shortName} finished ${RESOURCES[order.outputId].name} (Q${order.quality}).`,
@@ -3511,12 +3727,18 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
     }
   }
 
-  // 3. Retail Sales (RETAIL-01: deducts active hourly wages; BUG-10: tracks retail profit & COGS)
+  // 3. Retail Sales (RETAIL-01: deducts active hourly wages; CMP-077: 12 XP/hr running retail)
   for (const plot of s.plots) {
     if (!plot.buildingType || !plot.retail) continue;
     const def = BUILDINGS[plot.buildingType];
     if (!def?.isRetail) continue;
     const r = plot.retail;
+    s.retailXpAccumHours = (s.retailXpAccumHours ?? 0) + dtHours;
+    if (s.retailXpAccumHours >= 1) {
+      const wholeHrs = Math.floor(s.retailXpAccumHours);
+      s.retailXpAccumHours -= wholeHrs;
+      grantPlayerXp(s, wholeHrs * 12, cb);
+    }
     const retailWage = round2(getEffectiveHourlyWage(s, plot) * dtHours);
     if (retailWage > 0) {
       deductCash(s, retailWage);
@@ -3542,7 +3764,6 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
       if (activeOfflineAccum) activeOfflineAccum.retailUnitsSold += wholeSold;
       if (r.qtyRemaining <= 0) {
         recordTransaction(s, 'revenue', `Retail sold out: ${r.qtySold} ${RESOURCES[r.itemId].name}`, round2(r.qtySold * r.unitPrice), r.itemId, r.qtySold);
-        grantPlayerXp(s, Math.max(6, Math.round(r.qtySold * 0.25)), cb);
         checkAchievements(s, cb);
         cb?.onSfx?.('cash');
         cb?.onToast?.(`${plot.customName ?? def.name} sold out ${r.qtySold} ${RESOURCES[r.itemId].name}!`, 'good');
@@ -3551,8 +3772,14 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
     }
   }
 
-  // 4. Active R&D Research (awards patents + CV per Aspect 7)
+  // 4. Active R&D Research (awards patents + CV + 12 XP/hr running R&D)
   if (s.activeResearch) {
+    s.rdXpAccumHours = (s.rdXpAccumHours ?? 0) + dtHours;
+    if (s.rdXpAccumHours >= 1) {
+      const wholeHrs = Math.floor(s.rdXpAccumHours);
+      s.rdXpAccumHours -= wholeHrs;
+      grantPlayerXp(s, wholeHrs * 12, cb);
+    }
     s.activeResearch.hoursElapsed += dtHours * getRdSpeedMult(s);
     if (s.activeResearch.hoursElapsed >= s.activeResearch.hoursTotal) {
       const done = s.activeResearch;
@@ -3651,12 +3878,24 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
           s.dailyRevenue = round2(s.dailyRevenue + rev);
           s.lifetimeRevenue = round2(s.lifetimeRevenue + rev);
           s.accounting.retailRevenue = round2(s.accounting.retailRevenue + rev);
+          // CMP-047: Phase 1 restaurant rule — return unused food based on unoccupied seats
+          const seats = (rest.style === 'economy' ? 1000 : 500) * Math.max(1, plot.level);
+          const itemsNeeded = Math.max(1, Math.ceil(seats / 25));
+          const returnedQty = Math.floor((1 - (rest.lastOccupancyPct ?? 80) / 100) * 0.5 * itemsNeeded);
+          if (returnedQty > 0 && rest.menu) {
+            for (const id of [rest.menu.saladItemId, rest.menu.mainItemId, rest.menu.drinkItemId]) {
+              if (RESOURCES[id]) addInventory(s, id, 0, returnedQty, getSpotPrice(s, id, 0));
+            }
+          }
           rest.rating = round2(Math.min(5, rest.rating + 0.08));
           rest.activeCycle = false;
           rest.cycleHoursElapsed = 0;
           grantPlayerXp(s, 144, cb);
           cb?.onSfx?.('cash');
-          cb?.onToast?.(`Restaurant 12h cycle closed: +$${rev.toLocaleString()} (Rating ${rest.rating.toFixed(2)})!`, 'good');
+          cb?.onToast?.(
+            `Restaurant 12h cycle closed: +$${rev.toLocaleString()}${returnedQty > 0 ? ` (+${returnedQty} unused food returned)` : ''} (Rating ${rest.rating.toFixed(2)})!`,
+            'good'
+          );
         }
       }
     }
@@ -3744,6 +3983,14 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
       const hr = (prevHourFloor + i) % 24;
       tickUtcEventsForHour(s, hr, cb);
       tickPlayerAuctionRivalBids(s, cb);
+      // CMP-088: Ice cream spoilage 5%/hr
+      tickIceCreamDecay(s, 1, cb);
+      // CMP-082: Return expired 7d open Exchange orders
+      tickExpiredExchangeOrders(s, cb);
+      // F-013: Dynamic Market Disruption Events
+      tickDisruptionEvents(s, 1, cb);
+      // F-032: Smart Price Alerts
+      evaluatePriceAlerts(s, cb);
       if (hr === 0) {
         cb?.onAiTrigger?.('__ALL__', 'DAILY_STRATEGIC_REVIEW');
       }
@@ -3751,6 +3998,11 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
         cb?.onAiTrigger?.('__ALL__', 'ECONOMY_PHASE_SHIFT');
       }
     }
+  }
+
+  // 6a. Expire executive poaching competing offer window (26h)
+  if (s.execCompetingOffer && typeof s.execCompetingOffer.totalHours === 'number' && s.totalHours >= s.execCompetingOffer.totalHours) {
+    respondToCompetingOffer(s, s.execCompetingOffer.role, 'let_go', cb);
   }
 
   // 6b. Advance persistent AI company timers (production/construction/contracts)
@@ -3783,6 +4035,10 @@ export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
       contractsExpired: 0,
       taxesAndInterestPaid: 0,
       aiActionsTaken: 0,
+      auctionsSettled: 0,
+      eventsTriggered: 0,
+      standingOrdersFilled: 0,
+      iceCreamDecayed: 0,
     };
   }
 
@@ -3869,6 +4125,10 @@ export function syncRealTimeClock(s: GameState, cb?: SimCallbacks): number {
       aiWakeupsTriggered: triggeredIds.length,
       aiTriggeredCompanies: triggeredIds,
       recordedAtMs: nowMs,
+      auctionsSettled: activeOfflineAccum.auctionsSettled,
+      eventsTriggered: activeOfflineAccum.eventsTriggered,
+      standingOrdersFilled: activeOfflineAccum.standingOrdersFilled,
+      iceCreamDecayed: activeOfflineAccum.iceCreamDecayed,
     };
     activeOfflineAccum = null;
   } else {
@@ -4352,12 +4612,18 @@ export function generateDailyAuctions(s: GameState): void {
       level: lv,
       abundance: ab,
       currentBidUsd: startBid,
-      buyNowUsd: Math.round(startBid * 1.45),
-      highestBidder: sellers[(i + s.day) % sellers.length],
+      buyNowUsd: 0, // CMP-079: Sealed-bid Vickrey auctions have no Buy Now
+      highestBidder: 'Sealed Auction',
       playerIsHighest: false,
-      endsTotalHours: s.totalHours + 12 + i * 6,
+      endsTotalHours: s.totalHours + AUCTION_DURATION_HOURS,
       sellerName: sellers[(i + s.day + 1) % sellers.length],
-      notes: spec.note,
+      notes: `${spec.note} · Sealed-bid Vickrey (pay 2nd highest)`,
+      isSealedBid: true,
+      feeRate: AUCTION_SELLER_FEE_RATE,
+      aiSealedBids: [
+        Math.round(startBid * (0.95 + Math.random() * 0.25)),
+        Math.round(startBid * (1.02 + Math.random() * 0.30)),
+      ],
     });
   }
   s.auctions = list;
@@ -4393,48 +4659,39 @@ function awardAuctionPlot(s: GameState, auc: BuildingAuction, pricePaid: number,
 }
 
 export function placeAuctionBid(s: GameState, auctionId: string, bidUsd: number, cb?: SimCallbacks): boolean {
+  if (s.playerLevel < AUCTION_UNLOCK_LEVEL && !s.devMode) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Building Auctions unlock at Company Level ${AUCTION_UNLOCK_LEVEL}.`, 'warn');
+    return false;
+  }
   const auc = s.auctions.find((a) => a.id === auctionId);
   if (!auc) return false;
-  const emptyPlot = s.plots.find((p, i) => i < s.unlockedSlots && p.buildingType === null);
-  if (!emptyPlot) {
-    cb?.onSfx?.('error');
-    cb?.onToast?.('You need at least 1 empty unlocked plot to bid on a building auction.', 'warn');
-    return false;
-  }
-  const minBid = Math.round(auc.currentBidUsd * 1.05);
-  const finalBid = Math.max(minBid, Math.round(bidUsd));
+  const finalBid = Math.max(auc.startingBidUsd ?? auc.currentBidUsd, Math.round(bidUsd));
   if (!hasEnoughCash(s, finalBid)) {
     cb?.onSfx?.('error');
-    cb?.onToast?.(`Need $${finalBid.toLocaleString()} cash to place bid.`, 'bad');
+    cb?.onToast?.(`Need $${finalBid.toLocaleString()} cash to submit sealed bid.`, 'bad');
     return false;
   }
-  auc.currentBidUsd = finalBid;
+  if (auc.isSealedBid) {
+    auc.playerSealedBidUsd = finalBid;
+    auc.playerIsHighest = true;
+    cb?.onSfx?.('click');
+    cb?.onToast?.(`Sealed Vickrey bid submitted: $${finalBid.toLocaleString()} (you pay 2nd-highest if you win).`, 'info');
+    return true;
+  }
+  auc.currentBidUsd = Math.max(Math.round(auc.currentBidUsd * 1.05), finalBid);
   auc.highestBidder = s.companyName;
   auc.playerIsHighest = true;
   cb?.onSfx?.('click');
-  cb?.onToast?.(`Bid placed: $${finalBid.toLocaleString()} on ${BUILDINGS[auc.buildingType]?.name} Lv.${auc.level}.`, 'info');
+  cb?.onToast?.(`Bid placed: $${auc.currentBidUsd.toLocaleString()} on ${BUILDINGS[auc.buildingType]?.name} Lv.${auc.level}.`, 'info');
   return true;
 }
 
-export function buyNowAuction(s: GameState, auctionId: string, cb?: SimCallbacks): boolean {
-  const idx = s.auctions.findIndex((a) => a.id === auctionId);
-  if (idx < 0) return false;
-  const auc = s.auctions[idx];
-  const emptyPlot = s.plots.find((p, i) => i < s.unlockedSlots && p.buildingType === null);
-  if (!emptyPlot) {
-    cb?.onSfx?.('error');
-    cb?.onToast?.('Need an empty unlocked plot to claim an auctioned building.', 'warn');
-    return false;
-  }
-  if (!hasEnoughCash(s, auc.buyNowUsd)) {
-    cb?.onSfx?.('error');
-    cb?.onToast?.(`Need $${auc.buyNowUsd.toLocaleString()} for Buy Now.`, 'bad');
-    return false;
-  }
-  deductCash(s, auc.buyNowUsd);
-  awardAuctionPlot(s, auc, auc.buyNowUsd, cb);
-  s.auctions.splice(idx, 1);
-  return true;
+export function buyNowAuction(_s: GameState, _auctionId: string, cb?: SimCallbacks): boolean {
+  // CMP-079: Sealed-bid Vickrey auctions do not support Buy Now.
+  cb?.onSfx?.('error');
+  cb?.onToast?.('Auctions use 24h sealed-bid Vickrey bidding (no Buy Now). Submit a sealed bid instead.', 'warn');
+  return false;
 }
 
 export function generateGovOrders(s: GameState): void {
@@ -4494,14 +4751,19 @@ function settleExpiredAuctionsAndGovOrders(s: GameState, cb?: SimCallbacks): voi
   const remAuc: BuildingAuction[] = [];
   for (const auc of s.auctions) {
     if (s.totalHours >= auc.endsTotalHours) {
+      if (activeOfflineAccum) activeOfflineAccum.auctionsSettled += 1;
       if (auc.isPlayerListing) {
         const plotIdx = auc.playerPlotIndex ?? -1;
         const plot = s.plots[plotIdx];
         if (auc.highestBidder && auc.highestBidder !== s.companyName && auc.currentBidUsd > 0) {
-          s.cash = round2(s.cash + auc.currentBidUsd);
-          s.dailyRevenue = round2(s.dailyRevenue + auc.currentBidUsd);
-          s.lifetimeRevenue = round2(s.lifetimeRevenue + auc.currentBidUsd);
-          recordTransaction(s, 'trade', `Auction sold Lv.${auc.level} ${BUILDINGS[auc.buildingType]?.shortName ?? auc.buildingType}`, auc.currentBidUsd);
+          // CMP-079: 20% seller fee
+          const fee = round2(auc.currentBidUsd * (auc.feeRate ?? AUCTION_SELLER_FEE_RATE));
+          const netProceeds = round2(auc.currentBidUsd - fee);
+          s.cash = round2(s.cash + netProceeds);
+          s.dailyRevenue = round2(s.dailyRevenue + netProceeds);
+          s.lifetimeRevenue = round2(s.lifetimeRevenue + netProceeds);
+          s.accounting.marketFees = round2(s.accounting.marketFees + fee);
+          recordTransaction(s, 'trade', `Auction sold Lv.${auc.level} ${BUILDINGS[auc.buildingType]?.shortName ?? auc.buildingType} (-20% fee)`, netProceeds);
           if (plot && plot.buildingType === auc.buildingType) {
             plot.buildingType = null;
             plot.customName = null;
@@ -4515,9 +4777,48 @@ function settleExpiredAuctionsAndGovOrders(s: GameState, cb?: SimCallbacks): voi
             plot.retail = null;
           }
           cb?.onSfx?.('cash');
-          cb?.onToast?.(`Auction closed! ${auc.highestBidder} bought your Lv.${auc.level} ${BUILDINGS[auc.buildingType]?.name ?? auc.buildingType} for $${auc.currentBidUsd.toLocaleString()}.`, 'good');
+          cb?.onToast?.(`Auction closed! ${auc.highestBidder} bought your Lv.${auc.level} ${BUILDINGS[auc.buildingType]?.name ?? auc.buildingType} for $${auc.currentBidUsd.toLocaleString()} (net $${netProceeds.toLocaleString()} after 20% fee).`, 'good');
         } else {
           cb?.onToast?.(`Your auction ${auc.id} ended with no winning bids.`, 'info');
+        }
+      } else if (auc.isSealedBid && (auc.playerSealedBidUsd ?? 0) > 0) {
+        // CMP-079: Vickrey second-price auction settlement
+        const playerBid = auc.playerSealedBidUsd ?? 0;
+        const aiBids = Array.isArray(auc.aiSealedBids) && auc.aiSealedBids.length > 0
+          ? auc.aiSealedBids.map((b) => (typeof b === 'number' ? b : b.amount))
+          : [auc.currentBidUsd];
+        const maxAi = Math.max(...aiBids);
+        if (playerBid > maxAi) {
+          const clearingPrice = Math.min(playerBid, Math.max(auc.currentBidUsd, maxAi));
+          if (hasEnoughCash(s, clearingPrice)) {
+            deductCash(s, clearingPrice);
+            const hasEmpty = s.plots.some((p, i) => i < s.unlockedSlots && p.buildingType === null);
+            if (hasEmpty) {
+              awardAuctionPlot(s, auc, clearingPrice, cb);
+            } else {
+              // CMP-079: Send won building to Reposition Queue (max 35)
+              if (!Array.isArray(s.repositionQueue)) s.repositionQueue = [];
+              if (s.repositionQueue.length < REPOSITION_QUEUE_MAX) {
+                s.repositionQueue.push({
+                  id: `REP-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+                  buildingType: auc.buildingType,
+                  level: auc.level,
+                  abundance: auc.abundance ?? null,
+                  acquiredDay: s.day,
+                  source: `Auction ${auc.id}`,
+                });
+                recordTransaction(s, 'construction', `Auction win (queued): Lv.${auc.level} ${BUILDINGS[auc.buildingType]?.name}`, -clearingPrice);
+                cb?.onToast?.(`Won Vickrey auction ${auc.id} at 2nd-highest price $${clearingPrice.toLocaleString()} -> sent to Reposition Queue!`, 'good');
+              } else {
+                s.cash = round2(s.cash + clearingPrice);
+                cb?.onToast?.(`Reposition Queue full (35/35). Refunded $${clearingPrice.toLocaleString()}.`, 'warn');
+              }
+            }
+          } else {
+            cb?.onToast?.(`Won auction ${auc.id} but lacked $${clearingPrice.toLocaleString()} to settle.`, 'bad');
+          }
+        } else {
+          cb?.onToast?.(`Outbid on sealed auction ${auc.id} (winning bid exceeded $${playerBid.toLocaleString()}).`, 'info');
         }
       } else if (auc.playerIsHighest && hasEnoughCash(s, auc.currentBidUsd)) {
         deductCash(s, auc.currentBidUsd);
@@ -4534,6 +4835,10 @@ function settleExpiredAuctionsAndGovOrders(s: GameState, cb?: SimCallbacks): voi
   for (const o of s.govOrders) {
     if (o.status === 'open' && s.totalHours >= o.deadlineTotalHours) {
       o.status = 'expired';
+      // CMP-090: Post forfeited deposit (5% of order value) to Income Statement
+      const deposit = round2(o.qty * o.rewardPerUnit * 0.05);
+      s.govOrderForfeitedDeposits = round2((s.govOrderForfeitedDeposits ?? 0) + deposit);
+      s.accounting.constructionLoss = round2(s.accounting.constructionLoss + deposit);
     }
   }
 }
@@ -4658,7 +4963,16 @@ export function updateCompanyProfile(
   cb?: SimCallbacks
 ): void {
   if (typeof updates.name === 'string' && updates.name.trim()) {
-    s.companyName = updates.name.trim().slice(0, 40);
+    const nextName = updates.name.trim().slice(0, 40);
+    // CMP-090: Charge 15 Sim Boosts when changing company name
+    if (nextName !== s.companyName) {
+      if (!spendBoosts(s, SIMBOOST_NAME_CHANGE_COST)) {
+        cb?.onSfx?.('error');
+        cb?.onToast?.(`Need ${SIMBOOST_NAME_CHANGE_COST} Sim Boosts to change company name.`, 'bad');
+        return;
+      }
+      s.companyName = nextName;
+    }
   }
   if (typeof updates.bio === 'string') {
     s.companyBio = updates.bio.trim().slice(0, 240);
@@ -5340,19 +5654,41 @@ export function listBuildingForAuction(
   s: GameState,
   plotIndex: number,
   startingBidUsd: number,
-  durationHours = 12,
+  _durationHours = AUCTION_DURATION_HOURS,
   cb?: SimCallbacks
 ): boolean {
+  // CMP-079: Gate player listings behind L20 + (Lv.5 building OR >=95% abundance) + extra slot fees
+  if (s.playerLevel < AUCTION_UNLOCK_LEVEL && !s.devMode) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Building Auctions unlock at Company Level ${AUCTION_UNLOCK_LEVEL}.`, 'warn');
+    return false;
+  }
   const plot = s.plots[plotIndex];
   if (!plot || !plot.buildingType) {
     cb?.onSfx?.('error');
     cb?.onToast?.('Select an occupied plot to auction.', 'warn');
     return false;
   }
+  const ab = typeof plot.abundance === 'number' ? plot.abundance : 0;
+  if (plot.level < AUCTION_MIN_BUILDING_LEVEL && ab < AUCTION_MIN_ABUNDANCE && !s.devMode) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Building must be Lv.${AUCTION_MIN_BUILDING_LEVEL}+ or have ≥${Math.round(AUCTION_MIN_ABUNDANCE * 100)}% abundance to auction.`, 'warn');
+    return false;
+  }
   if (plot.construction || plot.production || plot.retail || (plot.productionQueue?.length ?? 0) > 0) {
     cb?.onSfx?.('error');
     cb?.onToast?.('Building must be completely idle (no construction, queue, or retail) before auctioning.', 'warn');
     return false;
+  }
+  const activeOwnListings = s.auctions.filter((a) => a.isPlayerListing).length;
+  if (activeOwnListings >= 1) {
+    const slotCost = AUCTION_EXTRA_LISTING_COSTS[Math.min(activeOwnListings - 1, AUCTION_EXTRA_LISTING_COSTS.length - 1)] ?? 30;
+    if (!spendBoosts(s, slotCost)) {
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Extra auction listing slot costs ${slotCost} Sim Boosts.`, 'bad');
+      return false;
+    }
+    s.extraAuctionSlotsUsed = (s.extraAuctionSlotsUsed ?? 0) + 1;
   }
   if (s.auctions.some((a) => a.isPlayerListing && a.playerPlotIndex === plotIndex)) {
     cb?.onSfx?.('error');
@@ -5362,7 +5698,7 @@ export function listBuildingForAuction(
   const def = BUILDINGS[plot.buildingType];
   if (!def) return false;
   const minBid = Math.max(1000, Math.round(startingBidUsd || 1000));
-  const dur = Math.max(1, Math.min(72, Math.round(durationHours || 12)));
+  const dur = AUCTION_DURATION_HOURS;
   const bv = plot.level * 3450 * Math.max(1, def.constructionUnits ?? 4);
   const abBonus = typeof plot.abundance === 'number' ? 1 + Math.max(0, plot.abundance - 0.5) * 1.4 : 1;
   const estMarket = Math.round(bv * abBonus);
@@ -5373,18 +5709,20 @@ export function listBuildingForAuction(
     level: plot.level,
     abundance: plot.abundance ?? null,
     currentBidUsd: minBid,
-    buyNowUsd: Math.max(minBid, Math.round(estMarket * 1.45)),
+    buyNowUsd: 0,
     highestBidder: s.companyName,
     playerIsHighest: false,
     endsTotalHours: s.totalHours + dur,
     sellerName: s.companyName,
-    notes: `Player listing (Plot #${plotIndex + 1}) · Est. BV ${fmtShort(estMarket)}`,
+    notes: `Player listing (Plot #${plotIndex + 1}) · 20% seller fee · Est. BV ${fmtShort(estMarket)}`,
     isPlayerListing: true,
     playerPlotIndex: plotIndex,
     startingBidUsd: minBid,
+    isSealedBid: true,
+    feeRate: AUCTION_SELLER_FEE_RATE,
   });
   cb?.onSfx?.('build');
-  cb?.onToast?.(`Listed Lv.${plot.level} ${def.name} for ${dur}h auction (start $${minBid.toLocaleString()}).`, 'good');
+  cb?.onToast?.(`Listed Lv.${plot.level} ${def.name} for ${dur}h Vickrey auction (start $${minBid.toLocaleString()}, 20% seller fee).`, 'good');
   return true;
 }
 
@@ -5509,13 +5847,28 @@ export function respondToCompetingOffer(
     return false;
   }
   if (action === 'let_go') {
+    // CMP-042: Reimburse $30,000 per training completed in the last 6 weeks (42 days)
+    const stamps = s.execTrainingTimestamps?.[role] ?? [];
+    const recentCount = stamps.filter((d) => s.day - d <= POACH_TRAINING_WINDOW_DAYS).length;
+    const reimburse = recentCount * POACH_TRAINING_REIMBURSE_USD;
+    if (reimburse > 0) {
+      s.cash = round2(s.cash + reimburse);
+      s.accounting.contractRevenue = round2(s.accounting.contractRevenue + reimburse);
+      recordTransaction(s, 'exec', `Training reimbursement (${recentCount} courses) for ${ex.name}`, reimburse);
+    }
     s.executives[role] = null;
     s.execCompetingOffer = null;
-    cb?.onToast?.(`${ex.name} (${role}) departed to join ${offer.rivalName}.`, 'warn');
+    cb?.onToast?.(
+      `${ex.name} (${role}) departed to join ${offer.rivalName}${reimburse > 0 ? ` (+$${reimburse.toLocaleString()} training reimbursement)` : ''}.`,
+      'warn'
+    );
     cb?.onSfx?.('click');
     return true;
   }
-  const newSalary = action === 'match' ? offer.offerSalary : Math.round(ex.dailySalary * 1.1);
+  // CMP-042: Retain executive by paying 75% of the competing offer salary (or 10% raise)
+  const newSalary = action === 'match'
+    ? Math.max(ex.dailySalary, Math.round(offer.offerSalary * POACH_RETAIN_RATIO))
+    : Math.round(ex.dailySalary * 1.1);
   const bonus = Math.round(newSalary * 1.5);
   if (!hasEnoughCash(s, bonus)) {
     cb?.onSfx?.('error');
@@ -5527,7 +5880,33 @@ export function respondToCompetingOffer(
   s.execCompetingOffer = null;
   recordTransaction(s, 'exec', `Retention counter-offer for ${ex.name} (${role})`, -bonus);
   cb?.onSfx?.('cash');
-  cb?.onToast?.(`${ex.name} (${role}) accepted your counter-offer ($${newSalary.toLocaleString()}/day)!`, 'good');
+  cb?.onToast?.(`${ex.name} (${role}) retained at $${newSalary.toLocaleString()}/day (75% match rule)!`, 'good');
+  return true;
+}
+
+export function triggerExecutivePoachOfferOnPlayer(
+  s: GameState,
+  role: ExecutiveRole,
+  rivalName: string,
+  offerSalary: number,
+  cb?: SimCallbacks
+): boolean {
+  const ex = s.executives[role];
+  if (!ex || s.execCompetingOffer) return false;
+  // CMP-042: Offer must be >= 33% higher to trigger 26h competing offer window
+  if (offerSalary < ex.dailySalary * POACH_TRIGGER_RAISE_RATIO) return false;
+  const recentTrainings = (s.execTrainingTimestamps?.[role] ?? []).filter((d) => s.day - d <= POACH_TRAINING_WINDOW_DAYS).length;
+  s.execCompetingOffer = {
+    role,
+    rivalId: rivalName.toLowerCase().replace(/\s+/g, '_'),
+    rivalName,
+    offerSalary: Math.round(offerSalary),
+    expiresInHours: POACH_WINDOW_HOURS,
+    expiresDay: s.day + 1,
+    totalHours: s.totalHours + POACH_WINDOW_HOURS,
+    trainingReimbursementUsd: recentTrainings * POACH_TRAINING_REIMBURSE_USD,
+  };
+  cb?.onToast?.(`${rivalName} made a $${Math.round(offerSalary).toLocaleString()}/d offer for your ${role} ${ex.name}! Respond within ${POACH_WINDOW_HOURS}h.`, 'warn');
   return true;
 }
 
@@ -5577,3 +5956,552 @@ export function resendContractTemplate(s: GameState, templateId: string, cb?: Si
   return sendOutgoingContract(s, tpl.partnerId, tpl.direction, tpl.itemId, tpl.quality, tpl.qty, tpl.unitPrice, cb);
 }
 
+
+// ---------- v5 Parity & New Systems (JSON Complete Database) ----------
+
+export function computeEvaScore(s: GameState): number {
+  const cv = getCompanyValue(s);
+  const netRev =
+    (s.accountingYesterday?.retailRevenue ?? 0) +
+    (s.accountingYesterday?.contractRevenue ?? 0) +
+    (s.accountingYesterday?.exchangeRevenue ?? 0);
+  const costs =
+    (s.accountingYesterday?.cogs ?? 0) +
+    (s.accountingYesterday?.wagesExpense ?? 0) +
+    (s.accountingYesterday?.upkeepAndBondInterest ?? 0) +
+    (s.accountingYesterday?.executiveSalaries ?? 0) +
+    (s.accountingYesterday?.marketFees ?? 0);
+  const nopat = netRev - costs;
+  const costOfCapital = cv * 0.01;
+  return round2(nopat - costOfCapital);
+}
+
+// CMP-088: Ice cream spoilage 5% per hour
+function tickIceCreamDecay(s: GameState, hours: number, cb?: SimCallbacks): void {
+  const items: ResourceId[] = ['chocolate_icecream', 'apple_icecream'];
+  const factor = Math.pow(1 - ICE_CREAM_DECAY_PER_HOUR, Math.max(1, hours));
+  let totalLost = 0;
+  for (const lot of s.inventory) {
+    if (!items.includes(lot.itemId) || lot.qty <= 0) continue;
+    const nextQty = Math.floor(lot.qty * factor);
+    const lost = lot.qty - nextQty;
+    if (lost > 0) {
+      lot.qty = nextQty;
+      totalLost += lost;
+    }
+  }
+  s.inventory = s.inventory.filter((l) => l.qty > 0);
+  if (totalLost > 0) {
+    if (activeOfflineAccum) activeOfflineAccum.iceCreamDecayed += totalLost;
+    cb?.onToast?.(`Spoilage: ${totalLost} unit(s) of Ice Cream melted (-5%/hr).`, 'warn');
+  }
+  s.lastIceCreamDecayHours = s.totalHours;
+}
+
+// CMP-082: Return expired 7d open Exchange orders
+function tickExpiredExchangeOrders(s: GameState, cb?: SimCallbacks): void {
+  for (const ord of s.exchangeOrders) {
+    if (ord.status !== 'OPEN') continue;
+    const exp = ord.expiresAtTotalHours ?? (ord.createdTotalHours + 168);
+    if (s.totalHours < exp) continue;
+    ord.status = 'RETURNED';
+    if (ord.type === 'BUY') {
+      const refund = round2(ord.quantity * ord.unitPrice);
+      s.cash = round2(s.cash + refund);
+      cb?.onToast?.(`Expired Buy Order ${ord.id} returned $${refund.toLocaleString()} cash.`, 'info');
+    } else {
+      addInventory(s, ord.itemId, ord.quality, ord.quantity, ord.unitPrice);
+      if (ord.transportReserved > 0) {
+        addInventory(s, 'transport', 0, ord.transportReserved, ord.transportUnitCostBasis ?? (s.market.transport?.price ?? 0.37));
+      }
+      if (ord.feePaid > 0 && s.totalHours >= ord.feeRefundableAtTotalHours) {
+        s.cash = round2(s.cash + ord.feePaid);
+      }
+      cb?.onToast?.(`Expired Sell Order ${ord.id}: goods returned to Warehouse.`, 'info');
+    }
+  }
+}
+
+// CMP-087: Sim Boosts -> Cash exchange ($10,000/day cap)
+export function exchangeSimBoostsForCash(s: GameState, boosts: number, cb?: SimCallbacks): boolean {
+  const count = Math.max(1, Math.floor(boosts));
+  if ((s.simBoostCashDay ?? 0) !== s.day) {
+    s.simBoostCashDay = s.day;
+    s.simBoostCashToday = 0;
+  }
+  const usdPerBoost = 500;
+  const maxRemaining = Math.max(0, SIMBOOST_CASH_EXCHANGE_DAILY_CAP - (s.simBoostCashToday ?? 0));
+  const usd = Math.min(maxRemaining, count * usdPerBoost);
+  if (usd <= 0) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Daily Sim Boost → Cash cap reached ($${SIMBOOST_CASH_EXCHANGE_DAILY_CAP.toLocaleString()}/day).`, 'warn');
+    return false;
+  }
+  const actualBoosts = Math.ceil(usd / usdPerBoost);
+  if (!spendBoosts(s, actualBoosts)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need ${actualBoosts} Sim Boosts.`, 'bad');
+    return false;
+  }
+  s.cash = round2(s.cash + usd);
+  s.simBoostCashToday = round2((s.simBoostCashToday ?? 0) + usd);
+  recordTransaction(s, 'revenue', `Exchanged ${actualBoosts} Sim Boosts for cash`, usd);
+  cb?.onSfx?.('cash');
+  cb?.onToast?.(`Converted ${actualBoosts} ◆ into $${usd.toLocaleString()} (${s.simBoostCashToday.toLocaleString()}/${SIMBOOST_CASH_EXCHANGE_DAILY_CAP.toLocaleString()} daily cap).`, 'good');
+  return true;
+}
+
+// F-013: Dynamic Market Disruption Events
+export function getDisruptionModifiers(s: GameState): {
+  prodSpeedMult: number;
+  retailSpeedMult: number;
+  transportMult: number;
+} {
+  const d = s.activeDisruption;
+  if (!d || s.totalHours >= d.endsTotalHours) {
+    return { prodSpeedMult: 1, retailSpeedMult: 1, transportMult: 1 };
+  }
+  const intensity = d.severity ?? 1;
+  return {
+    prodSpeedMult: d.prodSpeedMult ? 1 + (d.prodSpeedMult - 1) * intensity : 1,
+    retailSpeedMult: d.retailSpeedMult ? 1 + (d.retailSpeedMult - 1) * intensity : 1,
+    transportMult: d.transportMult ? 1 + (d.transportMult - 1) * intensity : 1,
+  };
+}
+
+export function triggerDisruptionEvent(s: GameState, templateId?: string, cb?: SimCallbacks): ActiveDisruptionEvent | null {
+  const tpl = templateId
+    ? DISRUPTION_EVENT_TEMPLATES.find((t) => t.id === templateId) ?? DISRUPTION_EVENT_TEMPLATES[0]
+    : DISRUPTION_EVENT_TEMPLATES[Math.floor(Math.random() * DISRUPTION_EVENT_TEMPLATES.length)];
+  if (!tpl) return null;
+  const ev: ActiveDisruptionEvent = {
+    id: `DIS-${s.day}-${Math.floor(Math.random() * 999)}`,
+    templateId: tpl.id,
+    title: tpl.title,
+    summary: tpl.summary,
+    tone: tpl.tone,
+    affectedCategory: tpl.affectedCategory,
+    priceMult: tpl.priceMult,
+    prodSpeedMult: tpl.prodSpeedMult,
+    retailSpeedMult: tpl.retailSpeedMult,
+    transportMult: tpl.transportMult,
+    severity: 1,
+    startedDay: s.day,
+    startedTotalHours: s.totalHours,
+    endsTotalHours: s.totalHours + tpl.durationHours,
+  };
+  s.activeDisruption = ev;
+  if (ev.priceMult && ev.affectedCategory) {
+    for (const r of RESOURCE_LIST) {
+      if (ev.affectedCategory === 'all' || r.category === ev.affectedCategory) {
+        const entry = s.market[r.id];
+        if (entry) entry.price = round2(entry.price * ev.priceMult);
+      }
+    }
+  }
+  if (activeOfflineAccum) activeOfflineAccum.eventsTriggered += 1;
+  addNews(s, 'EVENT', `Market Disruption: ${ev.title}`, ev.summary ?? ev.description ?? '');
+  if (s.settings?.qol?.eventPopupsEnabled !== false) {
+    cb?.onToast?.(`${ev.title}: ${ev.summary ?? ev.description ?? ''}`, ev.tone === 'good' ? 'good' : 'warn');
+  }
+  return ev;
+}
+
+function tickDisruptionEvents(s: GameState, _hours: number, cb?: SimCallbacks): void {
+  const freq = s.settings?.gameplay?.disruptionFrequency ?? 'normal';
+  if (s.activeDisruption && s.totalHours >= s.activeDisruption.endsTotalHours) {
+    const title = s.activeDisruption.title;
+    s.activeDisruption = null;
+    cb?.onToast?.(`Market Disruption ended: ${title}.`, 'info');
+  }
+  if (freq === 'off' || s.activeDisruption) return;
+  if (s.totalHours < (s.nextDisruptionTotalHours ?? 48)) return;
+  const gapBase = freq === 'high' ? 36 : 72;
+  s.nextDisruptionTotalHours = s.totalHours + gapBase + Math.floor(Math.random() * gapBase);
+  triggerDisruptionEvent(s, undefined, cb);
+}
+
+// F-014: Automated Standing B2B Contracts
+export function createStandingOrder(
+  s: GameState,
+  order: Omit<StandingOrder, 'id' | 'createdDay' | 'lastExecutedDay' | 'missedCount'>,
+  cb?: SimCallbacks
+): StandingOrder {
+  if (!Array.isArray(s.standingOrders)) s.standingOrders = [];
+  const next: StandingOrder = {
+    ...order,
+    id: `STD-${s.nextContractSeq++}`,
+    createdDay: s.day,
+    lastExecutedDay: 0,
+    missedCount: 0,
+  };
+  s.standingOrders.unshift(next);
+  cb?.onSfx?.('contract');
+  cb?.onToast?.(`Standing Order ${next.id} created (${next.dailyQty} ${RESOURCES[next.itemId]?.name ?? next.itemId}/day).`, 'good');
+  return next;
+}
+
+export function toggleStandingOrder(s: GameState, id: string): void {
+  const o = s.standingOrders?.find((x) => x.id === id);
+  if (o) o.enabled = !o.enabled;
+}
+
+export function deleteStandingOrder(s: GameState, id: string): void {
+  if (!Array.isArray(s.standingOrders)) return;
+  s.standingOrders = s.standingOrders.filter((x) => x.id !== id);
+}
+
+function processDailyStandingOrders(s: GameState, cb?: SimCallbacks): void {
+  if (!Array.isArray(s.standingOrders) || s.standingOrders.length === 0) return;
+  for (const o of s.standingOrders) {
+    if (!o.enabled || o.lastExecutedDay === s.day) continue;
+    o.lastExecutedDay = s.day;
+    const total = round2(o.dailyQty * o.unitPrice);
+    if (o.direction === 'buy_from_player') {
+      const trNeed = getTransportCost(o.itemId, o.dailyQty, true);
+      const trHave = Math.floor(getStockQty(s, 'transport', 0));
+      const res = consumeInventoryExact(s, o.itemId, o.quality, o.dailyQty);
+      if (!res.ok || (trNeed > 0 && trHave < trNeed && !s.devMode)) {
+        if (res.ok) addInventory(s, o.itemId, o.quality, o.dailyQty, res.costBasis / Math.max(1, o.dailyQty));
+        o.missedCount += 1;
+        const penalty = round2(total * 0.05);
+        deductCash(s, penalty);
+        s.accounting.marketFees = round2(s.accounting.marketFees + penalty);
+        cb?.onToast?.(`Missed Standing Order ${o.id}: -$${penalty.toLocaleString()} penalty.`, 'warn');
+        continue;
+      }
+      if (trNeed > 0 && trHave > 0) consumeInventoryAnyQuality(s, 'transport', Math.min(trNeed, trHave));
+      s.cash = round2(s.cash + total);
+      s.dailyRevenue = round2(s.dailyRevenue + total);
+      s.lifetimeRevenue = round2(s.lifetimeRevenue + total);
+      s.accounting.contractRevenue = round2(s.accounting.contractRevenue + total);
+      s.accounting.cogs = round2(s.accounting.cogs + res.costBasis);
+      s.totalContractsCompleted = (s.totalContractsCompleted ?? 0) + 1;
+      if (activeOfflineAccum) activeOfflineAccum.standingOrdersFilled += 1;
+      recordTransaction(s, 'trade', `Standing Order ${o.id}: Sold ${o.dailyQty} ${RESOURCES[o.itemId]?.name}`, total, o.itemId, o.dailyQty);
+    } else {
+      if (!hasEnoughCash(s, total)) {
+        o.missedCount += 1;
+        cb?.onToast?.(`Standing Order ${o.id} skipped: insufficient cash.`, 'warn');
+        continue;
+      }
+      deductCash(s, total);
+      addInventory(s, o.itemId, o.quality, o.dailyQty, o.unitPrice);
+      if (activeOfflineAccum) activeOfflineAccum.standingOrdersFilled += 1;
+      recordTransaction(s, 'trade', `Standing Order ${o.id}: Bought ${o.dailyQty} ${RESOURCES[o.itemId]?.name}`, -total, o.itemId, o.dailyQty);
+    }
+  }
+}
+
+// F-025: Historical Empire Growth Timeline Snapshots
+export function recordTimelineSnapshot(s: GameState): void {
+  if (!Array.isArray(s.timelineSnapshots)) s.timelineSnapshots = [];
+  const cap = s.settings?.timeline?.maxSnapshots ?? 120;
+  const rev =
+    (s.accountingYesterday?.retailRevenue ?? 0) +
+    (s.accountingYesterday?.contractRevenue ?? 0) +
+    (s.accountingYesterday?.exchangeRevenue ?? 0);
+  const exp =
+    (s.accountingYesterday?.cogs ?? 0) +
+    (s.accountingYesterday?.wagesExpense ?? 0) +
+    (s.accountingYesterday?.upkeepAndBondInterest ?? 0) +
+    (s.accountingYesterday?.executiveSalaries ?? 0) +
+    (s.accountingYesterday?.marketFees ?? 0);
+  s.timelineSnapshots.push({
+    day: s.day,
+    totalHours: Math.round(s.totalHours),
+    companyValue: round2(getCompanyValue(s)),
+    cash: round2(s.cash),
+    buildingValue: round2(getBuildingValue(s)),
+    inventoryValue: round2(getInventoryValue(s)),
+    dailyProfit: round2(rev - exp),
+    economyPhase: s.economyPhase,
+    level: s.playerLevel,
+  });
+  if (s.timelineSnapshots.length > cap) {
+    s.timelineSnapshots.splice(0, s.timelineSnapshots.length - cap);
+  }
+  s.lastTimelineSnapshotHours = s.totalHours;
+}
+
+// F-031: One-Click Restock Missing Inputs
+export function restockMissingProductionInputs(
+  s: GameState,
+  plotIndex: number,
+  recipeId: string,
+  batches: number,
+  cb?: SimCallbacks
+): boolean {
+  const plot = s.plots[plotIndex];
+  if (!plot || !plot.buildingType) return false;
+  const def = BUILDINGS[plot.buildingType];
+  const recipe = def?.recipes.find((r) => r.id === recipeId);
+  if (!recipe) return false;
+  const priority = s.settings?.gameplay?.restockSourcePriority ?? 'exchange_first';
+  const mult = Math.max(1, Math.floor(batches)) * Math.max(1, plot.level);
+  let totalSpent = 0;
+  let boughtItems = 0;
+  for (const inp of recipe.inputs) {
+    const need = Math.ceil(inp.qty * mult);
+    const have = Math.floor(getStockQty(s, inp.itemId, 0));
+    const missing = Math.max(0, need - have);
+    if (missing <= 0) continue;
+    const spot = getSpotPrice(s, inp.itemId, 0);
+    const unitPrice = priority === 'cheapest' ? round2(spot * 0.96) : spot;
+    const cost = round2(missing * unitPrice);
+    if (!hasEnoughCash(s, cost)) {
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Need $${cost.toLocaleString()} to restock ${missing} ${RESOURCES[inp.itemId]?.name ?? inp.itemId}.`, 'bad');
+      return false;
+    }
+    deductCash(s, cost);
+    addInventory(s, inp.itemId, 0, missing, unitPrice);
+    s.accounting.cogs = round2(s.accounting.cogs + cost);
+    totalSpent = round2(totalSpent + cost);
+    boughtItems += 1;
+  }
+  if (boughtItems === 0) {
+    cb?.onToast?.('All required inputs are already stocked in Warehouse.', 'info');
+    return true;
+  }
+  recordTransaction(s, 'trade', `Quick restock for ${def.shortName} (${boughtItems} item(s))`, -totalSpent);
+  cb?.onSfx?.('cash');
+  cb?.onToast?.(`Restocked ${boughtItems} missing input(s) for $${totalSpent.toLocaleString()}!`, 'good');
+  return true;
+}
+
+// F-032: Smart Price Alerts
+export function addPriceAlert(
+  s: GameState,
+  itemId: ResourceId,
+  condition: 'above' | 'below',
+  targetPrice: number,
+  cb?: SimCallbacks
+): PriceAlertRule {
+  if (!Array.isArray(s.priceAlerts)) s.priceAlerts = [];
+  const rule: PriceAlertRule = {
+    id: `ALT-${s.nextAlertSeq ?? 1}`,
+    itemId,
+    condition,
+    targetPrice: Math.max(0.01, round2(targetPrice)),
+    enabled: true,
+    lastTriggeredDay: 0,
+  };
+  s.nextAlertSeq = (s.nextAlertSeq ?? 1) + 1;
+  s.priceAlerts.unshift(rule);
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Price alert set: ${RESOURCES[itemId]?.name ?? itemId} ${condition} $${rule.targetPrice}.`, 'good');
+  return rule;
+}
+
+export function togglePriceAlert(s: GameState, id: string): void {
+  const a = s.priceAlerts?.find((x) => x.id === id);
+  if (a) a.enabled = !a.enabled;
+}
+
+export function deletePriceAlert(s: GameState, id: string): void {
+  if (!Array.isArray(s.priceAlerts)) return;
+  s.priceAlerts = s.priceAlerts.filter((x) => x.id !== id);
+}
+
+function evaluatePriceAlerts(s: GameState, cb?: SimCallbacks): void {
+  if (!Array.isArray(s.priceAlerts) || s.priceAlerts.length === 0) return;
+  const muted = s.settings?.qol?.priceAlertSoundMuted === true;
+  for (const a of s.priceAlerts) {
+    if (!a.enabled || a.lastTriggeredDay === s.day) continue;
+    const spot = getSpotPrice(s, a.itemId, 0);
+    const hit = a.condition === 'above' ? spot >= a.targetPrice : spot <= a.targetPrice;
+    if (hit) {
+      a.lastTriggeredDay = s.day;
+      if (!muted) cb?.onSfx?.('contract');
+      cb?.onToast?.(
+        `Price Alert: ${RESOURCES[a.itemId]?.name ?? a.itemId} is $${spot.toFixed(2)} (${a.condition} $${a.targetPrice.toFixed(2)})!`,
+        'warn'
+      );
+    }
+  }
+}
+
+// F-036: Persistent Settings & Graphics Presets
+export function updateGameSetting(
+  s: GameState,
+  path: string,
+  value: unknown,
+  cb?: SimCallbacks
+): void {
+  if (!s.settings) s.settings = createDefaultGameSettings();
+  const [section, key] = path.split('.');
+  if (!section || !key) return;
+  const bucket = (s.settings as unknown as Record<string, Record<string, unknown>>)[section];
+  if (!bucket || !(key in bucket)) return;
+  bucket[key] = value;
+  if (path === 'gfx.preset') {
+    applyGraphicsPreset(s, String(value) as 'low' | 'balanced' | 'high');
+  }
+  cb?.onSfx?.('click');
+}
+
+export function applyGraphicsPreset(s: GameState, preset: 'low' | 'balanced' | 'high'): void {
+  if (!s.settings) s.settings = createDefaultGameSettings();
+  s.settings.gfx.preset = preset;
+  if (preset === 'low') {
+    s.settings.gfx.buildingTierTextures = false;
+    s.settings.gfx.groundTileEvolution = false;
+    s.settings.gfx.constructionScaffolding = false;
+    s.settings.gfx.tierTransitionVfx = false;
+    s.settings.gfx.abundanceOverlays = true;
+    s.settings.gfx.robotSkinOverlay = false;
+    s.settings.map.trafficDensity = 'off';
+    s.settings.map.weatherAtmosphere = false;
+    s.settings.map.weatherIntensity = 0;
+  } else if (preset === 'balanced') {
+    s.settings.gfx.buildingTierTextures = true;
+    s.settings.gfx.groundTileEvolution = true;
+    s.settings.gfx.constructionScaffolding = true;
+    s.settings.gfx.tierTransitionVfx = true;
+    s.settings.gfx.abundanceOverlays = true;
+    s.settings.gfx.robotSkinOverlay = true;
+    s.settings.map.trafficDensity = 'low';
+    s.settings.map.weatherAtmosphere = true;
+    s.settings.map.weatherIntensity = 0.55;
+  } else {
+    s.settings.gfx.buildingTierTextures = true;
+    s.settings.gfx.groundTileEvolution = true;
+    s.settings.gfx.constructionScaffolding = true;
+    s.settings.gfx.tierTransitionVfx = true;
+    s.settings.gfx.abundanceOverlays = true;
+    s.settings.gfx.robotSkinOverlay = true;
+    s.settings.map.trafficDensity = 'high';
+    s.settings.map.weatherAtmosphere = true;
+    s.settings.map.weatherIntensity = 0.9;
+  }
+}
+
+export function resetGameSettings(s: GameState, cb?: SimCallbacks): void {
+  s.settings = createDefaultGameSettings();
+  cb?.onSfx?.('click');
+  cb?.onToast?.('All settings restored to defaults.', 'info');
+}
+
+// F-009: Cosmetic Drag-to-Rearrange & Campus Zone Labels (ZERO bonus)
+export function reorderPlot(s: GameState, fromIndex: number, toIndex: number, cb?: SimCallbacks): boolean {
+  if (fromIndex === toIndex) return false;
+  const a = s.plots[fromIndex];
+  const b = s.plots[toIndex];
+  if (!a || !b) return false;
+  if (fromIndex >= s.unlockedSlots || toIndex >= s.unlockedSlots) return false;
+  const swapKeys: Array<keyof PlotState> = [
+    'buildingType', 'customName', 'level', 'abundance', 'hasRobots', 'robotsInstalled',
+    'seasonalLockedLevel', 'construction', 'production', 'productionQueue', 'retail',
+    'salesOffice', 'restaurant', 'recreation',
+  ];
+  for (const k of swapKeys) {
+    const tmp = a[k];
+    (a as unknown as Record<string, unknown>)[k] = b[k];
+    (b as unknown as Record<string, unknown>)[k] = tmp;
+  }
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Rearranged Plot #${fromIndex + 1} ↔ Plot #${toIndex + 1} (cosmetic only).`, 'info');
+  return true;
+}
+
+export function setCampusZoneLabel(
+  s: GameState,
+  row: number,
+  label: string,
+  color = '#2e7bb5',
+  cb?: SimCallbacks
+): void {
+  if (!Array.isArray(s.campusZoneLabels)) s.campusZoneLabels = [];
+  const trimmed = label.trim().slice(0, 28);
+  const existing = s.campusZoneLabels.findIndex((z) => z.row === row);
+  if (!trimmed) {
+    if (existing >= 0) s.campusZoneLabels.splice(existing, 1);
+    return;
+  }
+  const entry: CampusZoneLabel = { id: `ZONE-${row}`, row, label: trimmed, color };
+  if (existing >= 0) s.campusZoneLabels[existing] = entry;
+  else s.campusZoneLabels.push(entry);
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Zone label updated: Row ${row + 1} → "${trimmed}" (cosmetic).`, 'info');
+}
+
+// CMP-079: Reposition Queue placement
+export function placeFromRepositionQueue(s: GameState, queueId: string, plotIndex: number, cb?: SimCallbacks): boolean {
+  if (!Array.isArray(s.repositionQueue)) return false;
+  const idx = s.repositionQueue.findIndex((q) => q.id === queueId);
+  if (idx < 0) return false;
+  const plot = s.plots[plotIndex];
+  if (!plot || plotIndex >= s.unlockedSlots || plot.buildingType !== null) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Choose an empty unlocked plot to place from Reposition Queue.', 'warn');
+    return false;
+  }
+  const item: RepositionQueueItem = s.repositionQueue.splice(idx, 1)[0];
+  plot.buildingType = item.buildingType;
+  plot.level = item.level;
+  plot.abundance = item.abundance;
+  plot.hasRobots = false;
+  plot.robotsInstalled = false;
+  plot.construction = null;
+  plot.production = null;
+  plot.retail = null;
+  cb?.onSfx?.('build');
+  cb?.onToast?.(`Placed ${BUILDINGS[item.buildingType]?.name ?? item.buildingType} Lv.${item.level} on Plot #${plotIndex + 1}!`, 'good');
+  return true;
+}
+
+// F-033: Side-by-Side Accounting Diff
+export function getAccountingDiff(s: GameState, mode: 'today_vs_yesterday' | 'today_vs_7d' | 'by_stream'): {
+  rows: Array<{ label: string; current: number; reference: number; delta: number }>;
+} {
+  const cur = s.accounting;
+  const y = s.accountingYesterday;
+  const last7 = (s.statementHistory ?? []).slice(-7);
+  const avg = (fn: (l: DailyStatementSnapshot) => number) =>
+    last7.length > 0 ? round2(last7.reduce((a, b) => a + fn(b), 0) / last7.length) : 0;
+
+  if (mode === 'by_stream') {
+    return {
+      rows: [
+        { label: 'Retail Revenue', current: cur.retailRevenue, reference: y.retailRevenue, delta: round2(cur.retailRevenue - y.retailRevenue) },
+        { label: 'B2B Contracts', current: cur.contractRevenue, reference: y.contractRevenue, delta: round2(cur.contractRevenue - y.contractRevenue) },
+        { label: 'Exchange Sales', current: cur.exchangeRevenue, reference: y.exchangeRevenue, delta: round2(cur.exchangeRevenue - y.exchangeRevenue) },
+        { label: 'Cost of Goods (COGS)', current: -cur.cogs, reference: -y.cogs, delta: round2(y.cogs - cur.cogs) },
+        { label: 'Wages & AO/Interest', current: -(cur.wagesExpense + cur.upkeepAndBondInterest), reference: -(y.wagesExpense + y.upkeepAndBondInterest), delta: round2((y.wagesExpense + y.upkeepAndBondInterest) - (cur.wagesExpense + cur.upkeepAndBondInterest)) },
+        { label: 'Market Fees & Transport', current: -(cur.marketFees + cur.transportCosts), reference: -(y.marketFees + y.transportCosts), delta: round2((y.marketFees + y.transportCosts) - (cur.marketFees + cur.transportCosts)) },
+      ],
+    };
+  }
+  const curRev = cur.retailRevenue + cur.contractRevenue + cur.exchangeRevenue;
+  const curExp = cur.cogs + cur.wagesExpense + cur.upkeepAndBondInterest + cur.executiveSalaries + cur.marketFees + cur.transportCosts + cur.constructionLoss;
+  const refRev = mode === 'today_vs_7d'
+    ? avg((d) => d.ledger.retailRevenue + d.ledger.contractRevenue + d.ledger.exchangeRevenue)
+    : y.retailRevenue + y.contractRevenue + y.exchangeRevenue;
+  const refExp = mode === 'today_vs_7d'
+    ? avg((d) => d.ledger.cogs + d.ledger.wagesExpense + d.ledger.upkeepAndBondInterest + d.ledger.executiveSalaries + d.ledger.marketFees + d.ledger.transportCosts + d.ledger.constructionLoss)
+    : y.cogs + y.wagesExpense + y.upkeepAndBondInterest + y.executiveSalaries + y.marketFees + y.transportCosts + y.constructionLoss;
+  return {
+    rows: [
+      { label: 'Total Revenue', current: round2(curRev), reference: round2(refRev), delta: round2(curRev - refRev) },
+      { label: 'Total Expenses', current: round2(curExp), reference: round2(refExp), delta: round2(refExp - curExp) },
+      { label: 'Net Operating Profit', current: round2(curRev - curExp), reference: round2(refRev - refExp), delta: round2((curRev - curExp) - (refRev - refExp)) },
+      { label: 'Retail Stream', current: round2(cur.retailRevenue), reference: round2(y.retailRevenue), delta: round2(cur.retailRevenue - y.retailRevenue) },
+      { label: 'B2B Contracts', current: round2(cur.contractRevenue), reference: round2(y.contractRevenue), delta: round2(cur.contractRevenue - y.contractRevenue) },
+      { label: 'Exchange Gross', current: round2(cur.exchangeRevenue), reference: round2(y.exchangeRevenue), delta: round2(cur.exchangeRevenue - y.exchangeRevenue) },
+    ],
+  };
+}
+
+// F-012: Milestone Statues & Trophy Props
+export function getMilestoneStatues(s: GameState): Array<{ id: string; label: string; icon: string; unlocked: boolean }> {
+  const cv = getCompanyValue(s);
+  return [
+    { id: 'st_1m', label: '$1M Value Obelisk', icon: '🏛️', unlocked: cv >= 1_000_000 },
+    { id: 'st_5m', label: '$5M Golden Spire', icon: '🗼', unlocked: cv >= 5_000_000 },
+    { id: 'st_lvl15', label: 'Lv.15 Founder Bust', icon: '🗿', unlocked: s.playerLevel >= 15 },
+    { id: 'st_rocket', label: 'Orbital Launch Monument', icon: '🚀', unlocked: (s.totalRocketsLaunched ?? 0) >= 1 },
+    { id: 'st_ab', label: 'Rich Vein Emblem (95%+)', icon: '💎', unlocked: (s.maxAbundanceRolled ?? 0) >= 95 },
+    { id: 'st_ctr', label: 'Trade Guild Arch (50+ CTR)', icon: '⚖️', unlocked: (s.totalContractsCompleted ?? 0) >= 50 },
+  ];
+}

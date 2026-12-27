@@ -99,6 +99,8 @@ export interface ConstructionJob {
   hoursElapsed: number;
   costUsd: number;
   refValueLoss: number;
+  inflationCost?: number;
+  scrapValueLoss?: number;
 }
 
 export interface ProductionOrder {
@@ -319,9 +321,11 @@ export interface ExchangeOrder {
   unitPrice: number;
   feePaid: number;
   transportReserved: number;
+  transportUnitCostBasis?: number;
   createdTotalHours: number;
+  expiresAtTotalHours?: number;
   feeRefundableAtTotalHours: number;
-  status: 'OPEN' | 'CANCELLED' | 'FILLED';
+  status: 'OPEN' | 'CANCELLED' | 'FILLED' | 'RETURNED';
 }
 
 export type CreditRating =
@@ -446,6 +450,23 @@ export interface BuildingAuction {
   isPlayerListing?: boolean;
   playerPlotIndex?: number;
   startingBidUsd?: number;
+  isSealedBid?: boolean;
+  playerSealedBidUsd?: number;
+  mySealedBidUsd?: number;
+  bidCount?: number;
+  aiSealedBids?: Array<{ bidder: string; amount: number } | number>;
+  feeRate?: number; // 0.20 (20% seller fee)
+}
+
+export interface RepositionQueueItem {
+  id: string;
+  buildingType: BuildingType;
+  level: number;
+  abundance?: number | null;
+  customName?: string | null;
+  addedDay?: number;
+  acquiredDay?: number;
+  source: string;
 }
 
 export interface ContractTemplate {
@@ -476,6 +497,10 @@ export interface OfflineSummary {
   economyPhaseChanged?: boolean;
   aiWakeupsTriggered?: number;
   aiTriggeredCompanies?: string[];
+  auctionsSettled?: number;
+  eventsTriggered?: number | string[];
+  standingOrdersFilled?: number;
+  iceCreamDecayed?: number;
 }
 
 export interface ExecCompetingOffer {
@@ -484,6 +509,184 @@ export interface ExecCompetingOffer {
   rivalName: string;
   offerSalary: number;
   expiresInHours: number;
+  expiresDay?: number;
+  totalHours?: number;
+  trainingReimbursementUsd?: number;
+}
+
+export interface ActiveDisruptionEvent {
+  id: string;
+  templateId?: string;
+  kind?: 'port_strike' | 'copper_shortage' | 'holiday_rush' | 'heatwave';
+  title: string;
+  summary?: string;
+  description?: string;
+  tone?: 'good' | 'warn' | 'bad' | 'info';
+  affectedCategory?: string;
+  priceMult?: number;
+  prodSpeedMult?: number;
+  retailSpeedMult?: number;
+  transportMult?: number;
+  severity?: number;
+  startedDay?: number;
+  startedTotalHours: number;
+  endsTotalHours: number;
+}
+
+export interface StandingOrder {
+  id: string;
+  partnerId: string;
+  direction: ContractDirection;
+  itemId: ResourceId;
+  quality: number;
+  dailyQty: number;
+  unitPrice: number;
+  enabled: boolean;
+  lastExecutedDay: number;
+  missedCount: number;
+  createdDay: number;
+  qtyPerDay?: number;
+  priceMode?: 'fixed' | 'market_discount';
+  fixedPrice?: number;
+  discountPct?: number;
+  penaltyPct?: number;
+  active?: boolean;
+  lastRunDay?: number;
+  fillsCount?: number;
+  missesCount?: number;
+}
+
+export interface TimelineSnapshot {
+  day: number;
+  hour?: number;
+  totalHours: number;
+  cv?: number;
+  companyValue: number;
+  cash: number;
+  buildingValue: number;
+  inventoryValue: number;
+  dailyProfit: number;
+  economyPhase: EconomyPhase;
+  level: number;
+  buildingsCount?: number;
+  plots?: Array<{
+    index: number;
+    buildingType: BuildingType | null;
+    level: number;
+    tier: number;
+  }>;
+}
+
+export interface PriceAlertRule {
+  id: string;
+  itemId: ResourceId;
+  condition: 'above' | 'below';
+  targetPrice: number;
+  enabled: boolean;
+  lastTriggeredDay: number;
+  quality?: number;
+  operator?: 'lte' | 'gte';
+  lastTriggeredMs?: number;
+  label?: string;
+}
+
+export interface CampusZoneLabel {
+  id: string;
+  row: number;
+  label: string;
+  color: string;
+}
+
+export type GraphicsQualityPreset = 'low' | 'balanced' | 'high';
+export type DayNightMode = 'auto' | 'day' | 'night' | 'auto_utc' | 'always_day' | 'always_night' | 'off';
+export type TrafficDensity = 'off' | 'low' | 'medium' | 'high';
+export type DisruptionFrequency = 'off' | 'rare' | 'normal' | 'high' | 'frequent';
+export type RestockSourcePriority = 'exchange_first' | 'cheapest' | 'exchange' | 'contracts';
+export type AccountingDiffMode = 'today_vs_yesterday' | 'today_vs_7d' | 'avg_7d' | 'by_stream';
+export type OfflineBriefingMin = number;
+export type SimCalcPriceSource = 'live' | 'base' | 'warehouse_avg' | 'custom';
+
+export interface GameSettings {
+  gfx: {
+    preset: GraphicsQualityPreset;
+    buildingTierTextures: boolean;
+    groundTileEvolution: boolean;
+    constructionScaffolding: boolean;
+    tierTransitionVfx: boolean;
+    abundanceOverlays: boolean;
+    robotSkinOverlay: boolean;
+    qualityPreset?: GraphicsQualityPreset;
+  };
+  map: {
+    dayNightMode: DayNightMode;
+    trafficDensity: TrafficDensity;
+    weatherAtmosphere: boolean;
+    weatherIntensity: number; // 0..1
+    allowDragRearrange: boolean;
+    showZoneLabels: boolean;
+    inspectorMicroViews: boolean;
+    showMilestoneStatues: boolean;
+  };
+  gameplay: {
+    disruptionFrequency: DisruptionFrequency;
+    standingOrdersAutoRenew: boolean;
+    restockSourcePriority: RestockSourcePriority;
+    accountingDiffDefaultMode: AccountingDiffMode;
+  };
+  timeline: {
+    recordingEnabled: boolean;
+    snapshotIntervalHours: number;
+    maxSnapshots: number; // 30..365
+  };
+  qol: {
+    eventPopupsEnabled: boolean;
+    offlineBriefingEnabled: boolean;
+    offlineBriefingMinMinutes: OfflineBriefingMin;
+    keyboardShortcutsEnabled: boolean;
+    priceAlertSoundMuted: boolean;
+    priceAlertsEnabled: boolean;
+    restockSourcePriority?: RestockSourcePriority;
+    restockConfirmAboveUsd?: number;
+    smartAlertsEnabled?: boolean;
+    smartAlertSound?: boolean;
+    accountingDiffDefaultMode?: AccountingDiffMode;
+  };
+  sim: {
+    defaultPriceSource: SimCalcPriceSource;
+    defaultIncludeTransport: boolean;
+    persistLastScenario: boolean;
+    disruptionsEnabled?: boolean;
+    disruptionFrequency?: DisruptionFrequency;
+    disruptionSeverity?: number;
+    standingOrdersEnabled?: boolean;
+    standingOrderAutoPayPenalty?: boolean;
+  };
+  simcalc?: {
+    defaultPriceSource: SimCalcPriceSource;
+    includeAoDefault: boolean;
+    autoSaveLastScenario: boolean;
+  };
+}
+
+export interface SimCalcScenarioSave {
+  id?: string;
+  module?: string;
+  name?: string;
+  payload?: unknown;
+  savedAtDay?: number;
+  activeModule?: 'SIM-01' | 'SIM-02' | 'SIM-03' | 'SIM-04' | 'SIM-05' | 'SIM-06' | 'SIM-07';
+  targetItemId?: ResourceId;
+  productId?: ResourceId;
+  quality?: number;
+  qty?: number;
+  buildingType?: BuildingType;
+  startLevel?: number;
+  targetLevel?: number;
+  buildingCount?: number;
+  robots?: boolean;
+  phase?: EconomyPhase;
+  priceSource?: SimCalcPriceSource;
+  makeSet?: Record<string, boolean>;
 }
 
 export interface GovernmentOrder {
@@ -596,11 +799,13 @@ export type TabId =
   | 'hq'
   | 'contracts'
   | 'executives'
+  | 'simulator'
   | 'encyclopedia'
   | 'library'
   | 'auctions'
   | 'profile'
   | 'chat'
+  | 'settings'
   | 'ai_lab';
 
 export type HqSubTab =
@@ -706,6 +911,29 @@ export interface GameState {
   contractTemplates?: ContractTemplate[];
   pendingOfflineSummary?: OfflineSummary | null;
   execCompetingOffer?: ExecCompetingOffer | null;
+  // v5 Full Database Spec fields (all optional-safe on hydrate)
+  settings?: GameSettings;
+  activeDisruption?: ActiveDisruptionEvent | null;
+  nextDisruptionTotalHours?: number;
+  standingOrders?: StandingOrder[];
+  timelineSnapshots?: TimelineSnapshot[];
+  lastTimelineSnapshotHours?: number;
+  priceAlerts?: PriceAlertRule[];
+  nextAlertSeq?: number;
+  campusZoneLabels?: CampusZoneLabel[];
+  repositionQueue?: RepositionQueueItem[];
+  simBoostCashDay?: number;
+  simBoostCashToday?: number;
+  lastIceCreamDecayHours?: number;
+  simcalcLastScenario?: SimCalcScenarioSave;
+  simSavedScenarios?: SimCalcScenarioSave[];
+  execTrainingTimestamps?: Record<string, number[]>; // timestamps in days for 6-week (42d) reimbursement
+  extraAuctionSlotsUsed?: number;
+  govOrderForfeitedDeposits?: number;
+  retailXpAccumHours?: number;
+  prodXpAccumHours?: number;
+  rdXpAccumHours?: number;
+  evaScore?: number;
 }
 
 export interface GameHandle {

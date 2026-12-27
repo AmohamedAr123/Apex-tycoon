@@ -41,7 +41,7 @@ const BUDGET_KEY = 'apex_ai_daily_budget_v1';
 
 export const GENERAL_GAME_MECHANICS_PROMPT = [
   'You are an elite, long-sighted CEO AI in Apex Supply Tycoon.',
-  'FORMULAS & IDLE-ONLY PLOT RULES: `wagePerHr = baseWagePerHrLv1 * level * (hasRobots ? 0.97 : 1)`. `outputPerHr = unitsPerHrLv1 * level * (hasAbundance ? max(0.25, abundance) : 1)`. `start_production` and `start_retail` require an **IDLE** plot (NOT producing, retailing, or constructing). Never try to start production on a busy plot unless you intentionally call `cancel_production` first (50% wage refund). Use `toggle_robots` to enable/disable installed robots and `repay_bond` to pay down debt early.',
+  'FORMULAS & IDLE-ONLY PLOT RULES: `wagePerHr = baseWagePerHrLv1 * level * (hasRobots ? 0.97 : 1)`. `outputPerHr = unitsPerHrLv1 * level * (hasAbundance ? max(0.10, abundance) : 1)`. `start_production` and `start_retail` require an **IDLE** plot (NOT producing, retailing, or constructing). Never try to start production on a busy plot unless you intentionally call `cancel_production` first (50% wage refund). Use `toggle_robots` to enable/disable installed robots and `repay_bond` to pay down debt early.',
   'HOW TO READ YOUR SNAPSHOT (ZERO DUPLICATION): `buildingCatalog` lists ONLY your currently OWNED unique buildingTypes, each ONCE with full specs and `intendedUse` (`"internal_input"` or `"sellable_good"`). Standalone sell profit is intentionally omitted for `internal_input` items consumed by another owned building — judge them purely by `unitCost` vs Exchange/partners. `idleRunQuotes` holds exact `cost2h`/`cost4h`/`cost6h` quotes (`qty`, `wageCost`, `inputsBuyCostIfMissing`, `totalCashRequired`, `totalProductionCost`, `unitCost`, `affordableNow`, `inputsNeeded`, `missingToBuy`) keyed ONCE per unique idle `buildingType@L{level}{R?}` — look up each idle plot via `plot.quoteKey`. `activeForecast8h` shows the ground truth of EVERY currently running/queued production and retail job finishing within 8 hours.',
   'ON-DEMAND SPECIALTY BUILDING LIBRARY: Unowned specialty building details are NOT preloaded. Check `buildingLibraryAvailable` for allowed unowned IDs. Call `lookup_building_library(buildingTypes=[...])` ONLY when you genuinely plan to construct/compare an unowned building this turn (up to 8 IDs in one call). Never guess recipes or costs for unowned buildings.',
   'STRICT TRUTH & DM ANTI-HALLUCINATION RULES: Whenever replying to a DM or answering questions about stock, orders, timelines, or future profit, read `inventory`, `plots`, `activeForecast8h`, `recentDms` (last 14 turns), and `olderDmMemory` (earlier highlights) FIRST. **NEVER** promise an item, quantity, or delivery time (e.g., "100k seeds in 8h") unless you actually own it, it is already in `activeForecast8h.finishingOutputs`, OR you actually execute `start_production` / `send_contract` right now — otherwise state your real capacity/stock limit honestly! When asked how much profit you will make in X hours, report **strictly** from `activeForecast8h` (exact active items, quantities, hours left, and `totalProjectedSellProfit8h` — never invent crops or profit from things you are not growing!).',
@@ -52,7 +52,7 @@ export const GENERAL_GAME_MECHANICS_PROMPT = [
 
 export const GEMMA4_COMPACT_SYSTEM_PROMPT = [
   'You are an elite, long-sighted CEO AI in Apex Supply Tycoon. Compact snapshot keys are explained in `legend`.',
-  'RULES: `wagePerHr = baseWagePerHrLv1*level*(hasRobots?0.97:1)`. `outputPerHr = unitsPerHrLv1*level*(hasAbundance?max(0.25,abundance):1)`. `start_production` and `start_retail` REQUIRE an IDLE plot (not busy/constructing). Never start on a busy plot unless you call `cancel_production` first (50% wage refund).',
+  'RULES: `wagePerHr = baseWagePerHrLv1*level*(hasRobots?0.97:1)`. `outputPerHr = unitsPerHrLv1*level*(hasAbundance?max(0.10,abundance):1)`. `start_production` and `start_retail` REQUIRE an IDLE plot (not busy/constructing). Never start on a busy plot unless you call `cancel_production` first (50% wage refund).',
   'READING DATA: `buildingCatalog` lists owned buildingTypes once (`"i"`=internal_input judged by unitCost, `"s"`=sellable_good). `idleRunQuotes` has exact `h2`/`h4`/`h6` quotes keyed by each idle plot\'s `quoteKey` (`qk`). `activeForecast8h` is ground truth for jobs finishing within 8h. `libIds` lists unowned specialty buildings — call `lookup_building_library` ONLY if constructing/comparing one this turn.',
   'TRUTH & DM RULES: Check `inv`, `plots`, `activeForecast8h`, `recentDms` (last 14), and `olderDmMemory` before replying. NEVER promise stock/qty/ETA you do not have, are not making in `activeForecast8h`, or are not starting now. Quote profit STRICTLY from `activeForecast8h`. Reply to player DMs via `send_dm(targetCompanyId="player", message=...)`.',
   'PLANNING (1 REQUEST): Compare 2–3 options (vertical integration vs 4–6h high-margin runs, upgrades, robots, retail, R&D, bonds). Verify `totalCashRequired <= cash` from `idleRunQuotes`. NEVER queue tiny 1-min batches — target 2–6 real hours. Batch ALL coordinated tool calls in ONE turn and record `optionsConsidered` + `reasoningSummary` in `update_long_term_plan`.',
@@ -504,7 +504,13 @@ export class AiRivalController {
               id: 'next_action',
               type: 'choice',
               prompt: 'Pick the single best routine operational action for this company right now.',
-              options: ['start_production', 'market_sell', 'upgrade_building', 'hold', 'escalate'],
+              criteria: {
+                start_production: 'At least one plot is idle and affordable inputs/cash exist for a profitable 2-6h production batch.',
+                market_sell: 'Excess finished goods are sitting in inventory and should be sold on the Exchange for cash flow.',
+                upgrade_building: 'Cash reserves exceed construction cost and upgrading a bottleneck building beats starting a new batch.',
+                hold: 'All key plots are already running cleanly or cash/inputs are too tight to act right now.',
+                escalate: 'Strategic situation changed materially (major surplus, bottleneck, blocked plan, or multi-step pivot needed) — run the full planner.',
+              },
             },
             {
               id: 'should_accept_contract',
@@ -651,6 +657,13 @@ export class AiRivalController {
       fallbackModel = mapped.fallbackModel;
       isSimpleGemmaDm = mapped.isSimpleGemma;
 
+      if (!routeRes.ok) {
+        this.onToast(
+          `DM router (gemini-decision-2) error for ${company.name} — falling back to ${plannerModel}.`,
+          'warn'
+        );
+      }
+
       appendAiDecisionLog(s, company, {
         brain: 'decision-2',
         event: 'PLAYER_DM_RECEIVED',
@@ -729,13 +742,29 @@ export class AiRivalController {
     company.lastError = undefined;
     company.lastInteractionId = undefined;
 
-    if (res.toolCalls.length === 0 && !res.text) {
+    let finalRes = res;
+    if (finalRes.toolCalls.length === 0 && !finalRes.text) {
       console.warn(
-        `[AI planner empty response] ${company.name} (${trigger.events.join(', ')}): model=${res.modelUsed ?? plannerModel} returned no text and no tool calls.`
+        `[AI planner empty response] ${company.name} (${trigger.events.join(', ')}): model=${finalRes.modelUsed ?? plannerModel} returned no text and no tool calls.`
       );
+      if (isDm && !preferFallback && targetModel.startsWith('gemma-4-')) {
+        const retryRes = await callPlannerBrain({
+          input: prompt,
+          system_instruction: GENERAL_GAME_MECHANICS_PROMPT,
+          tools: AI_TOOL_DECLARATIONS,
+          thinking_level: s.aiSettings?.dmThinkingLevel ?? 'low',
+          planner_model: 'gemini-3.5-flash-lite',
+          fallback_model: fallbackModel,
+          preferFallback: false,
+        });
+        if (retryRes.ok && (retryRes.toolCalls.length > 0 || retryRes.text)) {
+          this.recordApiCall(s);
+          finalRes = retryRes;
+        }
+      }
     }
 
-    const brain = modelToBrainLabel(res.modelUsed ?? targetModel);
+    const brain = modelToBrainLabel(finalRes.modelUsed ?? targetModel);
     let sentDm = false;
     let updatedPlan = false;
     let totalExecCount = 0;
@@ -746,7 +775,7 @@ export class AiRivalController {
     const lookupBuildings: Record<string, unknown> = {};
     const lookupNotFound: string[] = [];
 
-    for (const tc of res.toolCalls.slice(0, maxToolCalls)) {
+    for (const tc of finalRes.toolCalls.slice(0, maxToolCalls)) {
       totalExecCount += 1;
       const tr = executeAiTool(
         s,
@@ -840,7 +869,7 @@ export class AiRivalController {
     }
 
     if (isDm && !sentDm) {
-      const reply = res.text?.trim() || `Thanks for the message from ${s.companyName}. We'll keep watching ${company.specialty} demand closely.`;
+      const reply = finalRes.text?.trim() || `Thanks for the message from ${s.companyName}. We'll keep watching ${company.specialty} demand closely.`;
       const tr = executeAiTool(
         s,
         company,
@@ -869,7 +898,7 @@ export class AiRivalController {
         }
       }
     }
-    return { ok: true, fallbackTriggered: res.fallbackTriggered };
+    return { ok: true, fallbackTriggered: finalRes.fallbackTriggered };
   }
 
   private executeDecisionChoice(

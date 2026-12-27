@@ -228,9 +228,11 @@ export function renderLibraryTab(s: GameState, draft: UiDraft): string {
       <div class="panel">
         <div class="panel-header">
           <div>
-            <span class="q-badge">${esc(openGuide.category)}</span>
+            <span class="q-badge">${esc(openGuide.articleId)}</span>
+            <span class="q-badge" style="margin-left:4px;">${esc(openGuide.category)}</span>
             <div class="panel-title" style="margin-top:4px;">${esc(openGuide.title)}</div>
             <div class="panel-sub">${esc(openGuide.summary)}</div>
+            ${openGuide.sourceUrl ? `<div class="tiny muted" style="margin-top:4px;">Verified source: <span class="mono">${esc(openGuide.sourceUrl)}</span></div>` : ''}
           </div>
           <button class="btn btn-sm" data-action="select-library-guide" data-guide="index">← Back to Library</button>
         </div>
@@ -251,20 +253,29 @@ export function renderLibraryTab(s: GameState, draft: UiDraft): string {
     `;
   }
 
-  // Sim Companies-style categorized Library Directory rows (Screenshots 8 & 9)
+  // Categorized Library Hub displaying all 15 verified articles (WIKI-001 through WIKI-015)
   const grouped = new Map<string, typeof LIBRARY_GUIDES>();
   for (const g of LIBRARY_GUIDES) {
-    const bucket = g.category === 'Getting Started' ? 'Getting Started' : g.category === 'Reference' ? 'Features' : 'Mechanics';
-    const list = grouped.get(bucket) ?? [];
+    const list = grouped.get(g.category) ?? [];
     list.push(g);
-    grouped.set(bucket, list);
+    grouped.set(g.category, list);
   }
+  const catOrder = Array.from(grouped.keys());
 
   return `
     <div style="max-width:780px;margin:0 auto;" data-scroll-id="library-body">
-      <div style="text-align:center;font-family:var(--font-heading);font-size:20px;font-weight:700;letter-spacing:0.04em;margin-bottom:6px;">LIBRARY</div>
-      ${['Getting Started', 'Features', 'Mechanics']
-        .filter((cat) => grouped.has(cat))
+      <div style="text-align:center;font-family:var(--font-heading);font-size:20px;font-weight:700;letter-spacing:0.04em;margin-bottom:6px;">LIBRARY (${LIBRARY_GUIDES.length} Articles)</div>
+      <div class="simco-lib-group" style="margin-bottom:10px;">
+        <button class="simco-lib-row" data-action="select-library-guide" data-guide="archive">
+          <span>🗞️</span>
+          <div>
+            <div style="font-weight:700;">Company Times Archive (${(s.newspaperArchive ?? []).length} issues)</div>
+            <div class="muted" style="font-size:12px;">Economy phase bulletins and real-time market notes</div>
+          </div>
+          <span class="chev">›</span>
+        </button>
+      </div>
+      ${catOrder
         .map(
           (cat) => `
         <div class="simco-lib-cat">${esc(cat)}</div>
@@ -275,25 +286,13 @@ export function renderLibraryTab(s: GameState, draft: UiDraft): string {
             <button class="simco-lib-row" data-action="select-library-guide" data-guide="${g.id}">
               <span>📰</span>
               <div>
-                <div style="font-weight:700;">${esc(g.title)}</div>
+                <div style="font-weight:700;"><span class="q-badge" style="margin-right:6px;">${esc(g.articleId)}</span>${esc(g.title)}</div>
                 <div class="muted" style="font-size:12px;">${esc(g.summary)}</div>
               </div>
               <span class="chev">›</span>
             </button>`
             )
             .join('')}
-          ${
-            cat === 'Features'
-              ? `<button class="simco-lib-row" data-action="select-library-guide" data-guide="archive">
-                  <span>🗞️</span>
-                  <div>
-                    <div style="font-weight:700;">Company Times Archive (${(s.newspaperArchive ?? []).length} issues)</div>
-                    <div class="muted" style="font-size:12px;">Economy phase bulletins and real-time market notes</div>
-                  </div>
-                  <span class="chev">›</span>
-                </button>`
-              : ''
-          }
         </div>`
         )
         .join('')}
@@ -565,18 +564,15 @@ export function renderAuctionsTab(s: GameState): string {
                         </div>
                         <div class="tiny muted">${esc(auc.notes ?? '')}</div>
                         <div style="display:flex;justify-content:space-between;font-size:12px;">
-                          <span>Current Bid: <b class="mono">${money(auc.currentBidUsd)}</b></span>
-                          <span class="tiny">${auc.playerIsHighest ? '<span class="tag good">YOU LEAD</span>' : (() => {
-                            const hp = resolvePartnerByName(auc.highestBidder);
-                            return hp ? `<button class="wiki-link" style="font-size:11px;" data-action="view-company" data-partner="${esc(hp.id)}">${esc(auc.highestBidder)}</button>` : esc(auc.highestBidder);
-                          })()}</span>
+                          <span>Guide Start: <b class="mono">${money(auc.currentBidUsd)}</b></span>
+                          <span class="tiny">${auc.playerSealedBidUsd ? `<span class="tag good">YOUR SEALED BID: ${money(auc.playerSealedBidUsd)}</span>` : `<span class="tag blue">SEALED VICKREY · 24H</span>`}</span>
                         </div>
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                           ${
                             auc.isPlayerListing
-                              ? `<span class="tag blue">YOUR LISTING · Highest: ${esc(auc.highestBidder)}</span>`
-                              : `<button class="btn tiny primary" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}">Bid ${money(nextMinBid)}</button>
-                                 <button class="btn tiny" data-action="buyout-auction" data-auction="${esc(auc.id)}">Buy Now ${money(auc.buyNowUsd)}</button>`
+                              ? `<span class="tag blue">YOUR LISTING · 20% seller fee · Highest: ${esc(auc.highestBidder)}</span>`
+                              : `<input class="form-control" style="max-width:130px;height:28px;font-size:12px;" type="number" id="sealed-bid-${esc(auc.id)}" value="${auc.playerSealedBidUsd ?? nextMinBid}" step="500">
+                                 <button class="btn tiny primary" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}" data-input="sealed-bid-${esc(auc.id)}">Submit Sealed Bid</button>`
                           }
                         </div>
                       </div>`;
@@ -585,6 +581,25 @@ export function renderAuctionsTab(s: GameState): string {
                 </div>`
           }
         </div>
+
+        ${(s.repositionQueue?.length ?? 0) > 0 ? `
+        <div class="wiki-section">
+          <div class="wiki-section-title">Reposition Queue (${s.repositionQueue?.length ?? 0}/35)</div>
+          <div class="wiki-grid-2">
+            ${(s.repositionQueue ?? []).map((item) => {
+              const emptyPlot = s.plots.find((p, i) => i < s.unlockedSlots && p.buildingType === null);
+              return `<div class="ach-card" style="display:flex;justify-content:space-between;align-items:center;">
+                <div>
+                  <b>${esc(BUILDINGS[item.buildingType]?.name ?? item.buildingType)} · Lv.${item.level}</b>
+                  <div class="tiny muted">${esc(item.source)} · Day ${item.acquiredDay}${typeof item.abundance === 'number' ? ` · ${(item.abundance * 100).toFixed(1)}% ab.` : ''}</div>
+                </div>
+                ${emptyPlot
+                  ? `<button class="btn tiny primary" data-action="place-reposition" data-queue-id="${esc(item.id)}" data-plot="${emptyPlot.index}">Place on #${emptyPlot.index + 1}</button>`
+                  : `<span class="tiny muted">Need empty plot</span>`}
+              </div>`;
+            }).join('')}
+          </div>
+        </div>` : ''}
 
         <div class="wiki-section">
           <div class="wiki-section-title">Government Procurement Orders (${openGov.length} Open)</div>

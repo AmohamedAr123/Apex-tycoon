@@ -386,7 +386,9 @@ app.post('/api/ai/plan', async (req, res) => {
     if (!baseParams.previous_interaction_id) {
       payload.store = false;
     }
-    if (model !== 'gemini-2.5-flash' && !model.startsWith('gemma-4-')) {
+    if (model.startsWith('gemma-4-')) {
+      payload.generation_config = { thinking_level: level === 'minimal' ? 'minimal' : 'high' };
+    } else if (model !== 'gemini-2.5-flash') {
       payload.generation_config = includeSummaries
         ? { thinking_level: level, thinking_summaries: 'auto' }
         : { thinking_level: level };
@@ -414,16 +416,24 @@ app.post('/api/ai/plan', async (req, res) => {
       }
     }
     const modelUnavailable = details.status === 404 || /no longer available|not found/i.test(details.message);
-    if (!preferFallback && requestedFallback !== primary && (isQuotaError(err, details.message) || modelUnavailable)) {
-      const fallbackPayload = buildPlanPayload(requestedFallback);
+    const gemmaTransientFailure =
+      primary.startsWith('gemma-4-') &&
+      (details.status === 400 || details.status === 500 || details.status === 503);
+    if (
+      !preferFallback &&
+      requestedFallback !== primary &&
+      (isQuotaError(err, details.message) || modelUnavailable || gemmaTransientFailure)
+    ) {
+      const fallbackModelToUse = gemmaTransientFailure ? PLANNER_MODEL : requestedFallback;
+      const fallbackPayload = buildPlanPayload(fallbackModelToUse);
       try {
         const interaction = await clients.standard.interactions.create(fallbackPayload);
-        res.json({ ok: true, modelUsed: requestedFallback, fallbackTriggered: true, interaction });
+        res.json({ ok: true, modelUsed: fallbackModelToUse, fallbackTriggered: true, interaction });
         return;
       } catch (fallbackErr) {
         const fbDetails = await extractSdkErrorDetails(fallbackErr);
         console.error('[AI planner fallback error]', {
-          model: requestedFallback,
+          model: fallbackModelToUse,
           status: fbDetails.status,
           message: fbDetails.message,
           payloadKeys: Object.keys(fallbackPayload),

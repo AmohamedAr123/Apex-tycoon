@@ -2,23 +2,33 @@ import {
   AVERAGE_SALARY,
   BASE_PATENT_PROBABILITY,
   BASE_ROBOT_COST,
+  BOND_INCREMENT_USD,
+  BOND_MATURITY_DAYS,
+  BOND_MAX_RATE_PCT,
+  BOND_MIN_RATE_PCT,
   BUILDINGS,
+  CREDIT_RATINGS,
+  EXEC_MAX_TRAININGS,
   EXEC_SCIENCE_PATENT_PROB_PER_POINT,
+  EXEC_TRAINING_COST_USD,
+  EXEC_TRAINING_HOURS,
   MATERIALS_PER_COST_UNIT,
   NON_EXCHANGEABLE_ITEMS,
+  PATENTS_PER_QUALITY,
   REF_PRICES_Q0,
   RESOURCES,
   createExecutiveCandidate,
   getRequiredResearchItem,
-  researchCostForQuality,
 } from '../data/catalog';
 import {
   fulfillContractSale,
+  getConstructionBreakdown,
   getMaxQueueHours,
   getQualityOrderBook,
   getSpotPrice,
   getTransportCost,
   incrementOfflineAiActionCount,
+  rollGaussianAbundance,
 } from '../sim/engine';
 import type { ExecutiveRole, GameState, InventoryLot, ResourceId } from '../types';
 import { computeOwnedInputUsageMap, lookupBuildingLibraryEntries } from './buildingLibrary';
@@ -571,8 +581,9 @@ export function executeAiTool(
       if (bType === 'bank' && company.plots.some((p) => p.buildingType === 'bank')) {
         return { ok: false, reason: 'Only 1 Bank allowed per campus.' };
       }
-      const cu = Math.max(1, def.constructionUnits ?? 4);
-      const cost = Math.round(cu * 3450 * 0.9);
+      const bd = getConstructionBreakdown(s, bType, 1);
+      const cu = bd.costUnits;
+      const cost = Math.round(bd.marketCostUsd);
       if (buyMissing) {
         if (company.cash < cost) return { ok: false, reason: `Need $${cost.toLocaleString()} cash to construct ${def.name}.` };
         company.cash = round2(company.cash - cost);
@@ -587,7 +598,8 @@ export function executeAiTool(
       }
       plot.buildingType = bType;
       plot.level = 1;
-      plot.abundance = def.hasAbundance ? round2(0.45 + Math.random() * 0.5) : null;
+      // CMP-052: Reuse Gaussian abundance generator
+      plot.abundance = def.hasAbundance ? rollGaussianAbundance() : null;
       plot.construction = {
         kind: 'building',
         targetLevel: 1,
@@ -607,16 +619,22 @@ export function executeAiTool(
       if (plot.construction || plot.production || plot.retail) return { ok: false, reason: 'Building is busy.' };
       const def = BUILDINGS[plot.buildingType];
       const nextLv = plot.level + 1;
-      const cost = Math.round(Math.max(1, def.constructionUnits ?? 4) * 3450 * Math.pow(nextLv, 1.05));
+      if (def.maxLevel && nextLv > def.maxLevel) {
+        return { ok: false, reason: `${def.name} is already at max level Lv.${def.maxLevel}.` };
+      }
+      // CMP-053: Use mult = nextLv <= 2 ? 1 : nextLv - 1 for cost and duration
+      const mult = nextLv <= 2 ? 1 : nextLv - 1;
+      const bd = getConstructionBreakdown(s, plot.buildingType, nextLv);
+      const cost = Math.round(bd.marketCostUsd);
       if (company.cash < cost) return { ok: false, reason: `Need $${cost.toLocaleString()} cash to upgrade to Lv.${nextLv}.` };
       company.cash = round2(company.cash - cost);
       plot.construction = {
         kind: 'upgrading',
         targetLevel: nextLv,
-        hoursTotal: Math.max(1, (def.buildTimeHrs ?? 2) * nextLv * 0.75),
+        hoursTotal: Math.max(0.5, (def.buildTimeHrs ?? 2) * mult),
         hoursElapsed: 0,
         costUsd: cost,
-        refValueLoss: 0,
+        refValueLoss: bd.incomeStatementLoss,
       };
       incrementOfflineAiActionCount();
       return { ok: true, summary: `Started upgrading ${def.name} to Lv.${nextLv}.` };
@@ -658,6 +676,16 @@ export function executeAiTool(
       if (plot.construction || plot.production || plot.retail) return { ok: false, reason: 'Building is busy.' };
       const def = BUILDINGS[plot.buildingType];
       const cu = Math.max(1, def.constructionUnits ?? 4) * Math.max(1, plot.level);
+      // CMP-055: Enforce 80% bond collateral rule before scrapping
+      const bondsTotal = company.bondsIssued.reduce((a, b) => a + b.principal, 0);
+      const totalBv = company.plots.reduce((a, p) => {
+        if (!p.buildingType) return a;
+        const pDef = BUILDINGS[p.buildingType];
+        return a + Math.max(1, pDef?.constructionUnits ?? 4) * Math.max(1, p.level) * 3450;
+      }, 0);
+      if (bondsTotal > 0 && totalBv - cu * 3450 < bondsTotal * 0.8) {
+        return { ok: false, reason: 'Cannot scrap: remaining Building Value would drop below 80% of issued bonds.' };
+      }
       addStock(company, 'reinforced_concrete', 0, cu * MATERIALS_PER_COST_UNIT.reinforced_concrete, REF_PRICES_Q0.reinforced_concrete);
       addStock(company, 'bricks', 0, cu * MATERIALS_PER_COST_UNIT.bricks, REF_PRICES_Q0.bricks);
       addStock(company, 'planks', 0, cu * MATERIALS_PER_COST_UNIT.planks, REF_PRICES_Q0.planks);
@@ -1212,12 +1240,17 @@ export function executeAiTool(
         if (Math.random() < prob) gained += 1;
       }
       company.itemPatents[itemId] = (company.itemPatents[itemId] ?? 0) + gained;
-      const nextQ = (company.qualityUnlocks[itemId] ?? 0) + 1;
-      if (nextQ <= 12 && company.itemPatents[itemId] >= researchCostForQuality(nextQ).cash / 500) {
-        company.qualityUnlocks[itemId] = nextQ;
+      // CMP-059: Use cumulative PATENTS_PER_QUALITY sum
+      const totalPatents = company.itemPatents[itemId] ?? 0;
+      let curQ = company.qualityUnlocks[itemId] ?? 0;
+      let cumReq = 0;
+      for (let lvl = 1; lvl <= 12; lvl++) {
+        cumReq += PATENTS_PER_QUALITY[lvl] ?? 10000;
+        if (totalPatents >= cumReq && curQ < lvl) curQ = lvl;
       }
+      company.qualityUnlocks[itemId] = curQ;
       incrementOfflineAiActionCount();
-      return { ok: true, summary: `Applied ${qty} ${resItem} on ${itemId} (+${gained} patents).` };
+      return { ok: true, summary: `Applied ${qty} ${resItem} on ${itemId} (+${gained} patents, Q${curQ}).` };
     }
 
     case 'hire_executive': {
@@ -1242,18 +1275,37 @@ export function executeAiTool(
       const role = str('role') as ExecutiveRole;
       const ex = company.executives[role];
       if (!ex) return { ok: false, reason: `No ${role} hired.` };
-      const cost = 5000;
-      if (company.cash < cost) return { ok: false, reason: 'Need $5,000 for executive training.' };
-      company.cash = round2(company.cash - cost);
-      ex.skill = Math.min(25, ex.skill + 1);
-      return { ok: true, summary: `Trained ${ex.name} (${role}) to skill ${ex.skill}.` };
+      // CMP-060: $10,000 cost, 27h timer, max 20 trainings
+      if ((ex.trainingsUsed ?? 0) >= EXEC_MAX_TRAININGS) {
+        return { ok: false, reason: `${ex.name} already reached max ${EXEC_MAX_TRAININGS} trainings.` };
+      }
+      if ((ex.trainingHoursLeft ?? 0) > 0) {
+        return { ok: false, reason: `${ex.name} is currently in training (${Math.ceil(ex.trainingHoursLeft ?? 0)}h left).` };
+      }
+      if (company.cash < EXEC_TRAINING_COST_USD) {
+        return { ok: false, reason: `Need $${EXEC_TRAINING_COST_USD.toLocaleString()} for executive training.` };
+      }
+      company.cash = round2(company.cash - EXEC_TRAINING_COST_USD);
+      ex.trainingHoursLeft = EXEC_TRAINING_HOURS;
+      ex.trainingsUsed = (ex.trainingsUsed ?? 0) + 1;
+      ex.trainingCategory = role;
+      return { ok: true, summary: `Enrolled ${ex.name} (${role}) in ${EXEC_TRAINING_HOURS}h seminar ($${EXEC_TRAINING_COST_USD.toLocaleString()}).` };
     }
 
     case 'issue_bond': {
-      const principal = clamp(Math.round(num('principal', 10_000)), 5000, 100_000);
-      const ratePct = clamp(num('ratePct', 0.85), 0.5, 2.0);
-      const maturityDays = clamp(Math.round(num('maturityDays', 14)), 7, 30);
+      // CMP-061: $5,000 increments, 0.5-2.0%/d, fixed 14d maturity, dynamic rating from debt/BV
+      const principal = clamp(Math.round(num('principal', 10_000) / BOND_INCREMENT_USD) * BOND_INCREMENT_USD, BOND_INCREMENT_USD, 100_000);
+      const ratePct = clamp(num('ratePct', 0.85), BOND_MIN_RATE_PCT, BOND_MAX_RATE_PCT);
+      const maturityDays = BOND_MATURITY_DAYS;
       if (company.bondsIssued.length >= 3) return { ok: false, reason: 'Max 3 active bonds reached.' };
+      const bv = Math.max(1, company.plots.reduce((a, p) => {
+        if (!p.buildingType) return a;
+        return a + Math.max(1, BUILDINGS[p.buildingType]?.constructionUnits ?? 4) * Math.max(1, p.level) * 3450;
+      }, 0));
+      const existingDebt = company.bondsIssued.reduce((a, b) => a + b.principal, 0);
+      const ratio = (existingDebt + principal) / bv;
+      const rIdx = Math.max(0, Math.min(CREDIT_RATINGS.length - 1, Math.floor(ratio * 10) + (company.cash < 5000 ? 2 : 0)));
+      const rating = CREDIT_RATINGS[rIdx].rating as import('../types').CreditRating;
       company.cash = round2(company.cash + principal);
       company.bondsIssued.push({
         id: `AIBOND-${company.id}-${Date.now()}`,
@@ -1261,9 +1313,9 @@ export function executeAiTool(
         dailyRatePct: ratePct,
         issuedDay: s.day,
         maturityCallDay: s.day + maturityDays,
-        ratingAtIssue: 'A',
+        ratingAtIssue: rating,
       });
-      return { ok: true, summary: `Issued $${principal.toLocaleString()} bond at ${ratePct}%/day.` };
+      return { ok: true, summary: `Issued $${principal.toLocaleString()} bond at ${ratePct}%/day (${rating}, ${maturityDays}d call lock).` };
     }
 
     case 'repay_bond': {
@@ -1278,6 +1330,10 @@ export function executeAiTool(
         }
       }
       const bond = company.bondsIssued[idx];
+      // CMP-062: Enforce 14-day maturity call lock
+      if (s.day < bond.maturityCallDay) {
+        return { ok: false, reason: `Bond ${bond.id} is locked until Day ${bond.maturityCallDay}.` };
+      }
       if (company.cash < bond.principal) {
         return { ok: false, reason: `Need $${bond.principal.toLocaleString()} cash to repay bond ${bond.id}.` };
       }

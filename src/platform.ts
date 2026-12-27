@@ -35,11 +35,18 @@ export async function loadState<T>(key: string, fallback: T): Promise<T> {
   }
 }
 
+let quotaWarnCb: ((msg: string) => void) | null = null;
+export function setStorageWarningHandler(cb: ((msg: string) => void) | null): void {
+  quotaWarnCb = cb;
+}
+
 export async function saveState<T>(key: string, value: T): Promise<void> {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota or private browsing errors
+  } catch (err) {
+    if (quotaWarnCb) {
+      quotaWarnCb(err instanceof Error && /quota/i.test(err.message) ? 'Local storage full — export a save backup!' : 'Could not save progress to browser storage.');
+    }
   }
 }
 
@@ -220,11 +227,13 @@ export function registerAutoSave<T>(
   };
 
   window.addEventListener('beforeunload', flush);
+  window.addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   return () => {
     window.clearInterval(timer);
     window.removeEventListener('beforeunload', flush);
+    window.removeEventListener('pagehide', flush);
     document.removeEventListener('visibilitychange', onVisibilityChange);
   };
 }

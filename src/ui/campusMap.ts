@@ -1,6 +1,6 @@
 import { BUILDING_ARTWORK_URL } from '../config';
-import { BUILDINGS, RESOURCES } from '../data/catalog';
-import { getBuildingVisualTier } from '../sim/engine';
+import { BUILDINGS, RESOURCES, createDefaultGameSettings } from '../data/catalog';
+import { getBuildingVisualTier, getMilestoneStatues } from '../sim/engine';
 import type { BuildingDef, BuildingType, GameState, PlotState } from '../types';
 
 const ISO_Y = 0.57735; // tan(30 deg) — matches generated isometric diamond bases
@@ -104,7 +104,8 @@ function shadeHex(hex: string, factor: number): string {
 }
 
 export function createCampusMapController(
-  onSelectPlot: (plotIndex: number) => void
+  onSelectPlot: (plotIndex: number) => void,
+  onReorderPlot?: (fromIndex: number, toIndex: number) => void
 ): CampusMapController {
   preloadCampusAssets();
 
@@ -126,6 +127,9 @@ export function createCampusMapController(
   let dragStartY = 0;
   let dragOriginPanX = 0;
   let dragOriginPanY = 0;
+  let dragPlotSource: number | null = null;
+  let lastTiers: number[] = [];
+  let tierFlashTimers: number[] = [];
 
   let transform: IsoTransform = { u: 60, originX: 300, originY: 120, width: 600, height: 420 };
   let resizeObserver: ResizeObserver | null = null;
@@ -463,12 +467,16 @@ export function createCampusMapController(
     }
   }
 
-  function drawDeliveryVans(c: CanvasRenderingContext2D): void {
+  function drawDeliveryVans(c: CanvasRenderingContext2D, s: GameState): void {
+    const density = s.settings?.map?.trafficDensity ?? 'low';
+    if (density === 'off') return;
+    const count = density === 'high' ? vans.length : Math.min(2, vans.length);
     const { u } = transform;
     const len = Math.max(6, u * 0.14);
     const wid = Math.max(3.5, u * 0.075);
 
-    for (const van of vans) {
+    for (let i = 0; i < count; i++) {
+      const van = vans[i];
       const pos = getVanPos(van);
       const sp = toScreen(pos.gx, pos.gy);
       const spAhead = toScreen(pos.gx + pos.dirX * 0.1, pos.gy + pos.dirY * 0.1);
@@ -801,19 +809,82 @@ export function createCampusMapController(
       drawBuildingEffects(c, btype, drawX, drawY, drawW, drawH);
     }
 
-    // Diegetic Level Badge with visual progression across tiers [1, 2, 3, 6, 10, 15]
+    const st = s.settings ?? createDefaultGameSettings();
     const tier = getBuildingVisualTier(plot.level);
     const tierRoman = ['I', 'II', 'III', 'IV', 'V', 'VI'][tier - 1] ?? 'I';
     const tierColors = ['#94a3b8', '#38bdf8', '#34d399', '#a78bfa', '#f59e0b', '#fbbf24'];
     const tierColor = tierColors[tier - 1] ?? '#94a3b8';
-    if (tier >= 2) {
+
+    // F-002: Ground tile evolution pad beneath buildings
+    if (st.gfx.groundTileEvolution) {
+      drawIsoDiamond(c, px + 0.02, py + 0.02, 0.96, 0.96);
+      c.fillStyle =
+        tier >= 6 ? 'rgba(245, 158, 11, 0.18)'
+        : tier >= 4 ? 'rgba(56, 189, 248, 0.14)'
+        : tier >= 3 ? 'rgba(148, 163, 184, 0.12)'
+        : 'rgba(120, 92, 60, 0.18)';
+      c.fill();
+    }
+
+    // F-005: Abundance rich (>=95%) / depleted (<40%) glow rings
+    if (st.gfx.abundanceOverlays && typeof plot.abundance === 'number') {
+      if (plot.abundance >= 0.95) {
+        c.save();
+        drawIsoDiamond(c, px - 0.02, py - 0.02, 1.04, 1.04);
+        c.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+        c.lineWidth = 2.6;
+        c.stroke();
+        c.restore();
+      } else if (plot.abundance < 0.4) {
+        c.save();
+        drawIsoDiamond(c, px - 0.02, py - 0.02, 1.04, 1.04);
+        c.strokeStyle = 'rgba(239, 68, 68, 0.72)';
+        c.setLineDash([4, 3]);
+        c.lineWidth = 2;
+        c.stroke();
+        c.restore();
+      }
+    }
+
+    // F-003: Construction scaffolding & crane overlay
+    if (st.gfx.constructionScaffolding && plot.construction) {
+      c.save();
+      const sBase = toScreen(px + 0.5, py + 0.5);
+      const sw = u * 0.75;
+      const sh = u * 0.65;
+      c.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+      c.lineWidth = 1.6;
+      c.strokeRect(sBase.x - sw * 0.5, sBase.y - sh + liftY, sw, sh * 0.7);
+      // Diagonal brace & mini crane boom
+      c.beginPath();
+      c.moveTo(sBase.x - sw * 0.5, sBase.y - sh + liftY);
+      c.lineTo(sBase.x + sw * 0.5, sBase.y - sh * 0.3 + liftY);
+      c.moveTo(sBase.x + sw * 0.45, sBase.y - sh * 0.3 + liftY);
+      c.lineTo(sBase.x + sw * 0.45, sBase.y - sh * 1.25 + liftY);
+      c.lineTo(sBase.x - sw * 0.2, sBase.y - sh * 1.15 + liftY);
+      c.stroke();
+      c.restore();
+    }
+
+    // F-004: Tier transition celebratory flash ring
+    if (st.gfx.tierTransitionVfx && (tierFlashTimers[plot.index] ?? 0) > 0) {
+      const f = tierFlashTimers[plot.index];
+      c.save();
+      drawIsoDiamond(c, px - 0.08 * f, py - 0.08 * f, 1 + 0.16 * f, 1 + 0.16 * f);
+      c.strokeStyle = `rgba(251, 191, 36, ${Math.min(1, f).toFixed(2)})`;
+      c.lineWidth = 3.5;
+      c.stroke();
+      c.restore();
+    }
+
+    // F-001: Diegetic Level Badge with visual progression across tiers [1, 2, 3, 6, 10, 15]
+    if (st.gfx.buildingTierTextures && tier >= 2) {
       c.save();
       drawIsoDiamond(c, px + 0.01, py + 0.01, 0.98, 0.98);
       c.strokeStyle = tierColor;
       c.globalAlpha = tier === 6 ? 0.85 : 0.25 + Math.min(0.45, tier * 0.08);
       c.lineWidth = tier === 6 ? 2.8 : Math.min(2.4, 1 + tier * 0.22);
       c.stroke();
-      // Subtle architectural corner tier pips for higher levels
       if (tier >= 3) {
         const pipCount = Math.min(4, tier - 2);
         c.fillStyle = tierColor;
@@ -827,9 +898,27 @@ export function createCampusMapController(
       c.restore();
     }
 
+    // F-006: Robot retrofit skin overlay badge
+    if (st.gfx.robotSkinOverlay && (plot.robotsInstalled || plot.hasRobots)) {
+      const rp = toScreen(px + 0.16, py + 0.2);
+      c.save();
+      c.beginPath();
+      c.arc(rp.x, rp.y - u * 0.2 + liftY, Math.max(7, u * 0.11), 0, Math.PI * 2);
+      c.fillStyle = 'rgba(8, 47, 73, 0.92)';
+      c.fill();
+      c.strokeStyle = plot.hasRobots ? '#22d3ee' : '#64748b';
+      c.lineWidth = 1.4;
+      c.stroke();
+      c.font = `${Math.max(8, Math.round(u * 0.12))}px sans-serif`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText('🤖', rp.x, rp.y - u * 0.2 + liftY + 0.5);
+      c.restore();
+    }
+
     const lvAnchor = toScreen(px + 0.92, py + 0.65);
     const badgeFont = Math.max(9, Math.min(11, Math.round(u * 0.145)));
-    const lvText = `Lv.${plot.level} · ${tierRoman}`;
+    const lvText = st.gfx.buildingTierTextures ? `Lv.${plot.level} · ${tierRoman}` : `Lv.${plot.level}`;
     c.save();
     c.font = `700 ${badgeFont}px "Space Mono", monospace`;
     const tw = c.measureText(lvText).width;
@@ -1200,7 +1289,19 @@ export function createCampusMapController(
       } else {
         drawCampusGround(ctx);
       }
-      drawDeliveryVans(ctx);
+      drawDeliveryVans(ctx, currentState);
+
+      // Decay tier-up flash timers
+      for (let i = 0; i < currentState.plots.length; i++) {
+        const tNow = currentState.plots[i].buildingType ? getBuildingVisualTier(currentState.plots[i].level) : 0;
+        if (lastTiers[i] !== undefined && tNow > lastTiers[i] && lastTiers[i] > 0) {
+          tierFlashTimers[i] = 1.6;
+        }
+        lastTiers[i] = tNow;
+        if ((tierFlashTimers[i] ?? 0) > 0) {
+          tierFlashTimers[i] = Math.max(0, tierFlashTimers[i] - dt * 1.1);
+        }
+      }
 
       type DrawItem =
         | { kind: 'plot'; depth: number; col: number; row: number; plot: PlotState }
@@ -1243,7 +1344,93 @@ export function createCampusMapController(
         }
       }
 
+      // F-012: Milestone Statues around campus perimeter
+      const st = currentState.settings ?? createDefaultGameSettings();
+      if (st.map.showMilestoneStatues) {
+        const statues = getMilestoneStatues(currentState).filter((x) => x.unlocked);
+        statues.forEach((stat, idx) => {
+          const pos = toScreen(-0.32, 0.35 + idx * 0.62);
+          ctx!.save();
+          ctx!.beginPath();
+          ctx!.arc(pos.x, pos.y, 11, 0, Math.PI * 2);
+          ctx!.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx!.fill();
+          ctx!.strokeStyle = '#fbbf24';
+          ctx!.lineWidth = 1.6;
+          ctx!.stroke();
+          ctx!.font = '12px sans-serif';
+          ctx!.textAlign = 'center';
+          ctx!.textBaseline = 'middle';
+          ctx!.fillText(stat.icon, pos.x, pos.y + 0.5);
+          ctx!.restore();
+        });
+      }
+
+      // F-009: Cosmetic Campus Zone Labels
+      if (st.map.showZoneLabels && Array.isArray(currentState.campusZoneLabels)) {
+        for (const z of currentState.campusZoneLabels) {
+          const p = toScreen(0.05, z.row * STEP - 0.12);
+          ctx.save();
+          ctx.font = '700 10px "Roboto Condensed", sans-serif';
+          const tw = ctx.measureText(z.label.toUpperCase()).width;
+          roundRect(ctx, p.x - 4, p.y - 10, tw + 12, 16, 4);
+          ctx.fillStyle = z.color || '#2e7bb5';
+          ctx.globalAlpha = 0.88;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = '#fff';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(z.label.toUpperCase(), p.x + 2, p.y - 2);
+          ctx.restore();
+        }
+      }
+
       updateAndDrawParticles(ctx, dt, currentState);
+
+      // F-007: Day/Night UTC Lighting Cycle
+      const dnMode = st.map.dayNightMode;
+      let nightAlpha = 0;
+      if (dnMode === 'night') nightAlpha = 0.36;
+      else if (dnMode === 'auto') {
+        const hr = currentState.hour % 24;
+        const darkness = (1 - Math.cos(((hr - 0) / 24) * Math.PI * 2)) * 0.5;
+        nightAlpha = Math.max(0, (0.45 - darkness) * 0.55);
+      }
+      if (nightAlpha > 0.01) {
+        ctx.save();
+        ctx.fillStyle = `rgba(10, 18, 42, ${nightAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, cssWidth, cssHeight);
+        ctx.restore();
+      }
+
+      // F-008: Economy-Phase Weather Atmosphere
+      if (st.map.weatherAtmosphere && st.map.weatherIntensity > 0.02) {
+        const wi = Math.min(1, st.map.weatherIntensity);
+        if (currentState.economyPhase === 'recession') {
+          ctx.save();
+          ctx.strokeStyle = `rgba(148, 163, 184, ${(0.22 * wi).toFixed(3)})`;
+          ctx.lineWidth = 1;
+          for (let r = 0; r < Math.round(28 * wi); r++) {
+            const rx = ((r * 97 + animTime * 90) % (cssWidth + 60)) - 30;
+            const ry = ((r * 61 + animTime * 340) % (cssHeight + 40)) - 20;
+            ctx.beginPath();
+            ctx.moveTo(rx, ry);
+            ctx.lineTo(rx - 8, ry + 20);
+            ctx.stroke();
+          }
+          ctx.restore();
+        } else if (currentState.economyPhase === 'boom') {
+          ctx.save();
+          const sunGrad = ctx.createRadialGradient(cssWidth * 0.8, cssHeight * 0.12, 10, cssWidth * 0.8, cssHeight * 0.12, cssWidth * 0.65);
+          sunGrad.addColorStop(0, `rgba(251, 191, 36, ${(0.18 * wi).toFixed(3)})`);
+          sunGrad.addColorStop(1, 'rgba(251, 191, 36, 0)');
+          ctx.fillStyle = sunGrad;
+          ctx.fillRect(0, 0, cssWidth, cssHeight);
+          ctx.restore();
+        }
+      }
+
       drawHoverTooltip(ctx, currentState);
     }
 
@@ -1298,15 +1485,27 @@ export function createCampusMapController(
     dragStartY = y;
     dragOriginPanX = panX;
     dragOriginPanY = panY;
+    const hit = hitTestPlot(x, y);
+    dragPlotSource =
+      currentState?.settings?.map?.allowDragRearrange && hit !== null && currentState.plots[hit]?.buildingType
+        ? hit
+        : null;
   };
 
   const onPointerUp = (e: PointerEvent) => {
-    const wasDrag = dragMoved && zoom > 1.01;
-    isDragging = false;
-    dragMoved = false;
-    if (wasDrag) return;
     const { x, y } = getPointerCoords(e);
     const hit = hitTestPlot(x, y);
+    const srcPlot = dragPlotSource;
+    const moved = dragMoved;
+    const wasPan = dragMoved && zoom > 1.01 && srcPlot === null;
+    isDragging = false;
+    dragMoved = false;
+    dragPlotSource = null;
+    if (moved && srcPlot !== null && hit !== null && hit !== srcPlot && onReorderPlot) {
+      onReorderPlot(srcPlot, hit);
+      return;
+    }
+    if (wasPan) return;
     if (hit !== null) {
       hoveredPlot = hit;
       onSelectPlot(hit);

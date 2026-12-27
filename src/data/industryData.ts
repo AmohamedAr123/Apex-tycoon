@@ -2315,10 +2315,80 @@ export function buildCatalogData(): {
     inputs: parseRecipeString(item.recipe),
   }));
 
+  // Calibrated Sim Companies Times Issue #398 equilibrium baseline prices (CMP-086)
+  const CALIBRATED_BASE_PRICES: Record<string, number> = {
+    power: 0.25,
+    water: 0.4,
+    transport: 0.37,
+    seeds: 0.3,
+    grain: 0.74,
+    apples: 1.9,
+    oranges: 2.1,
+    grapes: 2.35,
+    sugarcane: 1.15,
+    cotton: 2.05,
+    vegetables: 1.85,
+    wood: 2.1,
+    cocoa: 4.9,
+    coffee_beans: 2.75,
+    rubber: 4.2,
+    iron_ore: 4.15,
+    bauxite: 9.2,
+    minerals: 10.8,
+    sand: 0.88,
+    clay: 0.92,
+    limestone: 1.25,
+    crude_oil: 29.5,
+    methane: 24.0,
+    silicon: 6.2,
+    chemicals: 14.5,
+    steel: 11.2,
+    aluminium: 19.8,
+    plastic: 13.4,
+    glass: 14.2,
+    carbon_fibers: 44.0,
+    carbon_composite: 92.0,
+    golden_bars: 540.0,
+    bricks: 2.16,
+    planks: 9.08,
+    cement: 6.8,
+    reinforced_concrete: 180.03,
+    construction_units: 2593.32,
+    beams: 18.5,
+    windows: 39.0,
+    tools: 28.0,
+    flour: 3.1,
+    sugar: 3.9,
+    milk: 1.95,
+    eggs: 1.35,
+    flour_dough: 6.4,
+    dough: 6.4,
+    butter: 12.2,
+    cheese: 14.8,
+    bread: 6.5,
+    petrol: 40.2,
+    diesel: 38.5,
+    rocket_fuel: 28.0,
+    plant_research: 165,
+    energy_research: 210,
+    mining_research: 225,
+    electronics_research: 265,
+    breeding_research: 195,
+    chemistry_research: 205,
+    software: 185,
+    automotive_research: 235,
+    fashion_research: 175,
+    aerospace_research: 315,
+    materials_research: 230,
+    recipes: 190,
+  };
+
   // Compute realistic bottom-up base prices via topological relaxation
   const priceMap = new Map<string, number>();
   for (const it of parsedItems) {
-    if (it.basePrice !== undefined) {
+    if (CALIBRATED_BASE_PRICES[it.id] !== undefined) {
+      priceMap.set(it.id, CALIBRATED_BASE_PRICES[it.id]);
+    } else if (it.basePrice !== undefined) {
       priceMap.set(it.id, it.basePrice);
     } else {
       const bSpec = buildingSpecMap.get(it.buildingId);
@@ -2330,15 +2400,15 @@ export function buildCatalogData(): {
   // Relax 6 passes so deep supply chains (e.g. Ore -> Steel -> Engine -> Rocket -> BFR) price accurately
   for (let pass = 0; pass < 6; pass++) {
     for (const it of parsedItems) {
-      if (it.basePrice !== undefined) continue;
+      if (CALIBRATED_BASE_PRICES[it.id] !== undefined || it.basePrice !== undefined) continue;
       const bSpec = buildingSpecMap.get(it.buildingId);
       const wagePerUnit = (bSpec?.wagePerHr ?? 250) / Math.max(0.05, it.l1UnitsPerHour);
       let inputSum = 0;
       for (const inp of it.inputs) {
         inputSum += (priceMap.get(inp.itemId) ?? 5) * inp.qty;
       }
-      const transportCost = it.transportPerUnit * 0.35;
-      const computed = Math.max(0.25, (inputSum + wagePerUnit + transportCost) * 1.14);
+      const transportCost = it.transportPerUnit * 0.37;
+      const computed = Math.max(0.25, (inputSum + wagePerUnit + transportCost) * 1.12);
       priceMap.set(it.id, Math.round(computed * 100) / 100);
     }
   }

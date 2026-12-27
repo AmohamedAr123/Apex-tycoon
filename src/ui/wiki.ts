@@ -117,21 +117,22 @@ function getSpecialRulesText(type: string): string | null {
     case 'launch_pad':
       return 'Launch Pad max level is 10. Supports up to 30 queued rockets per facility.';
     case 'bank':
-      return 'Campus limit: 1 Bank max. Reduces corporate upkeep and exchange clearing fees.';
+      return 'Campus limit: 1 Bank max. Multiplies CFO Accounting Overhead lift: L1–40 adds (level × $50K) × CFO Accounting skill; L41–50 adds +$25K/lvl/skill.';
     case 'academy':
       return 'Executive Academy: unlocks 1 Apprentice slot per 5 combined Academy levels (up to 4 slots). Apprentices contribute 50% passive skill.';
     case 'restaurant':
-      return 'Restaurant: 1.18× hourly wage multiplier. Configure Salad, Main, Drink, and seating style (Economy/Luxury) across 12h cycles.';
+      return 'Restaurant: 1.18× hourly wage multiplier, 0.75% CMO impact. Configure Salad, Main, Drink, and seating style (Economy/Luxury) across 12h cycles. Phase 1: 50% food always consumed + 50% scaled by occupancy; unused food returns.';
     case 'sales_offices':
       return 'Sales Office: exclusive channel for non-exchangeable aerospace goods (564 / level XP per delivered order).';
     case 'mine':
     case 'oil_rig':
     case 'quarry':
-      return 'Abundance site: Gaussian abundance roll on build, 0.032%/day decay, prospecting bonus XP (Mine/Oil Rig 4h/146 XP, Quarry 3h/110 XP).';
+      return 'Abundance site: Gaussian abundance roll on build (min 10%), 0.032%/day decay, prospecting bonus XP (Mine/Oil Rig 4h/146 XP, Quarry 3h/110 XP).';
     case 'park':
     case 'lake':
+    case 'temple':
     case 'castle':
-      return 'Recreation facility: boosts production speed across your campus (production only) and awards 120 XP/hr over 7-day cycles.';
+      return 'Recreation facility: boosts production speed across your campus (production only) and awards 120 XP/hr over 7-day cycles (40 Sim Boosts upkeep).';
     default:
       return null;
   }

@@ -9,6 +9,7 @@ import {
   removeSlot,
   saveState,
   setActiveSlot,
+  setStorageWarningHandler,
   upsertSlotMeta,
 } from './platform';
 import { AiRivalController } from './ai/controller';
@@ -24,7 +25,9 @@ import {
 import { startBackgroundCanvas } from './canvasBg';
 import {
   acceptIncomingContract,
+  addPriceAlert,
   advanceGameTime,
+  applyGraphicsPreset,
   buyBondFromListing,
   buyNowAuction,
   buyNpcBond,
@@ -36,13 +39,17 @@ import {
   cancelRetail,
   constructBuilding,
   createInitialState,
+  createStandingOrder,
   declineContract,
   deleteContractTemplate,
+  deletePriceAlert,
+  deleteStandingOrder,
   deliverSalesOfficeOrder,
   demolishBuilding,
   dismissApprentice,
   dismissExecutive,
   dismissOfflineSummary,
+  exchangeSimBoostsForCash,
   fulfillGovOrder,
   getCompanyValue,
   getEffectiveAoPct,
@@ -60,6 +67,7 @@ import {
   moveBuilding,
   placeAuctionBid,
   placeExchangeBuyOrder,
+  placeFromRepositionQueue,
   poachExecutive,
   postChatMessage,
   promoteApprenticeToExec,
@@ -67,15 +75,19 @@ import {
   refreshCandidates,
   rejectSalesOfficeOrder,
   renameBuilding,
+  reorderPlot,
   resendContractTemplate,
+  resetGameSettings,
   resolveExecutiveStrike,
   respondToCompetingOffer,
+  restockMissingProductionInputs,
   rollPatents,
   rushPlotJob,
   saveContractTemplate,
   sellHeldBond,
   sendOutgoingContract,
   sendPartnerDm,
+  setCampusZoneLabel,
   startProduction,
   startQualityResearch,
   startRestaurantCycle,
@@ -91,14 +103,17 @@ import {
   toggleLotBlocked,
   toggleLotLocked,
   toggleLotShowcase,
+  togglePriceAlert,
   toggleRecreationAutoRenew,
   toggleRobots,
+  toggleStandingOrder,
   trainApprentice,
   trainExecutive,
   unlockExtraStaffSlot,
   unlockPlotWithBoosts,
   updateAiModelSettings,
   updateCompanyProfile,
+  updateGameSetting,
   upgradeBuilding,
   type SimCallbacks,
 } from './sim/engine';
@@ -143,6 +158,7 @@ import {
   type AiLabDmRouteMode,
   type AiLabMode,
 } from './ui/aiLab';
+import { createDefaultSimulatorState, type SimModuleId, type SimulatorUiState } from './ui/simulator';
 
 let activeSlotId = loadSlotRegistry().activeSlotId;
 const SAVE_KEY = () => getSlotStorageKey(activeSlotId);
@@ -204,21 +220,33 @@ const modalRootEl = document.getElementById('modal-root') as HTMLElement;
 const toastStackEl = document.getElementById('toast-stack') as HTMLElement;
 const metaThemeEl = document.getElementById('meta-theme-color') as HTMLMetaElement | null;
 
-const campusMap = createCampusMapController((plotIndex) => {
-  if (state.screen !== 'playing') return;
-  unlockAndStartBgm();
-  if (draft.viewingCompanyId) {
-    draft.viewingCompanyPlot = plotIndex;
-  } else {
-    state.selectedPlot = plotIndex;
-    draft.showBuildingMore = false;
-    draft.selectedRecipeId = null;
+const campusMap = createCampusMapController(
+  (plotIndex) => {
+    if (state.screen !== 'playing') return;
+    unlockAndStartBgm();
+    if (draft.viewingCompanyId) {
+      draft.viewingCompanyPlot = plotIndex;
+    } else {
+      state.selectedPlot = plotIndex;
+      draft.showBuildingMore = false;
+      draft.selectedRecipeId = null;
+    }
+    playSfx('click');
+    uiDirty = true;
+    renderAll(true);
+    syncWindowGame();
+  },
+  (fromPlot, toPlot) => {
+    if (state.screen !== 'playing' || draft.viewingCompanyId) return;
+    if (reorderPlot(state, fromPlot, toPlot, simCallbacks)) {
+      state.selectedPlot = toPlot;
+      persistActiveSave();
+      uiDirty = true;
+      renderAll(true);
+      syncWindowGame();
+    }
   }
-  playSfx('click');
-  uiDirty = true;
-  renderAll(true);
-  syncWindowGame();
-});
+);
 
 function applyTheme(): void {
   const theme = state.theme === 'light' ? 'light' : 'dark';
@@ -347,7 +375,12 @@ function enterGame(resumeExisting: boolean): void {
   state.speed = 1;
   if (resumeExisting) {
     syncRealTimeClock(state, simCallbacks);
-    if (state.pendingOfflineSummary) {
+    const minSecs = (state.settings?.qol?.offlineBriefingMinMinutes ?? 5) * 60;
+    if (
+      state.pendingOfflineSummary &&
+      state.settings?.qol?.offlineBriefingEnabled !== false &&
+      state.pendingOfflineSummary.elapsedSeconds >= minSecs
+    ) {
       draft.modal = { kind: 'offline_summary', plotIndex: state.selectedPlot };
     }
   } else {
@@ -512,9 +545,8 @@ document.addEventListener('click', (e) => {
     case 'save-company-name': {
       const clean = draft.companyNameDraft.trim().slice(0, 32);
       if (clean) {
-        state.companyName = clean;
-        draft.companyNameDraft = clean;
-        pushToast(`Company renamed to "${clean}".`, 'good');
+        updateCompanyProfile(state, { name: clean }, simCallbacks);
+        draft.companyNameDraft = state.companyName;
         playSfx('click');
         persistActiveSave();
       } else {
@@ -1682,10 +1714,150 @@ document.addEventListener('click', (e) => {
     }
     case 'place-auction-bid': {
       const aucId = target.dataset.auction ?? '';
-      const bid = Number(target.dataset.bid) || 0;
+      const inputId = target.dataset.input;
+      const inpEl = inputId ? (document.getElementById(inputId) as HTMLInputElement | null) : null;
+      const bid = Number(inpEl?.value || target.dataset.bid) || 0;
       if (placeAuctionBid(state, aucId, bid, simCallbacks)) {
         persistActiveSave();
       }
+      break;
+    }
+    case 'place-reposition': {
+      const queueId = target.dataset.queueId ?? '';
+      const plotIdx = Number(target.dataset.plot ?? 0);
+      if (queueId && placeFromRepositionQueue(state, queueId, plotIdx, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'sim-module': {
+      if (!draft.simulator) draft.simulator = createDefaultSimulatorState(state);
+      const mod = target.dataset.module as SimModuleId | undefined;
+      if (mod) {
+        draft.simulator.activeModule = mod;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'sim-save-scenario': {
+      if (!draft.simulator) draft.simulator = createDefaultSimulatorState(state);
+      if (!Array.isArray(state.simSavedScenarios)) state.simSavedScenarios = [];
+      state.simSavedScenarios.unshift({
+        id: `SIM-${Date.now()}`,
+        module: draft.simulator.activeModule,
+        name: `${draft.simulator.activeModule.toUpperCase()} — ${draft.simulator.chainProductId}`,
+        payload: { ...draft.simulator },
+        savedAtDay: state.day,
+      });
+      if (state.simSavedScenarios.length > 20) state.simSavedScenarios.pop();
+      pushToast('Saved Simulator scenario.', 'good');
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'sim-copy-buy-msg': {
+      const msg = target.dataset.msg ?? '';
+      if (msg && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(msg).catch(() => {});
+      }
+      pushToast('Copied buy message to clipboard.', 'good');
+      playSfx('click');
+      break;
+    }
+    case 'gfx-preset': {
+      const preset = target.dataset.preset as 'low' | 'balanced' | 'high' | undefined;
+      if (preset === 'low' || preset === 'balanced' || preset === 'high') {
+        applyGraphicsPreset(state, preset);
+        pushToast(`Applied ${preset.toUpperCase()} graphics preset.`, 'good');
+        playSfx('click');
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'reset-settings': {
+      resetGameSettings(state, simCallbacks);
+      persistActiveSave();
+      break;
+    }
+    case 'restock-prod': {
+      const plotIdx = Number(target.dataset.plot);
+      const recipeId = target.dataset.recipe ?? '';
+      const batches = Number(target.dataset.batches ?? 1) || 1;
+      if (recipeId && restockMissingProductionInputs(state, plotIdx, recipeId, batches, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'exchange-sb-cash': {
+      const boosts = Number(target.dataset.boosts ?? 1) || 1;
+      if (exchangeSimBoostsForCash(state, boosts, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'acct-diff-mode': {
+      const mode = target.dataset.mode as 'today_vs_yesterday' | 'today_vs_7d' | 'by_stream' | undefined;
+      if (mode) {
+        draft.accountingDiffMode = mode;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'create-standing-order': {
+      createStandingOrder(
+        state,
+        {
+          partnerId: draft.contractPartner,
+          direction: draft.contractDirection,
+          itemId: draft.contractItem,
+          quality: draft.contractQuality,
+          dailyQty: Math.max(1, draft.standingOrderQty || 10),
+          unitPrice: Math.max(0.05, draft.standingOrderPrice || getSpotPrice(state, draft.contractItem, draft.contractQuality)),
+          enabled: true,
+        },
+        simCallbacks
+      );
+      persistActiveSave();
+      break;
+    }
+    case 'toggle-standing-order': {
+      toggleStandingOrder(state, target.dataset.id ?? '');
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'delete-standing-order': {
+      deleteStandingOrder(state, target.dataset.id ?? '');
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'add-price-alert': {
+      const item = (target.dataset.item as ResourceId) || state.selectedMarketItem;
+      const price = draft.priceAlertPrice > 0 ? draft.priceAlertPrice : getSpotPrice(state, item, 0);
+      addPriceAlert(state, item, draft.priceAlertCond, price, simCallbacks);
+      persistActiveSave();
+      break;
+    }
+    case 'toggle-price-alert': {
+      togglePriceAlert(state, target.dataset.id ?? '');
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'delete-price-alert': {
+      deletePriceAlert(state, target.dataset.id ?? '');
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'set-zone-label': {
+      const row = Number(target.dataset.row ?? 0);
+      const presets = ['', 'Extraction', 'Manufacturing', 'Retail Strip', 'HQ & R&D', 'Power Hub'];
+      const cur = (state.campusZoneLabels ?? []).find((z) => z.row === row)?.label ?? '';
+      const nextIdx = (presets.indexOf(cur) + 1) % presets.length;
+      setCampusZoneLabel(state, row, presets[nextIdx], '#2e7bb5', simCallbacks);
+      persistActiveSave();
       break;
     }
     case 'buyout-auction': {
@@ -1917,6 +2089,45 @@ document.addEventListener('change', (e) => {
     renderAll(true);
     return;
   }
+  if (el.dataset.settingToggle) {
+    updateGameSetting(state, el.dataset.settingToggle, Boolean((el as HTMLInputElement).checked));
+    playSfx('click');
+    persistActiveSave();
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.settingSelect) {
+    const path = el.dataset.settingSelect;
+    const raw = el.value;
+    const val = path === 'qol.offlineBriefingMinMinutes' ? Number(raw) : raw;
+    updateGameSetting(state, path, val);
+    playSfx('click');
+    persistActiveSave();
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.settingRange) {
+    updateGameSetting(state, el.dataset.settingRange, Number(el.value));
+    persistActiveSave();
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.simField) {
+    if (!draft.simulator) draft.simulator = createDefaultSimulatorState(state);
+    const f = el.dataset.simField as keyof SimulatorUiState;
+    const curVal = draft.simulator[f];
+    const nextVal = typeof curVal === 'number' ? Number(el.value) : el.value;
+    (draft.simulator as unknown as Record<string, unknown>)[f] = nextVal;
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.simCheck) {
+    if (!draft.simulator) draft.simulator = createDefaultSimulatorState(state);
+    const f = el.dataset.simCheck as keyof SimulatorUiState;
+    (draft.simulator as unknown as Record<string, unknown>)[f] = Boolean((el as HTMLInputElement).checked);
+    renderAll(true);
+    return;
+  }
   const key = el.dataset.draft;
   if (!key) return;
   switch (key) {
@@ -1987,13 +2198,25 @@ document.addEventListener('change', (e) => {
       draft.contractPrice = Math.max(0.05, Number(el.value) || 0.05);
       break;
     case 'bondCustomPrincipal':
-      draft.bondCustomPrincipal = Math.max(1000, Number(el.value) || 5000);
+      draft.bondCustomPrincipal = Math.max(5000, Math.round((Number(el.value) || 5000) / 5000) * 5000);
       break;
     case 'bondCustomRatePct':
-      draft.bondCustomRatePct = Math.max(0.25, Math.min(3.5, Number(el.value) || 0.75));
+      draft.bondCustomRatePct = Math.max(0.5, Math.min(2.0, Number(el.value) || 0.75));
       break;
     case 'bondCustomMaturityDays':
-      draft.bondCustomMaturityDays = [7, 14, 30].includes(Number(el.value)) ? Number(el.value) : 14;
+      draft.bondCustomMaturityDays = 14;
+      break;
+    case 'standingOrderQty':
+      draft.standingOrderQty = Math.max(1, Math.round(Number(el.value) || 1));
+      break;
+    case 'standingOrderPrice':
+      draft.standingOrderPrice = Math.max(0.05, Number(el.value) || 0.05);
+      break;
+    case 'priceAlertCond':
+      draft.priceAlertCond = el.value === 'above' ? 'above' : 'below';
+      break;
+    case 'priceAlertPrice':
+      draft.priceAlertPrice = Math.max(0.01, Number(el.value) || 0.01);
       break;
     case 'renameValue':
       draft.renameValue = el.value;
@@ -2047,6 +2270,16 @@ document.addEventListener('input', (e) => {
         }
       }
     }
+    return;
+  }
+  if (el.dataset.timelineScrub) {
+    draft.timelineScrubIdx = Number(el.value) || 0;
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.settingRange) {
+    updateGameSetting(state, el.dataset.settingRange, Number(el.value));
+    renderAll(true);
     return;
   }
   const key = el.dataset.draft;
@@ -2123,20 +2356,34 @@ window.addEventListener('keydown', (e) => {
     renderAll(true);
     return;
   }
-  // 1-9 / 0 switch main tabs quickly
-  const tabKeys: Record<string, TabId> = {
-    '1': 'map',
-    '2': 'warehouse',
-    '3': 'market',
-    '4': 'hq',
-    '5': 'contracts',
-    '6': 'executives',
-    '7': 'encyclopedia',
-    '8': 'library',
-    '9': 'auctions',
-    '0': 'profile',
+  if (state.settings?.qol?.keyboardShortcutsEnabled === false) return;
+  // F-035: Plot & tab keyboard shortcuts
+  if (e.key >= '1' && e.key <= '9') {
+    const plotIdx = Number(e.key) - 1;
+    state.selectedPlot = plotIdx;
+    state.selectedTab = 'map';
+    draft.showBuildingMore = false;
+    draft.selectedRecipeId = null;
+    playSfx('click');
+    renderAll(true);
+    return;
+  }
+  if (e.key === 'Tab' && !e.shiftKey) {
+    e.preventDefault();
+    state.selectedPlot = (state.selectedPlot + 1) % Math.max(1, state.unlockedSlots);
+    draft.showBuildingMore = false;
+    draft.selectedRecipeId = null;
+    playSfx('click');
+    renderAll(true);
+    return;
+  }
+  const letterTabs: Record<string, TabId> = {
+    e: 'market',
+    c: 'contracts',
+    w: 'warehouse',
+    s: 'simulator',
   };
-  const nextTab = tabKeys[e.key];
+  const nextTab = letterTabs[e.key.toLowerCase()];
   if (nextTab) {
     state.selectedTab = nextTab;
     playSfx('click');
@@ -2184,7 +2431,12 @@ window.addEventListener('beforeunload', saveTimestampNow);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.screen === 'playing') {
     const caughtUp = syncRealTimeClock(state, simCallbacks);
-    if (caughtUp >= 300 && state.pendingOfflineSummary) {
+    const minSecs = (state.settings?.qol?.offlineBriefingMinMinutes ?? 5) * 60;
+    if (
+      caughtUp >= minSecs &&
+      state.pendingOfflineSummary &&
+      state.settings?.qol?.offlineBriefingEnabled !== false
+    ) {
       draft.modal = { kind: 'offline_summary', plotIndex: state.selectedPlot };
     }
     if (caughtUp >= 1) {
@@ -2199,6 +2451,7 @@ document.addEventListener('visibilitychange', () => {
 // ---------- Main Loop & Bootstrap ----------
 
 async function boot(): Promise<void> {
+  setStorageWarningHandler((msg) => pushToast(msg, 'warn'));
   applyTheme();
   startBackgroundCanvas(bgCanvas);
   preloadCampusAssets();
@@ -2209,7 +2462,11 @@ async function boot(): Promise<void> {
   const saved = await loadState<GameState | null>(SAVE_KEY(), null);
   if (
     saved &&
-    (saved.schemaVersion === 1 || saved.schemaVersion === 2 || saved.schemaVersion === 3) &&
+    (saved.schemaVersion === 1 ||
+      saved.schemaVersion === 2 ||
+      saved.schemaVersion === 3 ||
+      saved.schemaVersion === 4 ||
+      saved.schemaVersion === 5) &&
     Number.isFinite(saved.cash)
   ) {
     state = hydrateState(saved);

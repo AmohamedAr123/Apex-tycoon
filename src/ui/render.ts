@@ -4,6 +4,9 @@ import {
   ABUNDANCE_SPECS,
   ACCOUNTING_OVERHEAD_TIERS,
   AVERAGE_SALARY,
+  BOND_INCREMENT_USD,
+  BOND_MAX_RATE_PCT,
+  BOND_MIN_RATE_PCT,
   BONDS_UNLOCK_LEVEL,
   BUILDING_LIST,
   BUILDINGS,
@@ -28,6 +31,7 @@ import {
   ROLE_META,
   SALARY_MID,
   SEASONAL_CALENDAR,
+  SIMBOOST_CASH_EXCHANGE_DAILY_CAP,
   SIMBOOST_EXTRA_STAFF_SLOTS,
   UTC_TICKS_SCHEDULE,
   getRequiredResearchItem,
@@ -45,15 +49,23 @@ import {
 } from './extraTabs';
 import { renderEncyclopediaWiki } from './wiki';
 import { createAiLabState, renderAiLabTab, type AiLabState } from './aiLab';
+import {
+  createDefaultSimulatorState,
+  renderSimulatorTab,
+  type SimulatorUiState,
+} from './simulator';
+import { renderSettingsTab } from './settingsTab';
 import { buildingIconSvg, resourceIconSvg, sparklineSvg } from '../icons';
 import {
+  computeEvaScore,
   estimateContractAcceptance,
   estimateRetailUnitsPerHour,
   getAcademyApprenticeSlots,
   getAcademyExecBonus,
+  getAccountingDiff,
   getAccountingOverheadBreakdown,
   getAiCompanyValue,
-  getBankUpkeepReduction,
+  getBankAccountingLift,
   getBaseAoPct,
   getBondsPurchasedTotal,
   getBondsSoldTotal,
@@ -63,6 +75,7 @@ import {
   getContractBreakEvenPrice,
   getCreditRating,
   getDayOfWeekLabel,
+  getDisruptionModifiers,
   getEffectiveAccountingSkill,
   getEffectiveAoPct,
   getEffectiveCommunicationSkill,
@@ -205,6 +218,15 @@ export interface UiDraft {
   timeSkipInput: string;
   // Experiential AI Testing Lab state
   aiLab: AiLabState;
+  // v5 Simulator, Accounting Diff & Timeline state
+  simulator?: SimulatorUiState;
+  accountingDiffMode: 'today_vs_yesterday' | 'today_vs_7d' | 'by_stream';
+  timelineScrubIdx: number;
+  standingOrderQty: number;
+  standingOrderPrice: number;
+  priceAlertCond: 'above' | 'below';
+  priceAlertPrice: number;
+  zoneLabelDraft: string;
 }
 
 export function createInitialDraft(): UiDraft {
@@ -284,6 +306,13 @@ export function createInitialDraft(): UiDraft {
     viewingCompanyPlot: 0,
     timeSkipInput: '6h',
     aiLab: createAiLabState(),
+    accountingDiffMode: 'today_vs_yesterday',
+    timelineScrubIdx: -1,
+    standingOrderQty: 50,
+    standingOrderPrice: 3.5,
+    priceAlertCond: 'below',
+    priceAlertPrice: 1.0,
+    zoneLabelDraft: '',
   };
 }
 
@@ -499,6 +528,8 @@ function navIcon(id: TabId): string {
     case 'profile': return `<svg ${s}><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
     case 'chat': return `<svg ${s}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
     case 'ai_lab': return `<svg ${s}><path d="M9 3h6"/><path d="M10 3v6.5L5.2 18A2 2 0 0 0 7 21h10a2 2 0 0 0 1.8-3L14 9.5V3"/><line x1="7.5" y1="15" x2="16.5" y2="15"/></svg>`;
+    case 'simulator': return `<svg ${s}><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="16" y2="10"/><line x1="8" y1="14" x2="10" y2="14"/><line x1="14" y1="14" x2="16" y2="14"/><line x1="8" y1="18" x2="16" y2="18"/></svg>`;
+    case 'settings': return `<svg ${s}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
   }
 }
 
@@ -733,6 +764,8 @@ export function renderDrawer(el: HTMLElement, s: GameState, draft: UiDraft, mute
       <button class="simco-drawer-item ${s.selectedTab === 'encyclopedia' ? 'active' : ''}" data-action="drawer-nav" data-tab="encyclopedia"><span>Encyclopedia</span><span>›</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'auctions' ? 'active' : ''}" data-action="drawer-nav" data-tab="auctions"><span>Auctions &amp; Gov</span><span>›</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'profile' ? 'active' : ''}" data-action="drawer-nav" data-tab="profile"><span>Company Profile</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'simulator' ? 'active' : ''}" data-action="drawer-nav" data-tab="simulator"><span>Simulator</span><span class="q-badge">7</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'settings' ? 'active' : ''}" data-action="drawer-nav" data-tab="settings"><span>Settings</span><span>›</span></button>
 
       <div class="simco-drawer-sec" style="margin-top:8px;">SAVES &amp; ACCOUNT</div>
       <button class="simco-drawer-item" data-action="open-saves-modal"><span>Saves &amp; New Start</span><span class="q-badge">${loadSlotRegistry().slots.length}</span></button>
@@ -744,7 +777,7 @@ export function renderDrawer(el: HTMLElement, s: GameState, draft: UiDraft, mute
       <button class="simco-drawer-item" data-action="open-ai-settings"><span>AI Models &amp; Thinking</span><span class="q-badge">${(s.aiSettings?.thinkingLevel ?? 'medium').toUpperCase()}</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'ai_lab' ? 'active' : ''}" data-action="drawer-nav" data-tab="ai_lab"><span>AI Testing Lab</span><span class="q-badge" style="background:var(--primary-blue);color:#fff;">LAB</span></button>
       <button class="simco-drawer-item" data-action="browse-companies"><span>Browse Companies (${PARTNERS.length})</span><span>›</span></button>
-      <button class="simco-drawer-item" data-action="drawer-hq" data-sub="overview"><span>Headquarters &amp; Settings</span><span>›</span></button>
+      <button class="simco-drawer-item" data-action="drawer-hq" data-sub="overview"><span>Headquarters</span><span>›</span></button>
       <button class="simco-drawer-item" data-action="switch-realm" data-realm="${s.realm === 0 ? 1 : 0}"><span>Realms (Active: R${s.realm})</span><span>⇄</span></button>
       <button class="simco-drawer-item" data-action="toggle-theme"><span>Theme: ${s.theme === 'dark' ? 'Dark' : 'Light'}</span><span>${s.theme === 'dark' ? '☀' : '☾'}</span></button>
       <button class="simco-drawer-item" data-action="toggle-guide"><span>${s.onboarding.dismissed ? 'Resume tutorial' : 'Stop tutorial'}</span><span>•</span></button>
@@ -774,6 +807,8 @@ export function renderNavbar(el: HTMLElement, s: GameState): void {
     { id: 'auctions', label: 'Auctions', badge: openAuc > 0 ? `${openAuc}` : undefined, cls: 'amber' },
     { id: 'profile', label: 'Profile' },
     { id: 'chat', label: 'Chat' },
+    { id: 'simulator', label: 'Sim' },
+    { id: 'settings', label: 'Settings' },
     { id: 'ai_lab', label: 'AI Lab', badge: 'LAB', cls: 'blue' },
   ];
 
@@ -870,7 +905,27 @@ function renderMapTabShell(s: GameState, draft: UiDraft): string {
   lastInspectorKey = computeInspectorKey(s, selectedPlot.index, draft);
   const inspectorHtml = renderPlotInspector(s, selectedPlot.index, draft);
 
+  const dEv = s.activeDisruption;
+  const dMods = getDisruptionModifiers(s);
+  const disruptionBanner = dEv
+    ? `<div class="sub-card warn-card" style="margin-bottom:8px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+        <div><strong>⚠ Market Event: ${dEv.title}</strong> — <span style="font-size:12px;">${dEv.summary ?? dEv.description ?? ''}</span></div>
+        <span class="q-badge">Prod ${(dMods.prodSpeedMult * 100).toFixed(0)}% · Retail ${(dMods.retailSpeedMult * 100).toFixed(0)}% · ${Math.max(1, Math.round(dEv.endsTotalHours - s.totalHours))}h left</span>
+      </div>`
+    : '';
+  const zoneLabelsBar = s.settings?.map?.showZoneLabels !== false
+    ? `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 10px;border-top:1px solid var(--border);font-size:11px;">
+        <span class="muted" style="font-weight:700;">Cosmetic Zone Labels (0 bonus):</span>
+        ${[0, 1, 2].map((row) => {
+          const existing = (s.campusZoneLabels ?? []).find((z) => z.row === row);
+          return `<button class="btn btn-xs" data-action="set-zone-label" data-row="${row}" title="Cycle/set cosmetic label for Row ${row + 1}">R${row + 1}: ${existing?.label || 'Unlabeled'}</button>`;
+        }).join('')}
+        <span class="muted" style="margin-left:auto;">Drag built slots to rearrange</span>
+      </div>`
+    : '';
+
   return `
+    ${disruptionBanner}
     <div class="map-layout">
       <section class="panel">
         <div class="panel-header">
@@ -890,8 +945,9 @@ function renderMapTabShell(s: GameState, draft: UiDraft): string {
             <button class="zoom-btn" data-action="campus-zoom-out" title="Zoom Out">−</button>
             <button class="zoom-btn" data-action="campus-zoom-reset" title="Reset View">1:1</button>
           </div>
-          <div class="campus-hint">Click any slot to inspect, build, or rush · Scroll to zoom</div>
+          <div class="campus-hint">Click any slot to inspect, build, or rush · Drag to rearrange · Scroll to zoom</div>
         </div>
+        ${zoneLabelsBar}
       </section>
       <aside class="panel" id="plot-inspector">${inspectorHtml}</aside>
     </div>
@@ -1177,8 +1233,8 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
     let bonusLine = def.description;
     if (def.speedBonusPerLevel) {
       bonusLine = `Active Bonus: +${Math.round(def.speedBonusPerLevel * plot.level * 100)}% company-wide production speed (Total: +${Math.round(getRecreationSpeedBonus(s) * 100)}%).`;
-    } else if (def.upkeepReductionPerLevel) {
-      bonusLine = `Active Bonus: -${Math.round(def.upkeepReductionPerLevel * plot.level * 100)}% facility upkeep & accounting overhead (Total: -${Math.round(getBankUpkeepReduction(s) * 100)}%).`;
+    } else if (def.type === 'bank') {
+      bonusLine = `Active Bonus: Raises CFO Accounting Overhead tax-free threshold by +${fmtMoney(getBankAccountingLift(s))} (L1–40: $50k×skill/lv; L41–50: +$25k×skill/lv). Zero upkeep reduction.`;
     } else if (def.execBonusPerLevel) {
       bonusLine = `Active Bonus: +${Math.round(def.execBonusPerLevel * plot.level * 100)}% executive effectiveness · Apprentice slots unlocked: ${getAcademyApprenticeSlots(s)}/4 (1 per 5 combined Academy levels).`;
     }
@@ -1327,6 +1383,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         const estHrs = totalBaseHours / Math.max(0.2, effSpeed);
 
         let canProduce = parsed.valid && hasEnoughCash(s, wage) && estHrs <= maxQueueHrs + 0.05;
+        let hasMissingInput = false;
         const inpPills = rec.inputs
           .map((inp) => {
             const need =
@@ -1334,7 +1391,10 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
                 ? Math.max(1, Math.ceil(totalOut * 0.125))
                 : Math.max(1, Math.ceil(inp.qty * batchRatio));
             const have = getStockQty(s, inp.itemId, requiredInputQ);
-            if (have < need) canProduce = false;
+            if (have < need) {
+              canProduce = false;
+              hasMissingInput = true;
+            }
             const qSuffix = requiredInputQ > 0 ? ` Q${requiredInputQ}+` : '';
             const itemName = RESOURCES[inp.itemId]?.name ?? inp.itemId;
             return `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;background:var(--well-bg);border:1px solid ${have >= need ? 'var(--border)' : 'var(--danger-border)'};font-size:11px;font-weight:${have >= need ? 500 : 700};" class="${have >= need ? '' : 'neg'}"><span style="display:inline-flex;align-items:center;width:16px;height:16px;flex:0 0 16px;">${resourceIconSvg(inp.itemId)}</span><span>${itemName}${qSuffix}</span><span class="mono">${Math.floor(have)}/${need}</span></span>`;
@@ -1366,6 +1426,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
               <button class="btn btn-success btn-sm" ${canProduce ? '' : 'disabled'} data-action="start-prod" data-plot="${plotIndex}" data-recipe="${rec.id}" data-quality="${useQ}" data-batches="${batches}" ${targetUnitsAttr}>
                 Produce +${totalOut.toLocaleString()}
               </button>
+              ${hasMissingInput ? `<button class="btn btn-xs btn-warning" data-action="restock-prod" data-plot="${plotIndex}" data-recipe="${rec.id}" data-batches="${batches}" title="Buy missing raw inputs from Exchange & start">Restock Missing</button>` : ''}
             </div>
           </div>
         `;
@@ -1457,6 +1518,21 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         Workers: <strong class="mono">${workerCount.toLocaleString()}</strong> · Admin overhead: <strong class="mono">${getEffectiveAoPct(s).toFixed(1)}%</strong>
         ${typeof plot.abundance === 'number' ? `<br/>Abundance: <strong class="mono ${plot.abundance >= 0.85 ? 'pos' : plot.abundance < 0.45 ? 'neg' : 'warn'}">${(plot.abundance * 100).toFixed(1)}%</strong>` : ''}
       </div>
+      ${s.settings?.map?.inspectorMicroViews !== false ? `
+        <div style="margin-top:6px;padding:6px 8px;border-radius:5px;border:1px solid var(--border);background:var(--well-bg);display:flex;align-items:center;gap:8px;">
+          <svg width="86" height="34" viewBox="0 0 86 34" aria-hidden="true">
+            <rect x="1" y="1" width="84" height="32" rx="4" fill="${plot.production ? '#1b3650' : plot.retail ? '#1f3b28' : '#2b3036'}" stroke="var(--border-strong)"/>
+            <rect x="8" y="19" width="70" height="8" rx="2" fill="${plot.hasRobots ? '#3c8cb6' : '#525b66'}"/>
+            <circle cx="20" cy="14" r="4" fill="${plot.production || plot.retail ? '#f0ad4e' : '#6c757d'}"/>
+            <circle cx="43" cy="14" r="4" fill="${plot.production || plot.retail ? '#62b144' : '#6c757d'}"/>
+            <circle cx="66" cy="14" r="4" fill="${plot.hasRobots ? '#5bc0de' : plot.production ? '#f0ad4e' : '#6c757d'}"/>
+          </svg>
+          <div style="font-size:11px;line-height:1.3;">
+            <div style="font-weight:700;">Floor View · ${plot.production ? 'Active Line' : plot.retail ? 'Storefront Open' : 'Standby'}</div>
+            <div class="muted">${plot.hasRobots ? 'Automated line (−3% wages)' : 'Standard crew'} · Tier ${Math.min(6, Math.max(1, Math.ceil(plot.level / 2)))}</div>
+          </div>
+        </div>
+      ` : ''}
     </div>
     ${bodyHtml}
   `;
@@ -1983,6 +2059,26 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
             `).join('')}
           </div>
         ` : ''}
+        <div class="sub-card" style="margin-top:8px;">
+          <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-2);">Smart Price Alerts (${(s.priceAlerts ?? []).length})</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;align-items:center;">
+            <select data-draft="priceAlertCond" style="height:28px;font-size:12px;">
+              <option value="below" ${draft.priceAlertCond === 'below' ? 'selected' : ''}>Below</option>
+              <option value="above" ${draft.priceAlertCond === 'above' ? 'selected' : ''}>Above</option>
+            </select>
+            <input type="number" step="0.05" min="0.01" value="${draft.priceAlertPrice > 0 ? draft.priceAlertPrice : getSpotPrice(s, s.selectedMarketItem, 0).toFixed(2)}" data-draft="priceAlertPrice" style="width:76px;height:28px;font-size:12px;" />
+            <button class="btn btn-xs btn-primary" data-action="add-price-alert" data-item="${s.selectedMarketItem}">Alert ${RESOURCES[s.selectedMarketItem]?.name ?? s.selectedMarketItem}</button>
+          </div>
+          ${(s.priceAlerts ?? []).map((a) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:4px;border-top:1px solid var(--border);padding-top:4px;">
+              <span>${RESOURCES[a.itemId]?.name ?? a.itemId} ${a.condition} <b class="mono">${fmtMoney(a.targetPrice)}</b></span>
+              <span style="display:flex;gap:4px;">
+                <button class="btn btn-xs ${a.enabled ? 'btn-success' : ''}" data-action="toggle-price-alert" data-id="${a.id}">${a.enabled ? 'ON' : 'OFF'}</button>
+                <button class="btn btn-xs btn-danger" data-action="delete-price-alert" data-id="${a.id}">✕</button>
+              </span>
+            </div>
+          `).join('')}
+        </div>
       </aside>
     </div>
   `;
@@ -2078,7 +2174,30 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
       ['Upkeep, AO & Bond Interest', -a.upkeepAndBondInterest, -y.upkeepAndBondInterest, false],
       ['R&D Expense', -a.rdExpense, -y.rdExpense, false],
     ];
+    const diffMode = draft.accountingDiffMode ?? 'today_vs_yesterday';
+    const diffData = getAccountingDiff(s, diffMode);
+    const evaScore = computeEvaScore(s);
+    const sbUsedToday = s.simBoostCashToday ?? 0;
+    const sbRemToday = Math.max(0, SIMBOOST_CASH_EXCHANGE_DAILY_CAP - sbUsedToday);
+    const snaps = s.timelineSnapshots ?? [];
+    const scrubIdx = draft.timelineScrubIdx >= 0 && draft.timelineScrubIdx < snaps.length ? draft.timelineScrubIdx : Math.max(0, snaps.length - 1);
+    const activeSnap = snaps[scrubIdx];
     body = `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:stretch;">
+        <div class="sub-card" style="flex:1;min-width:190px;">
+          <div style="font-size:11px;font-weight:700;color:var(--text-2);">EVA SCORE (ECONOMIC VALUE ADDED)</div>
+          <div class="mono" style="font-size:20px;font-weight:700;color:${evaScore >= 0 ? 'var(--simco-green)' : 'var(--danger-bg)'};">${fmtMoney(evaScore)}</div>
+          <div class="panel-sub">Net profit minus cost of capital</div>
+        </div>
+        <div class="sub-card" style="flex:1;min-width:240px;">
+          <div style="font-size:11px;font-weight:700;color:var(--text-2);">SIM BOOST → CASH EXCHANGE</div>
+          <div class="panel-sub">Remaining today: <strong class="mono">${fmtMoney(sbRemToday)}</strong> / ${fmtMoney(SIMBOOST_CASH_EXCHANGE_DAILY_CAP)} cap</div>
+          <div style="display:flex;gap:6px;margin-top:4px;">
+            <button class="btn btn-xs btn-primary" ${sbRemToday >= 500 && hasEnoughBoosts(s, 1) ? '' : 'disabled'} data-action="exchange-sb-cash" data-boosts="1">1 SB → $500</button>
+            <button class="btn btn-xs btn-primary" ${sbRemToday >= 2500 && hasEnoughBoosts(s, 5) ? '' : 'disabled'} data-action="exchange-sb-cash" data-boosts="5">5 SB → $2,500</button>
+          </div>
+        </div>
+      </div>
       <div class="table-wrap" style="margin-bottom:10px;">
         <table>
           <thead><tr><th>Line Item</th><th>Today (Day ${s.day})</th><th>Yesterday</th></tr></thead>
@@ -2092,6 +2211,39 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
           </tbody>
         </table>
       </div>
+      <div class="sub-card" style="margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+          <strong>Accounting Diff Comparison</strong>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-xs ${diffMode === 'today_vs_yesterday' ? 'btn-primary' : ''}" data-action="acct-diff-mode" data-mode="today_vs_yesterday">vs Yesterday</button>
+            <button class="btn btn-xs ${diffMode === 'today_vs_7d' ? 'btn-primary' : ''}" data-action="acct-diff-mode" data-mode="today_vs_7d">vs 7d Avg</button>
+            <button class="btn btn-xs ${diffMode === 'by_stream' ? 'btn-primary' : ''}" data-action="acct-diff-mode" data-mode="by_stream">By Stream</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Metric</th><th>Current</th><th>Reference</th><th>Delta</th></tr></thead>
+            <tbody>
+              ${diffData.rows.map((r) => `<tr><td>${r.label}</td><td class="mono">${fmtMoney(r.current)}</td><td class="mono muted">${fmtMoney(r.reference)}</td><td class="mono ${r.delta >= 0 ? 'pos' : 'neg'}">${r.delta >= 0 ? '+' : ''}${fmtMoney(r.delta)}</td></tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      ${snaps.length > 0 && activeSnap ? `
+        <div class="sub-card" style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong>Historical Timeline Replay (${snaps.length} snapshots)</strong>
+            <span class="q-badge">Day ${activeSnap.day} · ${String(activeSnap.hour ?? 0).padStart(2, '0')}:00</span>
+          </div>
+          <input type="range" min="0" max="${Math.max(0, snaps.length - 1)}" value="${scrubIdx}" data-timeline-scrub="1" style="width:100%;margin:8px 0;" />
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;font-size:12px;">
+            <div><span class="muted">CV</span><div class="mono"><b>${fmtMoney(activeSnap.companyValue ?? activeSnap.cv ?? 0)}</b></div></div>
+            <div><span class="muted">Cash</span><div class="mono"><b>${fmtMoney(activeSnap.cash)}</b></div></div>
+            <div><span class="muted">Level</span><div class="mono"><b>Lv.${activeSnap.level}</b></div></div>
+            <div><span class="muted">Profit</span><div class="mono"><b>${fmtMoney(activeSnap.dailyProfit ?? 0)}</b></div></div>
+          </div>
+        </div>
+      ` : ''}
       <div class="sub-card">
         <div style="font-weight:700;font-size:13px;">Progressive Accounting Overhead Brackets (00:00 UTC)</div>
         <div class="panel-sub">Taxable Base: <strong class="mono">${fmtMoney(aoInfo.base)}</strong> · CFO Lift: <strong class="mono pos">${fmtMoney(aoInfo.cfoLift)}</strong> · Est. Fee: <strong class="mono warn">${fmtMoney(aoInfo.dailyFee)}/day</strong></div>
@@ -2129,17 +2281,13 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
           <div class="sub-card">
             <strong>Issue Custom Corporate Bond</strong>
             <div class="wiki-calc-controls" style="margin-top:6px;">
-              <label>Principal ($)<input type="number" min="1000" step="1000" value="${custAmt}" data-draft="bondCustomPrincipal" /></label>
-              <label>Daily Rate (%)<input type="number" min="0.25" max="3.5" step="0.05" value="${custRate}" data-draft="bondCustomRatePct" /></label>
-              <label>Maturity
-                <select data-draft="bondCustomMaturityDays">
-                  <option value="7" ${custMat === 7 ? 'selected' : ''}>7 days</option>
-                  <option value="14" ${custMat === 14 ? 'selected' : ''}>14 days</option>
-                  <option value="30" ${custMat === 30 ? 'selected' : ''}>30 days</option>
-                </select>
+              <label>Principal ($5k steps)<input type="number" min="${BOND_INCREMENT_USD}" step="${BOND_INCREMENT_USD}" value="${custAmt}" data-draft="bondCustomPrincipal" /></label>
+              <label>Daily Rate (${BOND_MIN_RATE_PCT}–${BOND_MAX_RATE_PCT}%)<input type="number" min="${BOND_MIN_RATE_PCT}" max="${BOND_MAX_RATE_PCT}" step="0.05" value="${custRate}" data-draft="bondCustomRatePct" /></label>
+              <label>Maturity (Fixed)
+                <input type="text" value="14 days" disabled style="opacity:0.75;" />
               </label>
             </div>
-            <div class="panel-sub">Est. daily coupon: <strong class="mono neg">${fmtMoney(dailyCouponEst)}/day</strong> · Total to call day: <strong class="mono">${fmtMoney(dailyCouponEst * custMat)}</strong></div>
+            <div class="panel-sub">Est. daily coupon: <strong class="mono neg">${fmtMoney(dailyCouponEst)}/day</strong> · 14-day total: <strong class="mono">${fmtMoney(dailyCouponEst * 14)}</strong></div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
               <button class="btn btn-primary btn-sm" data-action="issue-bond-custom">Issue Custom Bond</button>
               <button class="btn btn-xs" data-action="issue-bond" data-amt="5000">Quick $5k</button>
@@ -2449,6 +2597,23 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
             </div>
           </div>
         ` : ''}
+        <div class="sub-card" style="margin-top:10px;">
+          <div style="font-weight:700;font-size:12px;margin-bottom:4px;">Standing Orders (Auto-Execute Daily at 00:00 UTC)</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+            <input type="number" min="1" value="${draft.standingOrderQty}" data-draft="standingOrderQty" style="width:72px;height:28px;font-size:12px;" title="Daily Qty" />
+            <input type="number" min="0.05" step="0.05" value="${draft.standingOrderPrice}" data-draft="standingOrderPrice" style="width:78px;height:28px;font-size:12px;" title="Unit Price" />
+            <button class="btn btn-xs btn-success" data-action="create-standing-order">+ Add for ${RESOURCES[draft.contractItem]?.name ?? draft.contractItem} Q${draft.contractQuality}</button>
+          </div>
+          ${(s.standingOrders ?? []).length === 0 ? `<div class="panel-sub" style="margin-top:4px;">No standing orders yet. Uses the selected Partner, Type, Product &amp; Quality above.</div>` : (s.standingOrders ?? []).map((so) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:5px;padding-top:4px;border-top:1px solid var(--border);gap:6px;">
+              <span><b>${so.direction === 'buy_from_player' ? 'SELL' : 'BUY'}</b> ${so.dailyQty}× ${RESOURCES[so.itemId]?.name ?? so.itemId} Q${so.quality} @ <span class="mono">${fmtMoney(so.unitPrice)}</span></span>
+              <span style="display:flex;gap:4px;">
+                <button class="btn btn-xs ${so.enabled ? 'btn-success' : ''}" data-action="toggle-standing-order" data-id="${so.id}">${so.enabled ? 'ON' : 'OFF'}</button>
+                <button class="btn btn-xs btn-danger" data-action="delete-standing-order" data-id="${so.id}">✕</button>
+              </span>
+            </div>
+          `).join('')}
+        </div>
         ${s.contractHistory.length > 0 ? `<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>ID</th><th>Item</th><th>Terms</th><th>Status</th><th></th></tr></thead><tbody>${s.contractHistory.slice(0, 6).map((c) => `<tr><td class="mono">${c.id}</td><td>${RESOURCES[c.itemId]?.name ?? c.itemId} Q${c.quality}</td><td class="mono">${c.qty} @ ${fmtMoney(c.unitPrice)}</td><td><span class="q-badge">${c.status}</span></td><td><button class="btn btn-xs" data-action="save-contract-template" data-id="${c.id}" title="Save as reusable template">★ Save</button></td></tr>`).join('')}</tbody></table></div>` : ''}
       </aside>
     </div>
@@ -2558,9 +2723,12 @@ function renderExecutivesTab(s: GameState, draft: UiDraft): string {
       <div class="grid-cards">${slotsHtml}</div>
       ${s.execCompetingOffer ? `
         <div class="sub-card warn-card" style="margin-top:8px;flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <div><strong>Competing Offer!</strong> ${s.execCompetingOffer.rivalName} offered your <b>${s.execCompetingOffer.role}</b> <span class="mono">${fmtMoney(s.execCompetingOffer.offerSalary)}/day</span>.</div>
+          <div>
+            <strong>Competing Offer!</strong> ${s.execCompetingOffer.rivalName} offered your <b>${s.execCompetingOffer.role}</b> <span class="mono">${fmtMoney(s.execCompetingOffer.offerSalary)}/day</span> (26h window).
+            <div class="tiny muted">Retain with ≥75% counter-match · If departed, training reimbursement: <strong class="mono pos">${fmtMoney(s.execCompetingOffer.trainingReimbursementUsd ?? 0)}</strong> ($30k/session within 42d)</div>
+          </div>
           <div style="display:flex;gap:6px;">
-            <button class="btn btn-xs btn-success" data-action="respond-offer" data-role="${s.execCompetingOffer.role}" data-choice="match">Match Offer</button>
+            <button class="btn btn-xs btn-success" data-action="respond-offer" data-role="${s.execCompetingOffer.role}" data-choice="match">Match (75%)</button>
             <button class="btn btn-xs btn-primary" data-action="respond-offer" data-role="${s.execCompetingOffer.role}" data-choice="raise10">Raise +10%</button>
             <button class="btn btn-xs btn-danger" data-action="respond-offer" data-role="${s.execCompetingOffer.role}" data-choice="let_go">Let Go</button>
           </div>
@@ -2718,6 +2886,8 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
             <div class="kpi-tile"><span class="k">Taxes &amp; Interest</span><span class="v mono neg">${fmtMoney(rep.taxesAndInterestPaid)}</span></div>
             <div class="kpi-tile"><span class="k">Economy Shift</span><span class="v mono">${rep.economyPhaseChanged ? 'Yes' : 'No'}</span></div>
             <div class="kpi-tile"><span class="k">AI Wake-ups / Actions</span><span class="v mono">${rep.aiWakeupsTriggered ?? 0} / ${rep.aiActionsTaken}</span></div>
+            <div class="kpi-tile"><span class="k">Auctions / Events</span><span class="v mono">${rep.auctionsSettled ?? 0} / ${rep.eventsTriggered ?? 0}</span></div>
+            <div class="kpi-tile"><span class="k">Standing Filled / Decayed</span><span class="v mono">${rep.standingOrdersFilled ?? 0} / ${rep.iceCreamDecayed ?? 0}</span></div>
           </div>
           ${
             rep.aiTriggeredCompanies && rep.aiTriggeredCompanies.length > 0
@@ -3105,13 +3275,13 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
       return `wh:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whShowBlockedOnly ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}:${l.isBlocked ? 1 : 0}:${l.isLocked ? 1 : 0}:${l.displayOnProfile ? 1 : 0}`).join(',')}:${Math.floor(s.cash / 50)}`;
     case 'market':
       // IMPORTANT: exclude volatile prices from structural key so scrolling the 153-item list never teleports!
-      return `mkt:${draft.marketViewMode}:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${devFlag}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}`;
+      return `mkt:${draft.marketViewMode}:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${devFlag}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}:${(s.priceAlerts ?? []).map((a) => `${a.id}:${a.enabled ? 1 : 0}`).join(',')}:${draft.priceAlertCond}:${draft.priceAlertPrice}`;
     case 'hq': {
       const totalPatents = Object.values(s.patents).reduce((a, b) => a + b, 0);
-      return `hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${Math.floor(s.cash / 50)}:${s.day}`;
+      return `hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${Math.floor(s.cash / 50)}:${s.day}:${draft.accountingDiffMode}:${draft.timelineScrubIdx}:${(s.timelineSnapshots ?? []).length}:${s.simBoostCashToday ?? 0}`;
     }
     case 'contracts':
-      return `ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${(s.contractTemplates ?? []).length}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
+      return `ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${(s.contractTemplates ?? []).length}:${(s.standingOrders ?? []).map((o) => `${o.id}:${o.enabled ? 1 : 0}`).join(',')}:${draft.standingOrderQty}:${draft.standingOrderPrice}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
     case 'executives':
       return `exec:${devFlag}:${s.execCompetingOffer ? s.execCompetingOffer.role : 'none'}:${s.extraStaffSlots}:${s.apprentices.map((a) => `${a.id}:${a.skill}:${a.trainingsUsed ?? 0}`).join(',')}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'encyclopedia':
@@ -3119,11 +3289,15 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
     case 'library':
       return `lib:${draft.librarySelectedGuide}:${(s.newspaperArchive ?? []).length}`;
     case 'auctions':
-      return `auc:${(s.auctions ?? []).map((a) => `${a.id}:${a.currentBidUsd}:${a.playerIsHighest ? 1 : 0}`).join(',')}:${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}`).join(',')}:${Math.floor(s.cash / 100)}`;
+      return `auc:${(s.auctions ?? []).map((a) => `${a.id}:${a.bidCount ?? 0}:${a.mySealedBidUsd ?? 0}`).join(',')}:${(s.repositionQueue ?? []).length}:${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}`).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'profile':
       return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${s.aiSettings?.enabled ? 1 : 0}:${s.aiSettings?.useFastTriage !== false ? 1 : 0}:${s.aiSettings?.plannerModel ?? ''}:${s.aiSettings?.fallbackModel ?? ''}:${s.aiSettings?.thinkingLevel ?? ''}:${s.aiSettings?.dmThinkingLevel ?? ''}:${s.aiSettings?.callsToday ?? 0}:${draft.aiServerConfigured ? 1 : 0}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.enabled ? 1 : 0}:${c.lastStatus ?? ''}`).join(',')}:${Math.floor(getCompanyValue(s) / 500)}`;
     case 'chat':
       return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}`).join(',')}`;
+    case 'simulator':
+      return `sim:${JSON.stringify(draft.simulator ?? {})}:${(s.simSavedScenarios ?? []).length}:${s.playerLevel}:${Math.floor(s.cash / 100)}`;
+    case 'settings':
+      return `set:${JSON.stringify(s.settings ?? {})}:${s.theme}`;
     case 'ai_lab': {
       const l = draft.aiLab;
       return `ailab:${l.status?.configured ? 1 : 0}:${l.status?.keyMask ?? ''}:${l.lastSmokeTest?.ok ?? 'n'}:${l.mode}:${l.dmRouteMode}:${l.dmMessage}:${l.condition}:${l.partnerId}:${l.plannerModel}:${l.thinkingLevel}:${l.economyOverride}:${l.dryRun ? 1 : 0}:${l.includeTools ? 1 : 0}:${l.preferFallback ? 1 : 0}:${l.promptDirty ? 1 : 0}:${l.promptViewMode}:${l.running ? 1 : 0}:${l.statusMessage}:${l.selectedRunId ?? ''}:${l.runs.length}:${l.dmTranscript.length}:${l.showAllToolsTable ? 1 : 0}:${l.showToolsJson ? 1 : 0}:${l.showRawJson ? 1 : 0}`;
@@ -3679,6 +3853,13 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       break;
     case 'chat':
       el.innerHTML = renderChatTab(s, draft);
+      break;
+    case 'simulator':
+      if (!draft.simulator) draft.simulator = createDefaultSimulatorState(s);
+      el.innerHTML = renderSimulatorTab(s, draft.simulator);
+      break;
+    case 'settings':
+      el.innerHTML = renderSettingsTab(s);
       break;
     case 'ai_lab':
       el.innerHTML = renderAiLabTab(s, draft.aiLab);

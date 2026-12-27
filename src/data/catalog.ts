@@ -310,8 +310,8 @@ export const EXECUTIVE_NAMES = [
 
 export const EXEC_MANAGEMENT_AO_REDUCTION_PER_POINT = 0.01;
 export const EXEC_ACCOUNTING_TAX_THRESHOLD_PER_POINT = 500000;
-export const EXEC_COMMUNICATION_RETAIL_SPEED_PER_POINT = 0.0075;
-export const EXEC_SCIENCE_PATENT_PROB_PER_POINT = 0.0025;
+export const EXEC_COMMUNICATION_RETAIL_SPEED_PER_POINT = 1 / 300; // 0.3333%/pt (CMP-028)
+export const EXEC_SCIENCE_PATENT_PROB_PER_POINT = 0.000625; // 1% of 6.25% base post-Issue #361 (CMP-031)
 
 export const ROLE_META: Record<
   ExecutiveRole,
@@ -319,7 +319,7 @@ export const ROLE_META: Record<
 > = {
   COO: {
     title: 'Chief Operating Officer',
-    shortEffect: `-${(EXEC_MANAGEMENT_AO_REDUCTION_PER_POINT * 100).toFixed(0)}% Accounting Overhead per Management point`,
+    shortEffect: `-${(EXEC_MANAGEMENT_AO_REDUCTION_PER_POINT * 100).toFixed(0)}% Administration Overhead (AO) per Management point`,
     color: '#10b981',
   },
   CFO: {
@@ -334,7 +334,7 @@ export const ROLE_META: Record<
   },
   CTO: {
     title: 'Chief Technology Officer',
-    shortEffect: `+${(EXEC_SCIENCE_PATENT_PROB_PER_POINT * 100).toFixed(2)}% patent conversion prob per Science point`,
+    shortEffect: `+${(EXEC_SCIENCE_PATENT_PROB_PER_POINT * 100).toFixed(4)}% patent conversion prob per Science point`,
     color: '#a78bfa',
   },
 };
@@ -458,10 +458,10 @@ export const ECONOMY_PHASE_META = {
     id: 0,
     label: 'Recession',
     color: '#d9534f',
-    prodMult: 1.08,
+    prodMult: 1.054,
     retailMult: 0.88,
     retailPriceBias: 0.92,
-    summary: 'Higher production speed (+8%), lower worker cost/u, slower retail sales (-12%).',
+    summary: 'Higher production speed (+5.4%), lower worker cost/u, slower retail sales (-12%).',
   },
   normal: {
     id: 1,
@@ -476,10 +476,10 @@ export const ECONOMY_PHASE_META = {
     id: 2,
     label: 'Boom',
     color: '#62b144',
-    prodMult: 0.93,
+    prodMult: 0.951,
     retailMult: 1.14,
     retailPriceBias: 1.1,
-    summary: 'Slower production speed (-7%), higher retail demand (+14%) & optimal prices.',
+    summary: 'Slower production speed (-4.9%), higher retail demand (+14%) & optimal prices.',
   },
 } as const;
 
@@ -626,7 +626,7 @@ export const LEVEL_XP_TABLE: Record<number, number> = {
   19: 42000, 20: 68000, 21: 110000, 22: 170000, 23: 280000, 24: 400000,
 };
 
-export const RECREATION_BUILDINGS = new Set(['park', 'lake', 'castle']);
+export const RECREATION_BUILDINGS = new Set(['park', 'lake', 'temple', 'castle']);
 export const RECREATION_XP_PER_HOUR = 120;
 export const RECREATION_CYCLE_HOURS = 168; // 7 days
 export const RECREATION_UPKEEP_BOOSTS = 40;
@@ -716,4 +716,177 @@ export const EXEC_TRAINING_COST_USD = 10000;
 export const EXEC_TRAINING_HOURS = 27;
 export const EXEC_MAX_TRAININGS = 20;
 export const EXEC_SEVERANCE_DAYS = 3;
+
+// v5 Full Parity & Approved Feature Constants
+export const SIMBOOST_CASH_EXCHANGE_DAILY_CAP = 10000; // CMP-087 ($10k/day)
+export const SIMBOOST_NAME_CHANGE_COST = 15; // CMP-090
+export const ICE_CREAM_DECAY_PER_HOUR = 0.05; // CMP-088 (5%/hr)
+export const NEW_PLAYER_SPEEDUP_MAX_LEVEL = 5; // CMP-089
+export const NEW_PLAYER_SPEEDUP_MULT = 2.0;
+export const AUCTION_UNLOCK_LEVEL = 20; // CMP-079
+export const AUCTION_MIN_BUILDING_LEVEL = 5;
+export const AUCTION_MIN_ABUNDANCE = 0.95;
+export const AUCTION_DURATION_HOURS = 24;
+export const AUCTION_SELLER_FEE_RATE = 0.2;
+export const AUCTION_EXTRA_LISTING_COSTS = [15, 30];
+export const AUCTION_SIMILAR_LOOKUP_SB = 10;
+export const REPOSITION_QUEUE_MAX = 35;
+export const BOND_INCREMENT_USD = 5000; // CMP-044
+export const BOND_MIN_RATE_PCT = 0.5;
+export const BOND_MAX_RATE_PCT = 2.0;
+export const BOND_MATURITY_DAYS = 14;
+export const POACH_TRIGGER_RAISE_RATIO = 1.33; // CMP-042
+export const POACH_WINDOW_HOURS = 26;
+export const POACH_RETAIN_RATIO = 0.75;
+export const POACH_TRAINING_REIMBURSE_USD = 30000;
+export const POACH_TRAINING_WINDOW_DAYS = 42; // 6 weeks
+
+export interface BuildingTierMeta {
+  tier: 1 | 2 | 3 | 4 | 5 | 6;
+  name: string;
+  minLevel: number;
+  maxLevel: number | null;
+  groundStyle: string;
+  accentColor: string;
+  summary: string;
+}
+
+export const BUILDING_TIERS: BuildingTierMeta[] = [
+  { tier: 1, name: 'Starter', minLevel: 1, maxLevel: 2, groundStyle: 'dirt/gravel', accentColor: '#94a3b8', summary: 'Corrugated metal, cinderblock, gravel yard, tarp, flickering light, pallets' },
+  { tier: 2, name: 'Industrial', minLevel: 3, maxLevel: 5, groundStyle: 'asphalt', accentColor: '#f59e0b', summary: 'Red brick, weathered concrete, painted steel roof, forklift, chimney puff, safety stripes' },
+  { tier: 3, name: 'Commercial', minLevel: 6, maxLevel: 9, groundStyle: 'concrete plaza', accentColor: '#38bdf8', summary: 'Precast concrete, tinted glass, brand accents, loading bay truck, lit logo, HVAC' },
+  { tier: 4, name: 'Corporate', minLevel: 10, maxLevel: 14, groundStyle: 'landscaped courtyard', accentColor: '#10b981', summary: 'Brushed aluminum, curtain-wall glass, hedges, solar arrays, rooftop helipad/antenna' },
+  { tier: 5, name: 'Hi-Tech', minLevel: 15, maxLevel: 19, groundStyle: 'tech pad', accentColor: '#818cf8', summary: 'Matte obsidian/titanium, hex panels, LED trim, glowing coolant pipes, delivery drones, airlocks' },
+  { tier: 6, name: 'Megacorp Monument', minLevel: 20, maxLevel: null, groundStyle: 'glowing grid plaza', accentColor: '#facc15', summary: 'White marble/carbon-composite, skylight dome, gold/neon trim, holographic emblem, sky-bridge' },
+];
+
+export function getBuildingTierMeta(level: number): BuildingTierMeta {
+  const lv = Math.max(1, Math.floor(level));
+  if (lv >= 20) return BUILDING_TIERS[5];
+  if (lv >= 15) return BUILDING_TIERS[4];
+  if (lv >= 10) return BUILDING_TIERS[3];
+  if (lv >= 6) return BUILDING_TIERS[2];
+  if (lv >= 3) return BUILDING_TIERS[1];
+  return BUILDING_TIERS[0];
+}
+
+export const DISRUPTION_EVENT_TEMPLATES = [
+  {
+    id: 'port_strike',
+    kind: 'port_strike' as const,
+    title: 'Global Port Strike',
+    summary: 'Container backlogs push transport costs sharply higher across shipping lanes.',
+    description: 'Container backlogs push transport costs sharply higher across shipping lanes.',
+    tone: 'warn' as const,
+    affectedCategory: 'energy',
+    priceMult: 1.0,
+    prodSpeedMult: 0.92,
+    retailSpeedMult: 1.0,
+    transportMult: 1.4,
+    durationHours: 24,
+  },
+  {
+    id: 'copper_shortage',
+    kind: 'copper_shortage' as const,
+    title: 'Copper & Minerals Shortage',
+    summary: 'Refinery outages tighten ore and metal supply across electronics and construction.',
+    description: 'Refinery outages tighten ore and metal supply across electronics and construction.',
+    tone: 'bad' as const,
+    affectedCategory: 'resources',
+    priceMult: 1.3,
+    prodSpeedMult: 0.9,
+    retailSpeedMult: 1.0,
+    transportMult: 1.0,
+    durationHours: 24,
+  },
+  {
+    id: 'holiday_rush',
+    kind: 'holiday_rush' as const,
+    title: 'Retail Holiday Rush',
+    summary: 'Consumer foot traffic surges across retail storefronts and dining outlets.',
+    description: 'Consumer foot traffic surges across retail storefronts and dining outlets.',
+    tone: 'good' as const,
+    affectedCategory: 'all',
+    priceMult: 1.0,
+    prodSpeedMult: 1.0,
+    retailSpeedMult: 1.25,
+    transportMult: 1.0,
+    durationHours: 24,
+  },
+  {
+    id: 'heatwave',
+    kind: 'heatwave' as const,
+    title: 'Continental Heatwave',
+    summary: 'Record temperatures spike cooling demand for power and water utilities.',
+    description: 'Record temperatures spike cooling demand for power and water utilities.',
+    tone: 'warn' as const,
+    affectedCategory: 'energy',
+    priceMult: 1.25,
+    prodSpeedMult: 0.96,
+    retailSpeedMult: 1.08,
+    transportMult: 1.0,
+    durationHours: 24,
+  },
+];
+
+export function createDefaultGameSettings(): import('../types').GameSettings {
+  return {
+    gfx: {
+      preset: 'balanced',
+      buildingTierTextures: true,
+      groundTileEvolution: true,
+      constructionScaffolding: true,
+      tierTransitionVfx: true,
+      abundanceOverlays: true,
+      robotSkinOverlay: true,
+      qualityPreset: 'balanced',
+    },
+    map: {
+      dayNightMode: 'auto',
+      trafficDensity: 'low',
+      weatherAtmosphere: true,
+      weatherIntensity: 0.55,
+      allowDragRearrange: true,
+      showZoneLabels: true,
+      inspectorMicroViews: true,
+      showMilestoneStatues: true,
+    },
+    gameplay: {
+      disruptionFrequency: 'normal',
+      standingOrdersAutoRenew: true,
+      restockSourcePriority: 'exchange_first',
+      accountingDiffDefaultMode: 'today_vs_yesterday',
+    },
+    timeline: {
+      recordingEnabled: true,
+      snapshotIntervalHours: 24,
+      maxSnapshots: 180,
+    },
+    qol: {
+      eventPopupsEnabled: true,
+      offlineBriefingEnabled: true,
+      offlineBriefingMinMinutes: 5,
+      keyboardShortcutsEnabled: true,
+      priceAlertSoundMuted: false,
+      priceAlertsEnabled: true,
+    },
+    sim: {
+      defaultPriceSource: 'live',
+      defaultIncludeTransport: true,
+      persistLastScenario: true,
+    },
+  };
+}
+
+export function getOpenExchangeOrderLimit(playerLevel: number): number {
+  const lv = Math.max(1, Math.floor(playerLevel));
+  return Math.min(100, Math.max(5, lv * 2 + 4));
+}
+
+export function getMaxBondInvestorPct(playerLevel: number): number {
+  if (playerLevel >= 20) return 0.05;
+  if (playerLevel >= 15) return 0.03;
+  return 0.01;
+}
+
 
