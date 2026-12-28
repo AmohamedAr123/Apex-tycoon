@@ -206,6 +206,9 @@ const aiController = new AiRivalController(
   (text, tone) => pushToast(text, tone)
 );
 
+let lastRestockConfirmKey: string | null = null;
+let lastRestockConfirmAt = 0;
+
 const bgCanvas = document.getElementById('bg-canvas') as HTMLCanvasElement;
 const titleScreen = document.getElementById('title-screen') as HTMLElement;
 const appEl = document.getElementById('app') as HTMLElement;
@@ -375,8 +378,10 @@ function enterGame(resumeExisting: boolean): void {
   state.speed = 1;
   if (resumeExisting) {
     syncRealTimeClock(state, simCallbacks);
-    const minSecs = (state.settings?.qol?.offlineBriefingMinMinutes ?? 5) * 60;
+    const minMins = state.settings?.qol?.offlineBriefingMinMinutes ?? 15;
+    const minSecs = minMins * 60;
     if (
+      minMins > 0 &&
       state.pendingOfflineSummary &&
       state.settings?.qol?.offlineBriefingEnabled !== false &&
       state.pendingOfflineSummary.elapsedSeconds >= minSecs
@@ -387,6 +392,10 @@ function enterGame(resumeExisting: boolean): void {
     state.lastRealTimestampMs = Date.now();
   }
   draft.companyNameDraft = state.companyName;
+  const prefDiff = state.settings?.qol?.accountingDiffDefaultMode ?? state.settings?.gameplay?.accountingDiffDefaultMode;
+  if (prefDiff) {
+    draft.accountingDiffMode = prefDiff === 'avg_7d' ? 'today_vs_7d' : prefDiff;
+  }
   applyTheme();
   resetRenderCaches();
   titleScreen.classList.add('hidden');
@@ -1414,6 +1423,12 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'wiki-set-level': {
+      const lv = Math.max(1, Number(target.dataset.level) || 1);
+      draft.encCalcLevel = lv;
+      playSfx('click');
+      break;
+    }
     case 'enc-back': {
       if (draft.encHistoryIdx > 0) {
         draft.encHistoryIdx -= 1;
@@ -1783,8 +1798,17 @@ document.addEventListener('click', (e) => {
       const plotIdx = Number(target.dataset.plot);
       const recipeId = target.dataset.recipe ?? '';
       const batches = Number(target.dataset.batches ?? 1) || 1;
-      if (recipeId && restockMissingProductionInputs(state, plotIdx, recipeId, batches, simCallbacks)) {
-        persistActiveSave();
+      const confirmKey = `${plotIdx}:${recipeId}:${batches}`;
+      const nowMs = Date.now();
+      const confirmed = lastRestockConfirmKey === confirmKey && nowMs - lastRestockConfirmAt < 10_000;
+      if (recipeId) {
+        if (restockMissingProductionInputs(state, plotIdx, recipeId, batches, simCallbacks, confirmed)) {
+          lastRestockConfirmKey = null;
+          persistActiveSave();
+        } else {
+          lastRestockConfirmKey = confirmKey;
+          lastRestockConfirmAt = nowMs;
+        }
       }
       break;
     }
@@ -2099,8 +2123,27 @@ document.addEventListener('change', (e) => {
   if (el.dataset.settingSelect) {
     const path = el.dataset.settingSelect;
     const raw = el.value;
-    const val = path === 'qol.offlineBriefingMinMinutes' ? Number(raw) : raw;
+    const val =
+      path === 'qol.offlineBriefingMinMinutes' || path === 'timeline.snapshotIntervalHours'
+        ? Number(raw)
+        : raw;
     updateGameSetting(state, path, val);
+    if (path === 'qol.accountingDiffDefaultMode' || path === 'gameplay.accountingDiffDefaultMode') {
+      draft.accountingDiffMode = raw === 'avg_7d' ? 'today_vs_7d' : (raw as typeof draft.accountingDiffMode);
+    }
+    playSfx('click');
+    persistActiveSave();
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.settingNumber) {
+    const path = el.dataset.settingNumber;
+    const input = el as HTMLInputElement;
+    const rawNum = Number(input.value);
+    const min = input.min !== '' ? Number(input.min) : -Infinity;
+    const max = input.max !== '' ? Number(input.max) : Infinity;
+    const clamped = Number.isFinite(rawNum) ? Math.max(min, Math.min(max, rawNum)) : (Number.isFinite(min) ? min : 0);
+    updateGameSetting(state, path, clamped);
     playSfx('click');
     persistActiveSave();
     renderAll(true);
@@ -2431,8 +2474,10 @@ window.addEventListener('beforeunload', saveTimestampNow);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.screen === 'playing') {
     const caughtUp = syncRealTimeClock(state, simCallbacks);
-    const minSecs = (state.settings?.qol?.offlineBriefingMinMinutes ?? 5) * 60;
+    const minMins = state.settings?.qol?.offlineBriefingMinMinutes ?? 15;
+    const minSecs = minMins * 60;
     if (
+      minMins > 0 &&
       caughtUp >= minSecs &&
       state.pendingOfflineSummary &&
       state.settings?.qol?.offlineBriefingEnabled !== false

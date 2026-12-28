@@ -1,4 +1,4 @@
-import { BUILDING_ARTWORK_URL, getItemArtworkUrl } from '../config';
+import { getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
 import { BUILDINGS, PARTNERS, RESOURCES, resolvePartnerByName } from '../data/catalog';
 import {
   ACHIEVEMENT_DEFS,
@@ -9,6 +9,7 @@ import {
 } from '../data/libraryGuides';
 import {
   getAchievementProgress,
+  getBuildingVisualTier,
   getCompanyValue,
   getLeaderboardEntries,
   getLotQty,
@@ -432,7 +433,6 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
               <select data-ai-setting="plannerModel" style="padding:5px 7px;">
                 <option value="gemini-3.5-flash-lite" ${(s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite') === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite (Fast)</option>
                 <option value="gemini-3.1-flash-lite" ${s.aiSettings?.plannerModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>gemini-3.1-flash-lite (Lite)</option>
-                <option value="gemini-2.5-flash" ${s.aiSettings?.plannerModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Balanced)</option>
                 <option value="gemma-4-26b-a4b-it" ${s.aiSettings?.plannerModel === 'gemma-4-26b-a4b-it' ? 'selected' : ''}>gemma-4-26b-a4b-it (Compact ≤10k)</option>
                 <option value="gemma-4-31b-it" ${s.aiSettings?.plannerModel === 'gemma-4-31b-it' ? 'selected' : ''}>gemma-4-31b-it (Compact ≤10k)</option>
               </select>
@@ -442,7 +442,6 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
               <select data-ai-setting="fallbackModel" style="padding:5px 7px;">
                 <option value="gemini-3.1-flash-lite" ${(s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite') === 'gemini-3.1-flash-lite' ? 'selected' : ''}>gemini-3.1-flash-lite (Lite)</option>
                 <option value="gemini-3.5-flash-lite" ${s.aiSettings?.fallbackModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite (Fast)</option>
-                <option value="gemini-2.5-flash" ${s.aiSettings?.fallbackModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash (Balanced)</option>
                 <option value="gemma-4-26b-a4b-it" ${s.aiSettings?.fallbackModel === 'gemma-4-26b-a4b-it' ? 'selected' : ''}>gemma-4-26b-a4b-it (Compact ≤10k)</option>
                 <option value="gemma-4-31b-it" ${s.aiSettings?.fallbackModel === 'gemma-4-31b-it' ? 'selected' : ''}>gemma-4-31b-it (Compact ≤10k)</option>
               </select>
@@ -552,7 +551,7 @@ export function renderAuctionsTab(s: GameState): string {
                       return `
                       <div class="ach-card">
                         <div style="display:flex;align-items:center;gap:10px;">
-                          <img src="${BUILDING_ARTWORK_URL}/${esc(auc.buildingType)}.png" style="width:48px;height:48px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:var(--well-bg);padding:3px;" />
+                          <img src="${getBuildingArtworkUrl(auc.buildingType, getBuildingVisualTier(auc.level))}" style="width:48px;height:48px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:var(--well-bg);padding:3px;" />
                           <div style="flex:1;">
                             <button class="wiki-link" data-action="enc-open-building" data-building="${esc(auc.buildingType)}">${esc(def?.name ?? auc.buildingType)} · Lv.${auc.level}</button>
                             <div class="tiny muted">${(() => {

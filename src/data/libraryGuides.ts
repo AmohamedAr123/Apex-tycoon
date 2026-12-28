@@ -32,7 +32,7 @@ export const LIBRARY_GUIDES: LibraryGuide[] = [
       {
         heading: 'Clean-Room Additions Documented',
         bullets: [
-          'Bio-Greenhouse (Plantation) and Agri-R&D Lab are custom clean-room facilities added alongside the 54 core buildings (56 total).',
+          'Agri-R&D Lab is a custom clean-room facility added alongside the 54 core buildings (55 total).',
           'Temple / Castle serves as the monument recreation facility (120 XP/hr over 168h, 40 SB weekly upkeep).',
         ],
       },

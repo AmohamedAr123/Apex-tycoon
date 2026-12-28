@@ -1187,13 +1187,17 @@ export function executeAiTool(
       if (idx >= 0) {
         const [c] = s.contracts.splice(idx, 1);
         if (c.transportReserved && c.transportReserved > 0) {
+          const unitCost = c.transportUnitCostBasis ?? (s.market.transport?.price ?? 0.37);
           const ex = s.inventory.find((l) => l.itemId === 'transport' && l.quality === 0);
           if (ex) {
-            ex.qty = round2(ex.qty + c.transportReserved);
+            const totalQty = ex.qty + c.transportReserved;
+            ex.avgCost = totalQty > 0 ? round2((ex.qty * ex.avgCost + c.transportReserved * unitCost) / totalQty) : unitCost;
+            ex.qty = round2(totalQty);
           } else {
-            s.inventory.push({ itemId: 'transport', quality: 0, qty: c.transportReserved, avgCost: s.market.transport?.price ?? 0.35 });
+            s.inventory.push({ itemId: 'transport', quality: 0, qty: c.transportReserved, avgCost: unitCost });
           }
           c.transportReserved = 0;
+          c.transportUnitCostBasis = undefined;
         }
         c.status = 'declined';
         s.contractHistory.unshift(c);

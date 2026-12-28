@@ -23,22 +23,51 @@ function selectRow(path: string, label: string, desc: string, value: string, opt
   </div>`;
 }
 
-function rangeRow(path: string, label: string, desc: string, value: number, min: number, max: number, step: number, unit = ''): string {
+function rangeRow(path: string, label: string, desc: string, value: number, min: number, max: number, step: number, display?: string): string {
   return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);gap:12px;">
     <div>
-      <div style="font-weight:700;font-size:13px;">${label} <span class="mono" style="color:var(--primary-blue);">(${value}${unit})</span></div>
+      <div style="font-weight:700;font-size:13px;">${label} <span class="mono" style="color:var(--primary-blue);">(${display ?? value})</span></div>
       <div class="text-muted" style="font-size:11px;">${desc}</div>
     </div>
     <input type="range" min="${min}" max="${max}" step="${step}" value="${value}" data-setting-range="${path}" style="width:150px;cursor:pointer;">
   </div>`;
 }
 
+function numberRow(path: string, label: string, desc: string, value: number, min: number, max: number, step: number): string {
+  return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);gap:12px;">
+    <div>
+      <div style="font-weight:700;font-size:13px;">${label}</div>
+      <div class="text-muted" style="font-size:11px;">${desc}</div>
+    </div>
+    <input type="number" class="form-control mono" min="${min}" max="${max}" step="${step}" value="${value}" data-setting-number="${path}" style="max-width:130px;">
+  </div>`;
+}
+
 export function renderSettingsTab(s: GameState): string {
-  const st = s.settings ?? createDefaultGameSettings();
+  const def = createDefaultGameSettings();
+  const st = s.settings ?? def;
+  const simcalc = st.simcalc ?? def.simcalc!;
+  const qualityPreset = st.gfx.qualityPreset ?? st.gfx.preset ?? 'balanced';
+  const disruptionFreq = st.sim.disruptionFrequency ?? st.gameplay.disruptionFrequency ?? 'normal';
+  const disruptionSeverity = st.sim.disruptionSeverity ?? 1;
+  const restockPriority = st.qol.restockSourcePriority ?? st.gameplay.restockSourcePriority ?? 'cheapest';
+  const restockConfirmAbove = st.qol.restockConfirmAboveUsd ?? 10000;
+  const smartAlertsEnabled = (st.qol.smartAlertsEnabled ?? st.qol.priceAlertsEnabled) !== false;
+  const smartAlertSound = st.qol.smartAlertSound !== undefined ? st.qol.smartAlertSound : st.qol.priceAlertSoundMuted !== true;
+  const diffMode = st.qol.accountingDiffDefaultMode ?? st.gameplay.accountingDiffDefaultMode ?? 'today_vs_yesterday';
+  const simPriceSource = simcalc.defaultPriceSource ?? st.sim.defaultPriceSource ?? 'live';
+
+  const normalizedDisruptionFreq =
+    disruptionFreq === 'high' ? 'frequent' : disruptionFreq === 'off' ? 'rare' : disruptionFreq;
+  const normalizedRestockPriority =
+    restockPriority === 'exchange_first' ? 'exchange' : restockPriority;
+  const normalizedDiffMode =
+    diffMode === 'avg_7d' ? 'today_vs_7d' : diffMode;
+
   return `<div class="workspace-pad">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
       <div>
-        <h2 style="margin:0;">⚙️ Game Settings (31 Options)</h2>
+        <h2 style="margin:0;">Game Settings (31 Spec Options)</h2>
         <div class="text-muted" style="font-size:12px;">All preferences persist in your save file across reloads.</div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -51,54 +80,62 @@ export function renderSettingsTab(s: GameState): string {
 
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;">
       <div class="panel-card">
-        <h3>🎨 Visuals &amp; Textures</h3>
-        ${selectRow('gfx.preset', 'Graphics Quality Preset', 'Master preset that adjusts textures, traffic, and VFX together.', st.gfx.preset, [['low', 'Low (Fast)'], ['balanced', 'Balanced'], ['high', 'High (All VFX)']])}
-        ${toggleRow('gfx.buildingTierTextures', 'Building Tier Textures (T1–T6)', 'Render distinct architectural badges and trim per building level tier.', st.gfx.buildingTierTextures)}
-        ${toggleRow('gfx.groundTileEvolution', 'Ground Tile Evolution', 'Evolve plot ground tiles from dirt → concrete → high-tech campus.', st.gfx.groundTileEvolution)}
+        <h3>Visuals &amp; Textures</h3>
+        ${selectRow('gfx.qualityPreset', 'Graphics Quality Preset', 'Master preset that adjusts textures, traffic, and VFX together.', qualityPreset, [['low', 'Low (2D Static)'], ['balanced', 'Balanced'], ['high', 'High (All VFX)']])}
+        ${toggleRow('gfx.buildingTierTextures', '6-Tier Building Textures (T1–T6)', 'Render distinct architectural badges and trim per building level tier.', st.gfx.buildingTierTextures)}
+        ${toggleRow('gfx.groundTileEvolution', 'Ground / Biome Evolution', 'Evolve plot ground tiles from dirt → concrete → high-tech campus.', st.gfx.groundTileEvolution)}
+        ${toggleRow('gfx.tierTransitionVfx', 'Scaffolding & Tier-Up VFX', 'Trigger scaffolding and celebratory flash/dust effects when crossing T2–T6.', st.gfx.tierTransitionVfx)}
+        ${toggleRow('gfx.abundanceOverlays', 'Abundance Depletion Overlays', 'Highlight ≥95% rich veins and <40% depleted sites on campus map.', st.gfx.abundanceOverlays)}
+        ${toggleRow('gfx.robotSkinOverlay', 'Robot Retrofit Skin', 'Display gleaming automation badge when robots are installed.', st.gfx.robotSkinOverlay)}
         ${toggleRow('gfx.constructionScaffolding', 'Construction Scaffolding & Crane', 'Show scaffolding overlay and crane on plots under construction.', st.gfx.constructionScaffolding)}
-        ${toggleRow('gfx.tierTransitionVfx', 'Tier-Up Flash & Dust VFX', 'Trigger celebratory flash & dust effect when crossing T2–T6.', st.gfx.tierTransitionVfx)}
-        ${toggleRow('gfx.abundanceOverlays', 'Abundance Rich / Depleted Overlays', 'Highlight ≥95% rich veins and <40% depleted sites on campus map.', st.gfx.abundanceOverlays)}
-        ${toggleRow('gfx.robotSkinOverlay', 'Robot Retrofit Skin Overlay', 'Display gleaming automation badge when robots are installed.', st.gfx.robotSkinOverlay)}
       </div>
 
       <div class="panel-card">
-        <h3>🏙️ Living Campus Map</h3>
-        ${selectRow('map.dayNightMode', 'Day / Night Lighting Cycle', 'Tint campus lighting with UTC simulation hour or lock Day/Night.', st.map.dayNightMode, [['auto', 'Auto (UTC Hour)'], ['day', 'Always Day'], ['night', 'Always Night']])}
-        ${selectRow('map.trafficDensity', 'Logistics Mini-Traffic', 'Animated delivery trucks/drones moving between plots.', st.map.trafficDensity, [['off', 'Off'], ['low', 'Low'], ['high', 'High']])}
-        ${toggleRow('map.weatherAtmosphere', 'Economy-Phase Atmosphere', 'Subtle rain/fog in Recession, warm sun glow in Boom.', st.map.weatherAtmosphere)}
-        ${rangeRow('map.weatherIntensity', 'Atmosphere Intensity', 'Strength of economy-phase weather overlay.', st.map.weatherIntensity, 0, 1, 0.05)}
-        ${toggleRow('map.allowDragRearrange', 'Drag-to-Rearrange Plots (Cosmetic)', 'Drag buildings to reorder campus plots (zero bonuses).', st.map.allowDragRearrange)}
+        <h3>Living Campus Map</h3>
+        ${selectRow('map.dayNightMode', 'Day / Night Cycle', 'Tint campus lighting with UTC simulation hour or lock Day/Night.', st.map.dayNightMode, [['auto', 'Auto (UTC)'], ['day', 'Always Day'], ['night', 'Always Night'], ['off', 'Off']])}
+        ${selectRow('map.trafficDensity', 'Mini-Traffic & Logistics', 'Animated delivery trucks/drones moving between plots.', st.map.trafficDensity, [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']])}
+        ${toggleRow('map.weatherAtmosphere', 'Economy-Phase Weather', 'Subtle rain/fog in Recession, warm sun glow in Boom.', st.map.weatherAtmosphere)}
+        ${rangeRow('map.weatherIntensity', 'Weather Effect Intensity', 'Opacity/particle density of economy-phase weather overlay.', st.map.weatherIntensity, 0, 1, 0.05, `${Math.round(st.map.weatherIntensity * 100)}%`)}
+        ${toggleRow('map.allowDragRearrange', 'Drag-to-Rearrange Plots', 'Drag buildings freely on campus grid (zero adjacency bonus).', st.map.allowDragRearrange)}
+        ${toggleRow('map.inspectorMicroViews', 'Interior Micro-View Animations', 'Show live animated interior cutaway inside plot inspector.', st.map.inspectorMicroViews)}
+        ${toggleRow('map.showMilestoneStatues', 'Show Milestone Statues', 'Display unlocked milestone monuments around campus perimeter.', st.map.showMilestoneStatues)}
         ${toggleRow('map.showZoneLabels', 'Campus Row Zone Labels', 'Show cosmetic sector banner labels above each campus row.', st.map.showZoneLabels)}
-        ${toggleRow('map.inspectorMicroViews', 'Inspector Interior Micro-Views', 'Show live animated interior cutaway inside plot inspector.', st.map.inspectorMicroViews)}
-        ${toggleRow('map.showMilestoneStatues', 'Milestone Statues & Trophies', 'Display unlocked milestone monuments around campus.', st.map.showMilestoneStatues)}
       </div>
 
       <div class="panel-card">
-        <h3>⚡ Gameplay &amp; Economy</h3>
-        ${selectRow('gameplay.disruptionFrequency', 'Market Disruption Frequency', 'How often dynamic shocks & windfalls occur.', st.gameplay.disruptionFrequency, [['off', 'Off'], ['normal', 'Normal'], ['high', 'High']])}
-        ${toggleRow('gameplay.standingOrdersAutoRenew', 'Standing Orders Auto-Renew', 'Automatically execute enabled daily B2B standing orders.', st.gameplay.standingOrdersAutoRenew)}
-        ${selectRow('gameplay.restockSourcePriority', 'Quick Restock Priority', 'Preferred sourcing rule for one-click input restock.', st.gameplay.restockSourcePriority, [['exchange_first', 'Exchange Spot'], ['cheapest', 'Cheapest Bid']])}
-        ${selectRow('gameplay.accountingDiffDefaultMode', 'Default Accounting Diff Mode', 'Initial comparison view in HQ Accounting.', st.gameplay.accountingDiffDefaultMode, [['today_vs_yesterday', 'Today vs Yesterday'], ['today_vs_7d', 'Today vs 7d Avg'], ['by_stream', 'By Revenue Stream']])}
-      </div>
-
-      <div class="panel-card">
-        <h3>📈 Timeline, History &amp; QoL</h3>
-        ${toggleRow('timeline.recordingEnabled', 'Record Growth Timeline', 'Capture daily Company Value snapshots for scrub-bar replay.', st.timeline.recordingEnabled)}
-        ${rangeRow('timeline.snapshotIntervalHours', 'Snapshot Interval', 'Game hours between timeline recordings.', st.timeline.snapshotIntervalHours, 1, 24, 1, 'h')}
-        ${rangeRow('timeline.maxSnapshots', 'Max Stored Snapshots', 'Maximum historical entries kept in save.', st.timeline.maxSnapshots, 30, 365, 10)}
+        <h3>Gameplay &amp; Economy</h3>
+        ${toggleRow('sim.disruptionsEnabled', 'Supply-Chain Disruption Events', 'Enable 12–48h global events (Port Strike, Shortage, Holiday Rush).', st.sim.disruptionsEnabled !== false)}
+        ${selectRow('sim.disruptionFrequency', 'Event Frequency', 'Cooldown between disruption events (Rare ~14d, Normal ~7d, Frequent ~3d).', normalizedDisruptionFreq, [['rare', 'Rare (~14d)'], ['normal', 'Normal (~7d)'], ['frequent', 'Frequent (~3d)']])}
+        ${rangeRow('sim.disruptionSeverity', 'Event Impact Scale', 'Multiplies event modifier deltas (25% – 150%).', disruptionSeverity, 0.25, 1.5, 0.05, `${Math.round(disruptionSeverity * 100)}%`)}
+        ${toggleRow('sim.standingOrdersEnabled', 'Contract Standing Orders', 'Allow auto-renewing daily B2B contracts with optional penalties.', st.sim.standingOrdersEnabled !== false)}
+        ${toggleRow('sim.standingOrderAutoPayPenalty', 'Auto-Enforce Missed Delivery Penalty', 'Auto-deduct penalty and log transaction when a standing order is missed.', st.sim.standingOrderAutoPayPenalty !== false)}
         ${toggleRow('qol.eventPopupsEnabled', 'Disruption Event Popups', 'Show toast alerts when dynamic market disruptions start.', st.qol.eventPopupsEnabled)}
-        ${toggleRow('qol.offlineBriefingEnabled', 'Offline Catch-Up Briefing Modal', 'Display executive summary after returning from away.', st.qol.offlineBriefingEnabled)}
-        ${selectRow('qol.offlineBriefingMinMinutes', 'Offline Briefing Minimum Away', 'Minimum real-time minutes away to show catch-up modal.', String(st.qol.offlineBriefingMinMinutes), [['5', '5 minutes'], ['30', '30 minutes'], ['120', '2 hours']])}
-        ${toggleRow('qol.keyboardShortcutsEnabled', 'Keyboard Shortcuts', '1–9 plot select, Tab cycle, E/C/W/S tabs, Esc close.', st.qol.keyboardShortcutsEnabled)}
-        ${toggleRow('qol.priceAlertSoundMuted', 'Mute Price Alert Sound', 'Silence chime when smart price alerts trigger.', st.qol.priceAlertSoundMuted)}
-        ${toggleRow('qol.priceAlertsEnabled', 'Smart Price Alerts Active', 'Enable Exchange target price monitoring.', st.qol.priceAlertsEnabled)}
       </div>
 
       <div class="panel-card">
-        <h3>🧮 Simulator Defaults</h3>
-        ${selectRow('sim.defaultPriceSource', 'Default Price Source', 'Initial price assumption in SIM-02 Build calculator.', st.sim.defaultPriceSource, [['live', 'Live Exchange'], ['base', 'Base Reference'], ['custom', 'Custom Multiplier']])}
-        ${toggleRow('sim.defaultIncludeTransport', 'Include Transport Estimates', 'Factor transport unit notes into simulator outputs.', st.sim.defaultIncludeTransport)}
-        ${toggleRow('sim.persistLastScenario', 'Persist Last Scenario', 'Remember last simulated product & target building in save.', st.sim.persistLastScenario)}
+        <h3>Timeline &amp; History</h3>
+        ${toggleRow('timeline.recordingEnabled', 'Record Empire Growth Timeline', 'Capture Company Value snapshots for replay scrub-bar.', st.timeline.recordingEnabled)}
+        ${selectRow('timeline.snapshotIntervalHours', 'Snapshot Interval (Game Hours)', 'Balances replay smoothness against localStorage save size.', String(st.timeline.snapshotIntervalHours), [['6', '6h'], ['12', '12h'], ['24', '24h'], ['72', '72h']])}
+        ${numberRow('timeline.maxSnapshots', 'Max Stored Snapshots', 'Prunes oldest snapshots beyond cap (30 – 365).', st.timeline.maxSnapshots, 30, 365, 5)}
+      </div>
+
+      <div class="panel-card">
+        <h3>QoL &amp; Alerts</h3>
+        ${selectRow('qol.restockSourcePriority', 'One-Click Restock Source', 'Preferred sourcing rule for the Restock Missing Inputs button.', normalizedRestockPriority, [['cheapest', 'Cheapest Overall'], ['exchange', 'Exchange Only'], ['contracts', 'Contracts Only']])}
+        ${numberRow('qol.restockConfirmAboveUsd', 'Restock Confirmation Threshold ($)', 'Prompt before one-click restock spends above threshold ($0 = always).', restockConfirmAbove, 0, 1000000, 500)}
+        ${toggleRow('qol.smartAlertsEnabled', 'Smart Price Alerts', 'Evaluate player ticker rules (price thresholds) on market updates.', smartAlertsEnabled)}
+        ${toggleRow('qol.smartAlertSound', 'Alert Notification Sound', 'Play audio chime when a smart alert rule triggers.', smartAlertSound)}
+        ${selectRow('qol.accountingDiffDefaultMode', 'Accounting Diff Default View', 'Initial comparison view inside HQ Accounting Diff tab.', normalizedDiffMode, [['today_vs_yesterday', 'Today vs Yesterday'], ['today_vs_7d', 'Last 7d Avg'], ['by_stream', 'By Revenue Stream']])}
+        ${selectRow('qol.offlineBriefingMinMinutes', 'Offline Catch-Up Min Away Time', 'Minimum offline duration before showing catch-up card on reload.', String(st.qol.offlineBriefingMinMinutes), [['5', '5 min'], ['15', '15 min'], ['60', '1 hour'], ['0', 'Off']])}
+        ${toggleRow('qol.keyboardShortcutsEnabled', 'Keyboard Shortcuts', '1–9 plot select, Tab cycle, E/C/W/S tabs, Esc close.', st.qol.keyboardShortcutsEnabled)}
+        ${toggleRow('qol.offlineBriefingEnabled', 'Offline Catch-Up Briefing Modal', 'Display executive summary after returning from away.', st.qol.offlineBriefingEnabled)}
+      </div>
+
+      <div class="panel-card">
+        <h3>Simulator Defaults</h3>
+        ${selectRow('simcalc.defaultPriceSource', 'Default Input Price Source', 'Initial pricing basis for Production Chain & Build Cost Simulator.', simPriceSource, [['live', 'Live Market'], ['base', 'Base Price'], ['warehouse_avg', 'Warehouse Avg Cost'], ['custom', 'Custom']])}
+        ${toggleRow('simcalc.includeAoDefault', 'Include Current Company AO', 'Pre-fill simulator AO% and Executive skills from live GameState.', simcalc.includeAoDefault)}
+        ${toggleRow('simcalc.autoSaveLastScenario', 'Remember Last Simulator Setup', 'Save last selected building, level range, and recipe tree across reloads.', simcalc.autoSaveLastScenario)}
       </div>
     </div>
   </div>`;

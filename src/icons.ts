@@ -9,7 +9,6 @@ export function buildingIconSvg(type: BuildingType, size = 22): string {
       return `<svg ${s} style="color:#38bdf8"><path d="M12 3C12 3 6 10 6 14a6 6 0 0 0 12 0c0-4-6-11-6-11z"/><path d="M9 15.5a3 3 0 0 0 3 2.5"/></svg>`;
     case 'farm':
       return `<svg ${s} style="color:#10b981"><path d="M3 20h18"/><path d="M5 20V11l7-5 7 5v9"/><path d="M9 20v-5h6v5"/><path d="M12 6v4"/></svg>`;
-    case 'plantation':
     case 'forest_nursery':
       return `<svg ${s} style="color:#4ade80"><path d="M4 20h16"/><path d="M5 20v-7a7 7 0 0 1 14 0v7"/><path d="M12 6v14"/><path d="M8 14c1.5-1 3-1 4 0 1-1 2.5-1 4 0"/></svg>`;
     case 'mill':

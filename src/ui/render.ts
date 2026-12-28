@@ -1,4 +1,4 @@
-import { BUILDING_ARTWORK_URL, getItemArtworkUrl } from '../config';
+import { getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
 import { loadSlotRegistry } from '../platform';
 import {
   ABUNDANCE_SPECS,
@@ -70,6 +70,7 @@ import {
   getBondsPurchasedTotal,
   getBondsSoldTotal,
   getBuildingValue,
+  getBuildingVisualTier,
   getCompanyValue,
   getConstructionBreakdown,
   getContractBreakEvenPrice,
@@ -493,7 +494,7 @@ function fmtShortHm(hrs: number): string {
 
 function renderBuildingThumb(def: BuildingDef, large = false): string {
   if (def.hasTexture) {
-    return `<img class="${large ? 'panel-building-img' : 'bldg-thumb'}" src="${BUILDING_ARTWORK_URL}/${def.type}.png" alt="${def.name}" loading="lazy" decoding="async" />`;
+    return `<img class="${large ? 'panel-building-img' : 'bldg-thumb'}" src="${getBuildingArtworkUrl(def.type, 1)}" alt="${def.name}" loading="lazy" decoding="async" />`;
   }
   return `<div class="bldg-thumb-icon ${large ? 'lg' : ''}" style="border-color:${def.color}66">${buildingIconSvg(def.type, large ? 32 : 22)}</div>`;
 }
@@ -1079,7 +1080,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
               return `
                 <div class="simco-build-card" ${isBankLimit ? '' : `data-action="open-build-modal" data-plot="${plotIndex}" data-btype="${b.type}"`} style="${isBankLimit ? 'opacity:0.55;cursor:not-allowed;' : ''}">
                   <div class="simco-build-art-box">
-                    ${b.hasTexture ? `<img src="${BUILDING_ARTWORK_URL}/${b.type}.png" alt="${b.name}" loading="lazy" decoding="async" />` : renderBuildingThumb(b, false)}
+                    ${b.hasTexture ? `<img src="${getBuildingArtworkUrl(b.type, 1)}" alt="${b.name}" loading="lazy" decoding="async" />` : renderBuildingThumb(b, false)}
                     ${b.hasAbundance ? `<span class="cat-pill" style="position:absolute;top:4px;right:4px;">Abundance</span>` : ''}
                   </div>
                   <div class="simco-build-name">${b.name}${isBankLimit ? ' (Limit 1)' : ''}</div>
@@ -1100,7 +1101,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
       <div class="filter-row">
         ${bCats.map((cat) => `<button class="btn btn-xs ${draft.buildCategory === cat ? 'btn-primary' : ''}" data-action="build-cat" data-cat="${cat}">${cat}</button>`).join('')}
       </div>
-      <input type="text" class="search-input" placeholder="Search 56 buildings..." value="${draft.buildSearch.replace(/"/g, '&quot;')}" data-draft="buildSearch" />
+      <input type="text" class="search-input" placeholder="Search ${BUILDING_LIST.length} buildings..." value="${draft.buildSearch.replace(/"/g, '&quot;')}" data-draft="buildSearch" />
       <div class="scroll-list simco-build-grid" style="max-height:460px;">${cards}</div>
     `;
   }
@@ -1497,7 +1498,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
           <div class="simco-bldg-title">${displayName} <span class="status-pill ${status}" style="vertical-align:middle;">${status}</span></div>
           <div class="simco-bldg-level">LEVEL ${plot.level} · SLOT #${plotIndex + 1}</div>
         </div>
-        ${def.hasTexture ? `<img class="simco-bldg-art" src="${BUILDING_ARTWORK_URL}/${def.type}.png" alt="${def.name}" loading="lazy" decoding="async" />` : renderBuildingThumb(def, true)}
+        ${def.hasTexture ? `<img class="simco-bldg-art" src="${getBuildingArtworkUrl(def.type, getBuildingVisualTier(plot.level))}" alt="${def.name}" loading="lazy" decoding="async" />` : renderBuildingThumb(def, true)}
       </div>
       ${
         draft.showBuildingMore
@@ -2908,7 +2909,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
       const plots = p.builtPlots ?? [];
       const topBldgs = plots.slice(0, 5).map((bp) => {
         const bdef = BUILDINGS[bp.buildingType];
-        return `<span class="tag" style="display:inline-flex;align-items:center;gap:4px;"><img src="${BUILDING_ARTWORK_URL}/${bp.buildingType}.png" style="width:16px;height:16px;object-fit:contain;" loading="lazy" decoding="async" />${bdef?.shortName ?? bp.buildingType} Lv.${bp.level}</span>`;
+        return `<span class="tag" style="display:inline-flex;align-items:center;gap:4px;"><img src="${getBuildingArtworkUrl(bp.buildingType, getBuildingVisualTier(bp.level))}" style="width:16px;height:16px;object-fit:contain;" loading="lazy" decoding="async" />${bdef?.shortName ?? bp.buildingType} Lv.${bp.level}</span>`;
       }).join('');
       return `
         <div class="sub-card" style="gap:6px;cursor:pointer;" data-action="view-company" data-partner="${p.id}">
@@ -2999,7 +3000,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
             <span class="company-lvl-badge">Lv.${bLevel} · ${roman[tier - 1]}</span>
           </div>
           <div class="company-bldg-art">
-            <img src="${BUILDING_ARTWORK_URL}/${bType}.png" alt="${bdef?.name ?? bType}" loading="lazy" decoding="async" />
+            <img src="${getBuildingArtworkUrl(bType, tier)}" alt="${bdef?.name ?? bType}" loading="lazy" decoding="async" />
           </div>
           <div class="company-bldg-name">${bdef?.name ?? bType}</div>
           <div class="company-bldg-status ${statusCls}">
@@ -3488,7 +3489,7 @@ function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PAR
     <aside class="panel inspector-panel">
       <div class="panel-header">
         <div class="item-cell">
-          <img src="${BUILDING_ARTWORK_URL}/${plot.buildingType}.png" alt="${def?.name ?? plot.buildingType}" style="width:48px;height:48px;object-fit:contain;border-radius:6px;background:var(--well-bg);padding:2px;" loading="lazy" decoding="async" />
+          <img src="${getBuildingArtworkUrl(plot.buildingType, tier)}" alt="${def?.name ?? plot.buildingType}" style="width:48px;height:48px;object-fit:contain;border-radius:6px;background:var(--well-bg);padding:2px;" loading="lazy" decoding="async" />
           <div>
             <div class="panel-title">${plot.customName || def?.name || plot.buildingType} <span class="status-pill ${statusPill}" style="vertical-align:middle;">${statusPill}</span></div>
             <div class="panel-sub">Plot #${plotIdx + 1} · Level <b class="mono">${plot.level}</b> (${roman[tier - 1]})</div>

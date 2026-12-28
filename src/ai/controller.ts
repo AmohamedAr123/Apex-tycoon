@@ -61,7 +61,6 @@ export const GEMMA4_COMPACT_SYSTEM_PROMPT = [
 
 function modelToBrainLabel(model?: string): AiDecisionLogEntry['brain'] {
   if (model === 'gemini-3.1-flash-lite') return '3.1-flash-lite';
-  if (model === 'gemini-2.5-flash') return '2.5-flash';
   if (model === 'gemma-4-26b-a4b-it') return 'gemma-4-26b';
   if (model === 'gemma-4-31b-it') return 'gemma-4-31b';
   return '3.5-flash-lite';

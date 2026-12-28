@@ -1,4 +1,4 @@
-import { BUILDING_ARTWORK_URL, getItemArtworkUrl } from '../config';
+import { getBuildingArtworkUrl, getItemArtworkUrl, hasCustomTierSprites } from '../config';
 import {
   AVERAGE_SALARY,
   BUILDING_LIST,
@@ -202,7 +202,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
     }
   }
   const spotSell = getSpotPrice(s, itemId, q);
-  const trUnitPrice = s.market.transport?.price ?? 0.35;
+  const trUnitPrice = s.market.transport?.price ?? 0.37;
   const channel = draft.encCalcChannel;
   const unitSalePrice =
     channel === 'retail'
@@ -258,7 +258,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
         producerBuilding
           ? `
           <button class="wflow-bldg-node" data-action="enc-open-building" data-building="${esc(producerBuilding.type)}" title="Open ${esc(producerBuilding.name)} Wiki">
-            <img src="${BUILDING_ARTWORK_URL}/${esc(producerBuilding.type)}.png" alt="${esc(producerBuilding.name)}" loading="lazy" decoding="async" />
+            <img src="${getBuildingArtworkUrl(producerBuilding.type, 1)}" alt="${esc(producerBuilding.name)}" loading="lazy" decoding="async" />
             <div class="wflow-bldg-label">${esc(producerBuilding.name)}</div>
           </button>
           <span class="wflow-chevron" aria-hidden="true">›</span>
@@ -290,7 +290,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
           ? `
           <span class="wflow-chevron" aria-hidden="true">›</span>
           <button class="wflow-bldg-node" data-action="enc-open-building" data-building="${esc(primaryRetail.buildingType)}" title="Sold at ${esc(primaryRetail.buildingName)}">
-            <img src="${BUILDING_ARTWORK_URL}/${esc(primaryRetail.buildingType)}.png" alt="${esc(primaryRetail.buildingName)}" loading="lazy" decoding="async" />
+            <img src="${getBuildingArtworkUrl(primaryRetail.buildingType, 1)}" alt="${esc(primaryRetail.buildingName)}" loading="lazy" decoding="async" />
             <div class="wflow-bldg-label">${esc(primaryRetail.buildingName)}</div>
           </button>
         `
@@ -562,14 +562,46 @@ function renderBuildingDetail(s: GameState, draft: UiDraft, buildingType: string
     `);
   }
 
+  const activeTier = getBuildingVisualTier(targetLv);
+  const hasTierSprites = hasCustomTierSprites(buildingType);
+  const TIER_META: Array<{
+    tier: 1 | 2 | 3 | 4 | 5 | 6;
+    rom: string;
+    range: string;
+    startLv: number;
+    label: string;
+    color: string;
+  }> = [
+    { tier: 1, rom: 'I', range: 'Lv.1–3', startLv: 1, label: 'Starter', color: '#94a3b8' },
+    { tier: 2, rom: 'II', range: 'Lv.4–7', startLv: 4, label: 'Industrial', color: '#38bdf8' },
+    { tier: 3, rom: 'III', range: 'Lv.8–12', startLv: 8, label: 'Modern', color: '#34d399' },
+    { tier: 4, rom: 'IV', range: 'Lv.13–16', startLv: 13, label: 'Solar', color: '#a78bfa' },
+    { tier: 5, rom: 'V', range: 'Lv.17–20', startLv: 17, label: 'Hi-Tech', color: '#22d3ee' },
+    { tier: 6, rom: 'VI', range: 'Lv.21+', startLv: 21, label: 'Future', color: '#fbbf24' },
+  ];
+  const activeTierMeta = TIER_META[activeTier - 1];
+  const getPreviewImg = (tier: number) => getBuildingArtworkUrl(buildingType, tier);
+  const l1BaseBuildHrs = Math.max(0.5, def.buildTimeHrs ?? 2);
+
   return `
     <div class="wflow-canvas" style="padding:18px 16px;">
       <div class="wflow-bldg-hero">
-        <img src="${BUILDING_ARTWORK_URL}/${esc(buildingType)}.png" alt="${esc(def.name)}" />
+        <div class="wflow-bldg-hero-frame tier-${activeTier} ${hasTierSprites ? 'has-sprite' : 'styled-base'}">
+          <img src="${getPreviewImg(activeTier)}" alt="${esc(def.name)} Tier ${activeTierMeta.rom}" />
+          <span class="wflow-tier-pill" style="border-color:${activeTierMeta.color};color:${activeTierMeta.color};">T${activeTier} · ${activeTierMeta.label}</span>
+        </div>
         <div class="wflow-bldg-hero-title">${esc(def.name.toUpperCase())}</div>
+        <div class="wflow-hero-lv-bar">
+          <button class="wcalc-step-btn" data-action="wiki-step" data-field="level" data-delta="-1" title="Decrease preview level">−</button>
+          <span class="tiny" style="font-weight:700;min-width:118px;text-align:center;">
+            Lv.${targetLv} · <span style="color:${activeTierMeta.color};">Tier ${activeTierMeta.rom}</span> (${activeTierMeta.range})
+          </span>
+          <button class="wcalc-step-btn" data-action="wiki-step" data-field="level" data-delta="1" title="Increase preview level">+</button>
+        </div>
         <div class="tiny muted" style="max-width:480px;text-align:center;">${esc(def.description)}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
           <span class="tag">${esc(def.category)}</span>
+          <span class="tag">L1 Build: ${l1BaseBuildHrs}h</span>
           <span class="tag">${Number.isFinite(maxLevel) ? `Max Lv.${maxLevel}` : 'No Max Level'}</span>
           ${def.eligibleForRobots ? `<span class="tag good">Robots Eligible</span>` : ''}
           ${def.hasAbundance ? `<span class="tag warn">Abundance</span>` : ''}
@@ -654,16 +686,23 @@ function renderBuildingDetail(s: GameState, draft: UiDraft, buildingType: string
     </div>
 
     <div class="wiki-section">
-      <div class="wiki-section-title">Visual Level Tiers</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        ${[1, 2, 3, 6, 10, 15]
-          .map((lv) => {
-            const t = getBuildingVisualTier(lv);
-            const rom = ['I', 'II', 'III', 'IV', 'V', 'VI'][t - 1];
-            const col = ['#94a3b8', '#38bdf8', '#34d399', '#a78bfa', '#f59e0b', '#fbbf24'][t - 1];
-            return `<span class="tier-badge" style="color:${col};">Lv.${lv}+ · Tier ${rom}</span>`;
-          })
-          .join('')}
+      <div class="wiki-section-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span>Visual Level Tiers (T1–T6)</span>
+        <span class="tiny muted" style="font-weight:400;">Click a tier to preview its level</span>
+      </div>
+      <div class="wiki-tier-grid">
+        ${TIER_META.map((tm) => {
+          const isCurrent = tm.tier === activeTier;
+          return `
+            <button type="button" class="wiki-tier-card tier-${tm.tier}${isCurrent ? ' active' : ''}" data-action="wiki-set-level" data-level="${tm.startLv}" title="Preview ${esc(def.name)} at Lv.${tm.startLv} (Tier ${tm.rom})">
+              <div class="wiki-tier-stage tier-${tm.tier} ${hasTierSprites ? 'has-sprite' : 'styled-base'}">
+                <img src="${getPreviewImg(tm.tier)}" alt="${esc(def.name)} Tier ${tm.rom}" loading="lazy" decoding="async" />
+              </div>
+              <div class="wiki-tier-name" style="color:${tm.color};">Tier ${tm.rom} · ${tm.label}</div>
+              <div class="wiki-tier-range">${tm.range}</div>
+            </button>
+          `;
+        }).join('')}
       </div>
     </div>
 
@@ -783,7 +822,7 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
                 (b) => `
               <button class="simco-enc-tile" data-action="enc-open-building" data-building="${esc(b.type)}">
                 <div class="simco-enc-tile-top">
-                  <img src="${BUILDING_ARTWORK_URL}/${esc(b.type)}.png" alt="${esc(b.name)}" loading="lazy" decoding="async" />
+                  <img src="${getBuildingArtworkUrl(b.type, 1)}" alt="${esc(b.name)}" loading="lazy" decoding="async" />
                 </div>
                 <div class="simco-enc-tile-lbl">${esc(b.name)}</div>
               </button>`

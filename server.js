@@ -29,7 +29,6 @@ const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 const ALLOWED_PLANNER_MODELS = new Set([
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-2.5-flash',
   'gemma-4-26b-a4b-it',
   'gemma-4-31b-it',
 ]);
@@ -289,13 +288,13 @@ app.post('/api/ai/test', async (req, res) => {
     });
   } catch (err) {
     const details = await extractSdkErrorDetails(err);
-    console.error('[AI test error]', {
+    console.error(`[AI test error] ${JSON.stringify({
       model: requestedPlanner,
       keySource,
       keyMask,
       status: details.status,
       message: details.message,
-    });
+    })}`);
     res.status(details.status).json({
       ok: false,
       keySource,
@@ -329,14 +328,12 @@ app.post('/api/ai/decision', async (req, res) => {
     res.json({ ok: true, modelUsed: FAST_MODEL, result });
   } catch (err) {
     const details = await extractSdkErrorDetails(err);
-    console.error('[AI decision error]', {
+    console.error(`[AI decision error] ${JSON.stringify({
       model: FAST_MODEL,
       status: details.status,
       message: details.message,
       payloadKeys: Object.keys(payload),
-      rawBody: details.rawBody,
-      err,
-    });
+    })}`);
     res.status(details.status).json({ ok: false, error: details.message });
   }
 });
@@ -388,7 +385,7 @@ app.post('/api/ai/plan', async (req, res) => {
     }
     if (model.startsWith('gemma-4-')) {
       payload.generation_config = { thinking_level: level === 'minimal' ? 'minimal' : 'high' };
-    } else if (model !== 'gemini-2.5-flash') {
+    } else {
       payload.generation_config = includeSummaries
         ? { thinking_level: level, thinking_summaries: 'auto' }
         : { thinking_level: level };
@@ -432,26 +429,22 @@ app.post('/api/ai/plan', async (req, res) => {
         return;
       } catch (fallbackErr) {
         const fbDetails = await extractSdkErrorDetails(fallbackErr);
-        console.error('[AI planner fallback error]', {
+        console.error(`[AI planner fallback error] ${JSON.stringify({
           model: fallbackModelToUse,
           status: fbDetails.status,
           message: fbDetails.message,
           payloadKeys: Object.keys(fallbackPayload),
-          rawBody: fbDetails.rawBody,
-          err: fallbackErr,
-        });
+        })}`);
         res.status(fbDetails.status).json({ ok: false, error: fbDetails.message });
         return;
       }
     }
-    console.error('[AI planner error]', {
+    console.error(`[AI planner error] ${JSON.stringify({
       model: primary,
       status: details.status,
       message: details.message,
       payloadKeys: Object.keys(primaryPayload),
-      rawBody: details.rawBody,
-      err,
-    });
+    })}`);
     res.status(details.status).json({ ok: false, error: details.message });
   }
 });

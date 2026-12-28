@@ -273,6 +273,7 @@ export interface B2BContract {
   expiresInHours: number;
   isOutgoing: boolean;
   transportReserved?: number;
+  transportUnitCostBasis?: number;
 }
 
 export interface ActiveResearch {

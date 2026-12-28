@@ -90,7 +90,7 @@ export function createDefaultSimulatorState(s: GameState): SimulatorUiState {
     buildStartLevel: 1,
     buildTargetLevel: Math.max(2, saved?.targetLevel ?? 5),
     buildQty: 1,
-    buildPriceSource: s.settings?.sim?.defaultPriceSource ?? 'live',
+    buildPriceSource: s.settings?.simcalc?.defaultPriceSource ?? s.settings?.sim?.defaultPriceSource ?? 'live',
     buildCustomPrice: 1,
     buildNewPlayerSpeedup: s.playerLevel <= NEW_PLAYER_SPEEDUP_MAX_LEVEL,
     retailItemId: 'smartphones',

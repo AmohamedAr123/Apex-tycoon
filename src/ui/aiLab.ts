@@ -241,7 +241,6 @@ export function hydrateAiLabState(lab: AiLabState, saved: unknown): void {
   if (
     p.plannerModel === 'gemini-3.5-flash-lite' ||
     p.plannerModel === 'gemini-3.1-flash-lite' ||
-    p.plannerModel === 'gemini-2.5-flash' ||
     p.plannerModel === 'gemma-4-26b-a4b-it' ||
     p.plannerModel === 'gemma-4-31b-it'
   ) {
@@ -250,7 +249,6 @@ export function hydrateAiLabState(lab: AiLabState, saved: unknown): void {
   if (
     p.fallbackModel === 'gemini-3.5-flash-lite' ||
     p.fallbackModel === 'gemini-3.1-flash-lite' ||
-    p.fallbackModel === 'gemini-2.5-flash' ||
     p.fallbackModel === 'gemma-4-26b-a4b-it' ||
     p.fallbackModel === 'gemma-4-31b-it'
   ) {
@@ -2014,7 +2012,6 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                         <select data-ailab="plannerModel">
                           <option value="gemini-3.5-flash-lite" ${lab.plannerModel === 'gemini-3.5-flash-lite' ? 'selected' : ''}>gemini-3.5-flash-lite</option>
                           <option value="gemini-3.1-flash-lite" ${lab.plannerModel === 'gemini-3.1-flash-lite' ? 'selected' : ''}>gemini-3.1-flash-lite</option>
-                          <option value="gemini-2.5-flash" ${lab.plannerModel === 'gemini-2.5-flash' ? 'selected' : ''}>gemini-2.5-flash</option>
                           <option value="gemma-4-26b-a4b-it" ${lab.plannerModel === 'gemma-4-26b-a4b-it' ? 'selected' : ''}>gemma-4-26b-a4b-it (Compact ≤10k)</option>
                           <option value="gemma-4-31b-it" ${lab.plannerModel === 'gemma-4-31b-it' ? 'selected' : ''}>gemma-4-31b-it (Compact ≤10k)</option>
                         </select>

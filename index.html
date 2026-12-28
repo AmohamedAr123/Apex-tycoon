@@ -2636,13 +2636,54 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 4px;
+      gap: 6px;
+    }
+    .wflow-bldg-hero-frame {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 176px;
+      height: 152px;
+      border-radius: 12px;
+      padding: 8px;
+      transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .wflow-bldg-hero-frame.has-sprite {
+      background: radial-gradient(circle at 50% 62%, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0));
+      border: 1.5px solid rgba(148, 163, 184, 0.35);
+    }
+    html[data-theme="dark"] .wflow-bldg-hero-frame.has-sprite {
+      background: radial-gradient(circle at 50% 62%, rgba(148, 163, 184, 0.16), rgba(15, 23, 42, 0.04));
     }
     .wflow-bldg-hero img {
-      width: 112px;
-      height: 92px;
+      width: 148px;
+      height: 132px;
       object-fit: contain;
-      filter: drop-shadow(0 5px 10px rgba(0, 0, 0, 0.22));
+      filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.22));
+      transition: transform 0.2s ease, filter 0.2s ease;
+    }
+    .wflow-tier-pill {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 999px;
+      border: 1px solid currentColor;
+      background: rgba(15, 23, 42, 0.82);
+      letter-spacing: 0.03em;
+    }
+    .wflow-hero-lv-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 3px 6px;
+      border-radius: 999px;
+      background: var(--well-bg);
+      border: 1px solid var(--border);
     }
     .wflow-bldg-hero-title {
       font-family: var(--font-heading);
@@ -2650,6 +2691,131 @@
       font-weight: 700;
       letter-spacing: 0.05em;
       color: var(--text-0);
+    }
+    .wiki-tier-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 980px) {
+      .wiki-tier-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+    @media (max-width: 520px) {
+      .wiki-tier-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    .wiki-tier-card {
+      appearance: none;
+      background: var(--panel-bg);
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 6px 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      color: var(--text-0);
+      transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .wiki-tier-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--border-strong);
+    }
+    .wiki-tier-card.active {
+      border-width: 2px;
+      box-shadow: 0 0 0 2px rgba(46, 123, 181, 0.22), 0 6px 14px rgba(0, 0, 0, 0.16);
+    }
+    .wiki-tier-card.tier-1.active { border-color: #94a3b8; }
+    .wiki-tier-card.tier-2.active { border-color: #38bdf8; }
+    .wiki-tier-card.tier-3.active { border-color: #34d399; }
+    .wiki-tier-card.tier-4.active { border-color: #a78bfa; }
+    .wiki-tier-card.tier-5.active { border-color: #22d3ee; box-shadow: 0 0 12px rgba(34, 211, 238, 0.3); }
+    .wiki-tier-card.tier-6.active { border-color: #fbbf24; box-shadow: 0 0 14px rgba(251, 191, 36, 0.35); }
+    .wiki-tier-stage {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 4px;
+      position: relative;
+    }
+    .wiki-tier-stage img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.22));
+    }
+    .wiki-tier-stage.styled-base.tier-1,
+    .wflow-bldg-hero-frame.styled-base.tier-1 {
+      background: linear-gradient(160deg, #b89f7d 0%, #8e7556 100%);
+      border: 1.5px solid #6b563b;
+    }
+    .wiki-tier-stage.styled-base.tier-1 img,
+    .wflow-bldg-hero-frame.styled-base.tier-1 img {
+      filter: sepia(0.22) saturate(0.82) contrast(0.96) drop-shadow(0 4px 8px rgba(0, 0, 0, 0.25));
+    }
+    .wiki-tier-stage.styled-base.tier-2,
+    .wflow-bldg-hero-frame.styled-base.tier-2 {
+      background: linear-gradient(160deg, #cbd5e1 0%, #94a3b8 55%, #b45309 160%);
+      border: 1.5px solid #d97706;
+    }
+    .wiki-tier-stage.styled-base.tier-3,
+    .wflow-bldg-hero-frame.styled-base.tier-3 {
+      background: linear-gradient(160deg, #e2e8f0 0%, #b8c9d9 100%);
+      border: 1.5px solid #2e7bb5;
+    }
+    .wiki-tier-stage.styled-base.tier-4,
+    .wflow-bldg-hero-frame.styled-base.tier-4 {
+      background: linear-gradient(160deg, #dcfce7 0%, #a7f3d0 42%, #cbd5e1 100%);
+      border: 1.5px solid #4d9e57;
+    }
+    .wiki-tier-stage.styled-base.tier-5,
+    .wflow-bldg-hero-frame.styled-base.tier-5 {
+      background: linear-gradient(160deg, #1e293b 0%, #0f172a 100%);
+      border: 1.5px solid #22d3ee;
+      box-shadow: inset 0 0 18px rgba(34, 211, 238, 0.2);
+    }
+    .wiki-tier-stage.styled-base.tier-5 img,
+    .wflow-bldg-hero-frame.styled-base.tier-5 img {
+      filter: drop-shadow(0 0 10px rgba(34, 211, 238, 0.35)) contrast(1.06) brightness(1.04);
+    }
+    .wiki-tier-stage.styled-base.tier-6,
+    .wflow-bldg-hero-frame.styled-base.tier-6 {
+      background: linear-gradient(160deg, #fffbeb 0%, #e0f2fe 58%, #fef3c7 100%);
+      border: 1.5px solid #f59e0b;
+      box-shadow: inset 0 0 22px rgba(56, 189, 248, 0.28);
+    }
+    .wiki-tier-stage.styled-base.tier-6 img,
+    .wflow-bldg-hero-frame.styled-base.tier-6 img {
+      filter: drop-shadow(0 0 12px rgba(251, 191, 36, 0.45)) saturate(1.08) brightness(1.06);
+    }
+    .wflow-bldg-hero-frame.has-sprite.tier-5 {
+      border-color: rgba(34, 211, 238, 0.65);
+      box-shadow: 0 0 18px rgba(34, 211, 238, 0.22);
+    }
+    .wflow-bldg-hero-frame.has-sprite.tier-6 {
+      border-color: rgba(251, 191, 36, 0.72);
+      box-shadow: 0 0 20px rgba(251, 191, 36, 0.26);
+    }
+    .wiki-tier-name {
+      font-family: var(--font-heading);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-align: center;
+      line-height: 1.15;
+    }
+    .wiki-tier-range {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-2);
     }
 
     /* Stacked Vertical-Divider Calculator Cards (Photo 1 Parity) */

@@ -118,18 +118,6 @@ export const RAW_BUILDINGS: RawBuildingSpec[] = [
     "hasTexture": true
   },
   {
-    "id": "plantation",
-    "name": "Bio-Greenhouse",
-    "shortName": "Greenhouse",
-    "category": "Production",
-    "description": "Climate-controlled facility for Sugar Cane, Raw Cocoa, and Hybrid Agri-Seeds.",
-    "buildTimeHrs": 2,
-    "wagePerHr": 172.5,
-    "constructionUnits": 5,
-    "notes": "High-efficiency greenhouse",
-    "hasTexture": true
-  },
-  {
     "id": "mill",
     "name": "Mill",
     "shortName": "Mill",
@@ -879,7 +867,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steel ×3, Batteries ×5, Electric motor ×3",
     "l1UnitsPerHour": 2.7158,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 1499.46
   },
   {
     "name": "Cockpit",
@@ -888,7 +877,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "High grade e-comps ×4, Displays ×8, Basic interior ×1",
     "l1UnitsPerHour": 2.2632,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 3297.24
   },
   {
     "name": "Flight computer",
@@ -897,7 +887,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "High grade e-comps ×4, On-board computer ×2",
     "l1UnitsPerHour": 2.2632,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 2794.26
   },
   {
     "name": "Quadcopter",
@@ -906,7 +897,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "On-board computer ×1, Batteries ×1, Electronic components ×3, Plastic ×2",
     "l1UnitsPerHour": 12.4474,
     "transportPerUnit": 2,
-    "soldAt": "Electronics store"
+    "soldAt": "Electronics store",
+    "basePrice": 790.97
   },
   {
     "name": "Satellite",
@@ -915,7 +907,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Flight computer ×4, Ion drive ×1, High grade e-comps ×8, Attitude control ×2",
     "l1UnitsPerHour": 0.1132,
     "transportPerUnit": 10,
-    "soldAt": "Sales offices"
+    "soldAt": "Sales offices",
+    "basePrice": 34382.28
   },
   {
     "name": "Fuselage",
@@ -924,7 +917,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Carbon composite ×40",
     "l1UnitsPerHour": 3.3038,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 4321.25
   },
   {
     "name": "Heat shield",
@@ -933,7 +927,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steel ×20, Silicon ×30",
     "l1UnitsPerHour": 12.0139,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 514.29
   },
   {
     "name": "Orbital booster",
@@ -942,7 +937,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fuselage ×40, Propellant tank ×16, Rocket engine ×34",
     "l1UnitsPerHour": 1.5017,
     "transportPerUnit": 100,
-    "soldAt": "Non-retail"
+    "soldAt": "Non-retail",
+    "basePrice": 587817.66
   },
   {
     "name": "Propellant tank",
@@ -951,7 +947,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Aluminium ×50, Rocket fuel ×250",
     "l1UnitsPerHour": 4.5052,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 9095.02
   },
   {
     "name": "Starship",
@@ -960,7 +957,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Cockpit ×2, Heat shield ×10, Attitude control ×4, Propellant tank ×6, Rocket engine ×7",
     "l1UnitsPerHour": 0.3003,
     "transportPerUnit": 100,
-    "soldAt": "Non-retail"
+    "soldAt": "Non-retail",
+    "basePrice": 130721.08
   },
   {
     "name": "Sub-orbital 2nd stage",
@@ -969,7 +967,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fuselage ×8, Propellant tank ×2, Flight computer ×2, Ion drive ×4, Attitude control ×2",
     "l1UnitsPerHour": 3.0035,
     "transportPerUnit": 20,
-    "soldAt": "Non-retail"
+    "soldAt": "Non-retail",
+    "basePrice": 101863.05
   },
   {
     "name": "Wing",
@@ -978,7 +977,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Carbon composite ×30, Aluminium ×5",
     "l1UnitsPerHour": 8.1094,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 3283.91
   },
   {
     "name": "Apple pie",
@@ -987,7 +987,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Dough ×1, Apples ×2, Sugar ×2",
     "l1UnitsPerHour": 5.979,
     "transportPerUnit": 2,
-    "soldAt": "Grocery store; Restaurant"
+    "soldAt": "Grocery store; Restaurant",
+    "basePrice": 105
   },
   {
     "name": "Bread",
@@ -997,7 +998,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 11.958,
     "transportPerUnit": 1,
     "soldAt": "Restaurant",
-    "basePrice": 9.8
+    "basePrice": 6.5
   },
   {
     "name": "Dough",
@@ -1006,7 +1007,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Flour ×2, Eggs ×1, Butter ×0.5",
     "l1UnitsPerHour": 11.958,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 6.4
   },
   {
     "name": "Apple cider",
@@ -1015,7 +1017,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Apples ×8",
     "l1UnitsPerHour": 36.5642,
     "transportPerUnit": 1,
-    "soldAt": "Grocery store; Restaurant"
+    "soldAt": "Grocery store; Restaurant",
+    "basePrice": 24.84
   },
   {
     "name": "Ethanol",
@@ -1024,7 +1027,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×20, Sugarcane ×10",
     "l1UnitsPerHour": 60.9403,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 23.33
   },
   {
     "name": "Ginger beer",
@@ -1033,7 +1037,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×1, Vegetables ×3, Sugar ×2",
     "l1UnitsPerHour": 73.1284,
     "transportPerUnit": 1,
-    "soldAt": "Grocery store; Restaurant"
+    "soldAt": "Grocery store; Restaurant",
+    "basePrice": 19.51
   },
   {
     "name": "Orange juice",
@@ -1042,7 +1047,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Oranges ×5, Sugar ×1",
     "l1UnitsPerHour": 91.4105,
     "transportPerUnit": 1,
-    "soldAt": "Grocery store; Restaurant"
+    "soldAt": "Grocery store; Restaurant",
+    "basePrice": 19.5
   },
   {
     "name": "Basic interior",
@@ -1051,7 +1057,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Displays ×2, Plastic ×2, Fabric ×5",
     "l1UnitsPerHour": 31.888,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 332.47
   },
   {
     "name": "Bulldozer",
@@ -1060,7 +1067,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steel ×4, Car body ×1, Combustion engine ×2",
     "l1UnitsPerHour": 5.5804,
     "transportPerUnit": 5,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 2301.07
   },
   {
     "name": "Car body",
@@ -1069,7 +1077,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Aluminium ×30, Glass ×5, Steel ×5",
     "l1UnitsPerHour": 23.916,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 829.35
   },
   {
     "name": "Economy car",
@@ -1078,7 +1087,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Combustion engine ×1, Basic interior ×1, Car body ×1, On-board computer ×1",
     "l1UnitsPerHour": 13.951,
     "transportPerUnit": 5,
-    "soldAt": "Car dealership"
+    "soldAt": "Car dealership",
+    "basePrice": 2396.65
   },
   {
     "name": "Economy e-car",
@@ -1087,7 +1097,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Electric motor ×2, Basic interior ×1, Car body ×1, Batteries ×15, On-board computer ×1",
     "l1UnitsPerHour": 19.93,
     "transportPerUnit": 5,
-    "soldAt": "Car dealership"
+    "soldAt": "Car dealership",
+    "basePrice": 3620.05
   },
   {
     "name": "Luxury car",
@@ -1096,7 +1107,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Combustion engine ×2, Luxury car interior ×1, Car body ×1, On-board computer ×2",
     "l1UnitsPerHour": 1.993,
     "transportPerUnit": 5,
-    "soldAt": "Car dealership"
+    "soldAt": "Car dealership",
+    "basePrice": 4406.94
   },
   {
     "name": "Luxury car interior",
@@ -1105,7 +1117,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Displays ×6, Aluminium ×2, Leather ×5",
     "l1UnitsPerHour": 19.93,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 990.43
   },
   {
     "name": "Luxury e-car",
@@ -1114,7 +1127,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Electric motor ×4, Luxury car interior ×1, Car body ×1, Batteries ×30, On-board computer ×2",
     "l1UnitsPerHour": 3.986,
     "transportPerUnit": 5,
-    "soldAt": "Car dealership"
+    "soldAt": "Car dealership",
+    "basePrice": 6749.31
   },
   {
     "name": "Truck",
@@ -1123,7 +1137,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Combustion engine ×6, Basic interior ×1, Car body ×1, Steel ×10, On-board computer ×1",
     "l1UnitsPerHour": 4.7832,
     "transportPerUnit": 5,
-    "soldAt": "Car dealership"
+    "soldAt": "Car dealership",
+    "basePrice": 5665.95
   },
   {
     "name": "Cocktails",
@@ -1132,7 +1147,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Orange juice ×1, Apple cider ×1, Ginger beer ×2, Coffee powder ×8",
     "l1UnitsPerHour": 0.5214,
     "transportPerUnit": 2,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 1663.53
   },
   {
     "name": "Hamburger",
@@ -1141,7 +1157,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steak ×4, Vegetables ×3, Butter ×1, Bread ×0.5, Vegetable oil ×0.5",
     "l1UnitsPerHour": 0.5214,
     "transportPerUnit": 2,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 1635.63
   },
   {
     "name": "Lasagna",
@@ -1150,7 +1167,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steak ×1, Cheese ×0.5, Pasta ×1, Sauce ×1",
     "l1UnitsPerHour": 1.5643,
     "transportPerUnit": 2,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 1626.85
   },
   {
     "name": "Meat balls",
@@ -1159,7 +1177,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Sausages ×2, Bread ×1, Sauce ×1, Vegetable oil ×0.5",
     "l1UnitsPerHour": 1.0429,
     "transportPerUnit": 2,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 1817.33
   },
   {
     "name": "Pumpkin soup",
@@ -1168,7 +1187,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Butter ×2, Pumpkin ×10, Bread ×0.5",
     "l1UnitsPerHour": 2.0857,
     "transportPerUnit": 2,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 445.51
   },
   {
     "name": "Salad",
@@ -1177,7 +1197,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Vegetables ×5, Vegetable oil ×0.5, Cheese ×2",
     "l1UnitsPerHour": 2.0857,
     "transportPerUnit": 2,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 414.81
   },
   {
     "name": "Samosa",
@@ -1186,7 +1207,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Vegetables ×5, Vegetable oil ×1, Flour ×4",
     "l1UnitsPerHour": 1.825,
     "transportPerUnit": 2,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 464.29
   },
   {
     "name": "Sauce",
@@ -1195,7 +1217,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Vegetables ×2, Butter ×0.5, Water ×0.5",
     "l1UnitsPerHour": 0.7822,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 950.61
   },
   {
     "name": "Bricks",
@@ -1204,7 +1227,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Clay ×0.5",
     "l1UnitsPerHour": 367.3526,
     "transportPerUnit": 1,
-    "soldAt": "Hardware store"
+    "soldAt": "Hardware store",
+    "basePrice": 2.16
   },
   {
     "name": "Cement",
@@ -1213,7 +1237,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Limestone ×3",
     "l1UnitsPerHour": 298.474,
     "transportPerUnit": 1,
-    "soldAt": "Hardware store"
+    "soldAt": "Hardware store",
+    "basePrice": 6.8
   },
   {
     "name": "Reinforced concrete",
@@ -1222,7 +1247,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Cement ×15, Sand ×20, Water ×20, Steel ×5",
     "l1UnitsPerHour": 188.2682,
     "transportPerUnit": 10,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 180.03
   },
   {
     "name": "Beams",
@@ -1231,7 +1257,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steel ×1, Power ×4",
     "l1UnitsPerHour": 129.9803,
     "transportPerUnit": 5,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 18.5
   },
   {
     "name": "Planks",
@@ -1240,7 +1267,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Wood ×0.5",
     "l1UnitsPerHour": 115.1254,
     "transportPerUnit": 1,
-    "soldAt": "Hardware store"
+    "soldAt": "Hardware store",
+    "basePrice": 9.08
   },
   {
     "name": "Tools",
@@ -1249,7 +1277,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steel ×0.5, Planks ×0.5, Electronic components ×1, Batteries ×1",
     "l1UnitsPerHour": 25.9961,
     "transportPerUnit": 1,
-    "soldAt": "Hardware store"
+    "soldAt": "Hardware store",
+    "basePrice": 28
   },
   {
     "name": "Windows",
@@ -1258,7 +1287,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Aluminium ×2, Glass ×1",
     "l1UnitsPerHour": 16.7118,
     "transportPerUnit": 1,
-    "soldAt": "Hardware store"
+    "soldAt": "Hardware store",
+    "basePrice": 39
   },
   {
     "name": "Batteries",
@@ -1267,7 +1297,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Chemicals ×4",
     "l1UnitsPerHour": 25.2555,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 82.2
   },
   {
     "name": "Displays",
@@ -1276,7 +1307,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Silicon ×5, Chemicals ×4",
     "l1UnitsPerHour": 32.1434,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 113.32
   },
   {
     "name": "Electronic components",
@@ -1285,7 +1317,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Silicon ×3, Chemicals ×1",
     "l1UnitsPerHour": 41.3272,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 47.77
   },
   {
     "name": "High grade e-comps",
@@ -1294,7 +1327,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Silicon ×4, Chemicals ×3, Golden bars ×0.0625",
     "l1UnitsPerHour": 1.8368,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 346.11
   },
   {
     "name": "Jack o'lantern",
@@ -1303,7 +1337,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Pumpkin ×1, Electronic components ×0.5",
     "l1UnitsPerHour": 284.6983,
     "transportPerUnit": 1,
-    "soldAt": "Halloween market"
+    "soldAt": "Halloween market",
+    "basePrice": 34.83
   },
   {
     "name": "Laptops",
@@ -1312,7 +1347,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Processors ×4, Electronic components ×3, Batteries ×2, Displays ×2, Plastic ×3",
     "l1UnitsPerHour": 9.1838,
     "transportPerUnit": 2,
-    "soldAt": "Electronics store"
+    "soldAt": "Electronics store",
+    "basePrice": 1096.99
   },
   {
     "name": "Monitors",
@@ -1321,7 +1357,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Electronic components ×2, Displays ×3, Plastic ×3",
     "l1UnitsPerHour": 18.3676,
     "transportPerUnit": 2,
-    "soldAt": "Electronics store"
+    "soldAt": "Electronics store",
+    "basePrice": 556.75
   },
   {
     "name": "On-board computer",
@@ -1330,7 +1367,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Processors ×2, Electronic components ×3",
     "l1UnitsPerHour": 13.7757,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 394.97
   },
   {
     "name": "Processors",
@@ -1339,7 +1377,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Silicon ×4, Chemicals ×1",
     "l1UnitsPerHour": 9.1838,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 90.71
   },
   {
     "name": "Robots",
@@ -1348,7 +1387,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Electric motor ×1, Processors ×2, Plastic ×10",
     "l1UnitsPerHour": 2.296,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 773.32
   },
   {
     "name": "Smart phones",
@@ -1357,7 +1397,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Processors ×2, Electronic components ×1, Batteries ×1, Displays ×1, Aluminium ×2",
     "l1UnitsPerHour": 11.4798,
     "transportPerUnit": 2,
-    "soldAt": "Electronics store"
+    "soldAt": "Electronics store",
+    "basePrice": 557.88
   },
   {
     "name": "Tablets",
@@ -1366,7 +1407,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Processors ×2, Electronic components ×1, Batteries ×1, Displays ×2, Aluminium ×3",
     "l1UnitsPerHour": 11.4798,
     "transportPerUnit": 2,
-    "soldAt": "Electronics store"
+    "soldAt": "Electronics store",
+    "basePrice": 706.98
   },
   {
     "name": "Televisions",
@@ -1375,7 +1417,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Processors ×1, Electronic components ×4, Displays ×4, Plastic ×5",
     "l1UnitsPerHour": 16.0717,
     "transportPerUnit": 2,
-    "soldAt": "Electronics store"
+    "soldAt": "Electronics store",
+    "basePrice": 925.59
   },
   {
     "name": "Aluminium",
@@ -1384,7 +1427,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×15, Bauxite ×1",
     "l1UnitsPerHour": 119.7908,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 19.8
   },
   {
     "name": "Carbon composite",
@@ -1393,7 +1437,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Carbon fibers ×8",
     "l1UnitsPerHour": 68.4519,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 92
   },
   {
     "name": "Chemicals",
@@ -1402,7 +1447,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×0.2, Minerals ×1",
     "l1UnitsPerHour": 213.9121,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 14.5
   },
   {
     "name": "Glass",
@@ -1411,7 +1457,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×2, Silicon ×1",
     "l1UnitsPerHour": 128.3472,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 14.2
   },
   {
     "name": "Golden bars",
@@ -1420,7 +1467,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×40, Gold ore ×200",
     "l1UnitsPerHour": 29.9477,
     "transportPerUnit": 1000,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 540
   },
   {
     "name": "Silicon",
@@ -1429,7 +1477,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×3, Sand ×2",
     "l1UnitsPerHour": 154.0167,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 6.2
   },
   {
     "name": "Steel",
@@ -1438,7 +1487,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×5, Iron ore ×1, Chemicals ×0.1",
     "l1UnitsPerHour": 192.5209,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 11.2
   },
   {
     "name": "Xmas crackers",
@@ -1447,7 +1497,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Chemicals ×0.5, Plastic ×0.1",
     "l1UnitsPerHour": 222.4685,
     "transportPerUnit": 0.5,
-    "soldAt": "Xmas market"
+    "soldAt": "Xmas market",
+    "basePrice": 11.91
   },
   {
     "name": "Xmas ornament",
@@ -1456,7 +1507,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Glass ×0.5, Minerals ×0.25, Aluminium ×0.125",
     "l1UnitsPerHour": 179.6861,
     "transportPerUnit": 0.5,
-    "soldAt": "Xmas market"
+    "soldAt": "Xmas market",
+    "basePrice": 16.54
   },
   {
     "name": "Apples",
@@ -1466,7 +1518,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 202.1884,
     "transportPerUnit": 1,
     "soldAt": "Grocery store",
-    "basePrice": 3.4
+    "basePrice": 1.9
   },
   {
     "name": "Cocoa",
@@ -1476,7 +1528,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 169.8383,
     "transportPerUnit": 0.1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 7.4
+    "basePrice": 4.9
   },
   {
     "name": "Coffee beans",
@@ -1486,7 +1538,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 412.4644,
     "transportPerUnit": 0.1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 6.5
+    "basePrice": 2.75
   },
   {
     "name": "Cotton",
@@ -1495,7 +1547,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×1, Seeds ×1",
     "l1UnitsPerHour": 258.8012,
     "transportPerUnit": 0.5,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 2.05
   },
   {
     "name": "Grain",
@@ -1505,7 +1558,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 808.7538,
     "transportPerUnit": 0.1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 2.2
+    "basePrice": 0.74
   },
   {
     "name": "Grapes",
@@ -1515,7 +1568,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 161.7508,
     "transportPerUnit": 1,
     "soldAt": "Grocery store",
-    "basePrice": 5.2
+    "basePrice": 2.35
   },
   {
     "name": "Oranges",
@@ -1525,7 +1578,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 186.0134,
     "transportPerUnit": 1,
     "soldAt": "Grocery store",
-    "basePrice": 3.8
+    "basePrice": 2.1
   },
   {
     "name": "Pumpkin",
@@ -1534,7 +1587,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×8, Seeds ×2",
     "l1UnitsPerHour": 137.4881,
     "transportPerUnit": 1,
-    "soldAt": "Halloween market; Seasonal: AutumnHarvest"
+    "soldAt": "Halloween market; Seasonal: AutumnHarvest",
+    "basePrice": 5.51
   },
   {
     "name": "Seeds",
@@ -1544,7 +1598,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 889.6291,
     "transportPerUnit": 0.1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 1.6
+    "basePrice": 0.3
   },
   {
     "name": "Sugarcane",
@@ -1554,7 +1608,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 647.003,
     "transportPerUnit": 0.1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 2.6
+    "basePrice": 1.15
   },
   {
     "name": "Vegetables",
@@ -1563,7 +1617,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×2, Seeds ×5",
     "l1UnitsPerHour": 283.0638,
     "transportPerUnit": 0.2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 1.85
   },
   {
     "name": "Wood",
@@ -1572,7 +1627,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×4, Seeds ×1",
     "l1UnitsPerHour": 76.8316,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 2.1
   },
   {
     "name": "Dress",
@@ -1581,7 +1637,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fabric ×3, Plastic ×0.5",
     "l1UnitsPerHour": 150.7018,
     "transportPerUnit": 1,
-    "soldAt": "Fashion store"
+    "soldAt": "Fashion store",
+    "basePrice": 28.16
   },
   {
     "name": "Fabric",
@@ -1590,7 +1647,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Cotton ×2, Power ×1",
     "l1UnitsPerHour": 241.1229,
     "transportPerUnit": 0.5,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 5.72
   },
   {
     "name": "Gloves",
@@ -1599,7 +1657,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fabric ×0.5, Leather ×0.5",
     "l1UnitsPerHour": 143.1667,
     "transportPerUnit": 1,
-    "soldAt": "Fashion store"
+    "soldAt": "Fashion store",
+    "basePrice": 20.55
   },
   {
     "name": "Handbags",
@@ -1608,7 +1667,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Leather ×1.5",
     "l1UnitsPerHour": 67.8158,
     "transportPerUnit": 1,
-    "soldAt": "Fashion store"
+    "soldAt": "Fashion store",
+    "basePrice": 50.25
   },
   {
     "name": "Luxury watch",
@@ -1617,7 +1677,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Golden bars ×0.1, Electronic components ×2, Glass ×0.5",
     "l1UnitsPerHour": 18.8377,
     "transportPerUnit": 1,
-    "soldAt": "Fashion store"
+    "soldAt": "Fashion store",
+    "basePrice": 184.06
   },
   {
     "name": "Necklace",
@@ -1626,7 +1687,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Golden bars ×0.25",
     "l1UnitsPerHour": 41.443,
     "transportPerUnit": 1,
-    "soldAt": "Fashion store"
+    "soldAt": "Fashion store",
+    "basePrice": 155.34
   },
   {
     "name": "Sneakers",
@@ -1635,7 +1697,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Plastic ×1",
     "l1UnitsPerHour": 173.3071,
     "transportPerUnit": 1,
-    "soldAt": "Fashion store"
+    "soldAt": "Fashion store",
+    "basePrice": 16.31
   },
   {
     "name": "Stiletto Heel",
@@ -1644,7 +1707,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Leather ×1, Plastic ×0.2",
     "l1UnitsPerHour": 97.9562,
     "transportPerUnit": 1,
-    "soldAt": "Fashion store"
+    "soldAt": "Fashion store",
+    "basePrice": 36.7
   },
   {
     "name": "Underwear",
@@ -1653,7 +1717,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fabric ×1",
     "l1UnitsPerHour": 165.772,
     "transportPerUnit": 1,
-    "soldAt": "Fashion store"
+    "soldAt": "Fashion store",
+    "basePrice": 7.75
   },
   {
     "name": "Witch costume",
@@ -1662,7 +1727,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fabric ×4, Plastic ×1",
     "l1UnitsPerHour": 120.5614,
     "transportPerUnit": 1,
-    "soldAt": "Halloween market"
+    "soldAt": "Halloween market",
+    "basePrice": 42.33
   },
   {
     "name": "Apple icecream",
@@ -1671,7 +1737,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Milk ×2, Sugar ×0.5, Apples ×4",
     "l1UnitsPerHour": 32.1434,
     "transportPerUnit": 1,
-    "soldAt": "Pool market"
+    "soldAt": "Pool market",
+    "basePrice": 28.7
   },
   {
     "name": "Butter",
@@ -1680,7 +1747,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Milk ×0.5",
     "l1UnitsPerHour": 13.7757,
     "transportPerUnit": 1,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 12.2
   },
   {
     "name": "Cheese",
@@ -1689,7 +1757,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Milk ×1",
     "l1UnitsPerHour": 5.5103,
     "transportPerUnit": 1,
-    "soldAt": "Grocery store; Restaurant"
+    "soldAt": "Grocery store; Restaurant",
+    "basePrice": 14.8
   },
   {
     "name": "Chocolate",
@@ -1708,7 +1777,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Milk ×2, Sugar ×0.5, Chocolate ×0.0625",
     "l1UnitsPerHour": 32.1434,
     "transportPerUnit": 1,
-    "soldAt": "Pool market"
+    "soldAt": "Pool market",
+    "basePrice": 21.9
   },
   {
     "name": "Cream egg",
@@ -1717,7 +1787,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Chocolate ×0.1, Butter ×0.5, Sugar ×0.75",
     "l1UnitsPerHour": 11.4798,
     "transportPerUnit": 1,
-    "soldAt": "Spring market"
+    "soldAt": "Spring market",
+    "basePrice": 50.29
   },
   {
     "name": "Easter Bunny",
@@ -1726,7 +1797,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Cocoa ×8, Milk ×0.25, Sugar ×0.25, Aluminium ×0.0625",
     "l1UnitsPerHour": 3.6735,
     "transportPerUnit": 1,
-    "soldAt": "Spring market"
+    "soldAt": "Spring market",
+    "basePrice": 163.05
   },
   {
     "name": "Frozen pizza",
@@ -1735,7 +1807,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Dough ×2, Vegetables ×2, Cheese ×1, Sausages ×1",
     "l1UnitsPerHour": 9.1838,
     "transportPerUnit": 1,
-    "soldAt": "Grocery store"
+    "soldAt": "Grocery store",
+    "basePrice": 92.81
   },
   {
     "name": "Pasta",
@@ -1744,7 +1817,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Flour ×2, Eggs ×2",
     "l1UnitsPerHour": 18.3676,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 33.52
   },
   {
     "name": "Ramadan sweets",
@@ -1753,7 +1827,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Flour ×2, Butter ×1, Sugar ×0.25, Milk ×0.5",
     "l1UnitsPerHour": 5.0511,
     "transportPerUnit": 1,
-    "soldAt": "Grocery store"
+    "soldAt": "Grocery store",
+    "basePrice": 107.35
   },
   {
     "name": "Sugar",
@@ -1763,7 +1838,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 41.3272,
     "transportPerUnit": 1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 6.2
+    "basePrice": 3.9
   },
   {
     "name": "Vegetable oil",
@@ -1772,7 +1847,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Vegetables ×10, Power ×1",
     "l1UnitsPerHour": 36.7353,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 32.98
   },
   {
     "name": "Tree",
@@ -1781,7 +1857,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×12",
     "l1UnitsPerHour": 10,
     "transportPerUnit": 1,
-    "soldAt": "Xmas market"
+    "soldAt": "Xmas market",
+    "basePrice": 14.68
   },
   {
     "name": "Construction units",
@@ -1790,7 +1867,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Bulldozer ×0.125, Diesel ×5, Windows ×4, Beams ×8, Tools ×4",
     "l1UnitsPerHour": 0.9857,
     "transportPerUnit": 0,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 2593.32
   },
   {
     "name": "Jumbo jet",
@@ -1799,7 +1877,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fuselage ×40, Wing ×10, Cockpit ×2, Basic interior ×140, Jet engine ×4",
     "l1UnitsPerHour": 0.0633,
     "transportPerUnit": 2000,
-    "soldAt": "Sales offices"
+    "soldAt": "Sales offices",
+    "basePrice": 315303.9
   },
   {
     "name": "Luxury jet",
@@ -1808,7 +1887,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fuselage ×14, Wing ×2, Cockpit ×1, Golden bars ×2, Jet engine ×2",
     "l1UnitsPerHour": 0.1687,
     "transportPerUnit": 1000,
-    "soldAt": "Sales offices"
+    "soldAt": "Sales offices",
+    "basePrice": 91047.48
   },
   {
     "name": "Single engine plane",
@@ -1817,7 +1897,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Fuselage ×8, Wing ×2, Cockpit ×1, Combustion engine ×1",
     "l1UnitsPerHour": 1.476,
     "transportPerUnit": 100,
-    "soldAt": "Sales offices"
+    "soldAt": "Sales offices",
+    "basePrice": 50999.61
   },
   {
     "name": "Coffee powder",
@@ -1837,7 +1918,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 87.2462,
     "transportPerUnit": 0.1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 5.6
+    "basePrice": 3.1
   },
   {
     "name": "Fodder",
@@ -1846,7 +1927,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Vegetables ×0.5, Grain ×10",
     "l1UnitsPerHour": 284.6983,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 11.23
   },
   {
     "name": "Bauxite",
@@ -1855,7 +1937,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×14, Water ×0.5",
     "l1UnitsPerHour": 96.5219,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 9.2
   },
   {
     "name": "Gold ore",
@@ -1864,7 +1947,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×80, Water ×2",
     "l1UnitsPerHour": 56.7776,
     "transportPerUnit": 10,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 32.88
   },
   {
     "name": "Iron ore",
@@ -1873,7 +1957,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×7, Water ×0.5",
     "l1UnitsPerHour": 181.6882,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 4.15
   },
   {
     "name": "Minerals",
@@ -1882,7 +1967,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×20, Water ×1",
     "l1UnitsPerHour": 119.2329,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 10.8
   },
   {
     "name": "Crude oil",
@@ -1891,7 +1977,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×25",
     "l1UnitsPerHour": 41.5205,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 29.5
   },
   {
     "name": "Methane",
@@ -1900,7 +1987,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×20",
     "l1UnitsPerHour": 55.3607,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 24
   },
   {
     "name": "Power",
@@ -1910,7 +1998,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 2566.9447,
     "transportPerUnit": 0,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 0.24
+    "basePrice": 0.25
   },
   {
     "name": "Combustion engine",
@@ -1919,7 +2007,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steel ×6, Chemicals ×5, Electronic components ×5",
     "l1UnitsPerHour": 5.5966,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 549.08
   },
   {
     "name": "Electric motor",
@@ -1928,7 +2017,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steel ×2, Electronic components ×3",
     "l1UnitsPerHour": 30.7816,
     "transportPerUnit": 2,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 209.02
   },
   {
     "name": "Ion drive",
@@ -1937,7 +2027,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "High grade e-comps ×8, Batteries ×30, Chemicals ×15",
     "l1UnitsPerHour": 0.5597,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 7349.75
   },
   {
     "name": "Jet engine",
@@ -1946,7 +2037,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "High grade e-comps ×4, Aluminium ×5",
     "l1UnitsPerHour": 0.8395,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 2490.36
   },
   {
     "name": "Rocket engine",
@@ -1955,7 +2047,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Steel ×20, High grade e-comps ×8, Aluminium ×10",
     "l1UnitsPerHour": 0.2798,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 6059.98
   },
   {
     "name": "Solid fuel booster",
@@ -1964,7 +2057,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Aluminium ×30, Rocket fuel ×100, Chemicals ×50",
     "l1UnitsPerHour": 0.2798,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 7099.47
   },
   {
     "name": "Clay",
@@ -1973,7 +2067,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×1",
     "l1UnitsPerHour": 1078.7739,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 0.92
   },
   {
     "name": "Limestone",
@@ -1982,7 +2077,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×2",
     "l1UnitsPerHour": 794.8861,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 1.25
   },
   {
     "name": "Sand",
@@ -1991,7 +2087,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×2",
     "l1UnitsPerHour": 1419.4394,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 0.88
   },
   {
     "name": "Cows",
@@ -2000,7 +2097,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×16, Fodder ×12",
     "l1UnitsPerHour": 37.6754,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 162.62
   },
   {
     "name": "Eggs",
@@ -2009,7 +2107,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×0.4, Grain ×0.5",
     "l1UnitsPerHour": 316.4738,
     "transportPerUnit": 0.1,
-    "soldAt": "Grocery store"
+    "soldAt": "Grocery store",
+    "basePrice": 1.35
   },
   {
     "name": "Leather",
@@ -2018,7 +2117,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Cows ×0.125",
     "l1UnitsPerHour": 30.1404,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 28.31
   },
   {
     "name": "Milk",
@@ -2027,7 +2127,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×2, Fodder ×0.5",
     "l1UnitsPerHour": 120.5614,
     "transportPerUnit": 1,
-    "soldAt": "Restaurant"
+    "soldAt": "Restaurant",
+    "basePrice": 1.95
   },
   {
     "name": "Pigs",
@@ -2036,7 +2137,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Water ×4, Fodder ×4",
     "l1UnitsPerHour": 82.886,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 54.38
   },
   {
     "name": "Carbon fibers",
@@ -2045,7 +2147,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Crude oil ×0.1, Power ×0.5",
     "l1UnitsPerHour": 245.1057,
     "transportPerUnit": 0.1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 44
   },
   {
     "name": "Diesel",
@@ -2054,7 +2157,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×15, Crude oil ×0.75, Ethanol ×0.25",
     "l1UnitsPerHour": 115.1254,
     "transportPerUnit": 1,
-    "soldAt": "Gas station"
+    "soldAt": "Gas station",
+    "basePrice": 38.5
   },
   {
     "name": "Petrol",
@@ -2063,7 +2167,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×15, Crude oil ×0.75, Ethanol ×0.25",
     "l1UnitsPerHour": 111.4117,
     "transportPerUnit": 1,
-    "soldAt": "Gas station"
+    "soldAt": "Gas station",
+    "basePrice": 40.2
   },
   {
     "name": "Plastic",
@@ -2072,7 +2177,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Power ×5, Crude oil ×0.2",
     "l1UnitsPerHour": 204.2548,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 13.4
   },
   {
     "name": "Rocket fuel",
@@ -2081,7 +2187,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Methane ×1, Power ×5",
     "l1UnitsPerHour": 77.9882,
     "transportPerUnit": 1,
-    "soldAt": "Exchange / B2B Only"
+    "soldAt": "Exchange / B2B Only",
+    "basePrice": 28
   },
   {
     "name": "Transport",
@@ -2091,7 +2198,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3173.9509,
     "transportPerUnit": 0,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 0.42
+    "basePrice": 0.37
   },
   {
     "name": "Sausages",
@@ -2100,7 +2207,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Pigs ×0.0625",
     "l1UnitsPerHour": 77.0083,
     "transportPerUnit": 0.1,
-    "soldAt": "Grocery store"
+    "soldAt": "Grocery store",
+    "basePrice": 9.87
   },
   {
     "name": "Steak",
@@ -2109,7 +2217,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Cows ×0.125",
     "l1UnitsPerHour": 25.6694,
     "transportPerUnit": 1,
-    "soldAt": "Grocery store"
+    "soldAt": "Grocery store",
+    "basePrice": 41.24
   },
   {
     "name": "BFR",
@@ -2118,7 +2227,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Orbital booster ×1, Starship ×1",
     "l1UnitsPerHour": 0.2109,
     "transportPerUnit": 2000,
-    "soldAt": "Sales offices"
+    "soldAt": "Sales offices",
+    "basePrice": 809622.91
   },
   {
     "name": "Sub-orbital rocket",
@@ -2127,7 +2237,8 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "recipe": "Solid fuel booster ×1, Sub-orbital 2nd stage ×1",
     "l1UnitsPerHour": 0.6326,
     "transportPerUnit": 20,
-    "soldAt": "Sales offices"
+    "soldAt": "Sales offices",
+    "basePrice": 123390.1
   },
   {
     "name": "Water",
@@ -2137,7 +2248,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 1626.4286,
     "transportPerUnit": 0,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 0.45
+    "basePrice": 0.4
   },
   {
     "name": "Automotive research",
@@ -2147,7 +2258,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 4.1908,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 280
+    "basePrice": 235
   },
   {
     "name": "Breeding research",
@@ -2157,7 +2268,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.8504,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 210
+    "basePrice": 195
   },
   {
     "name": "Chemistry research",
@@ -2167,7 +2278,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 4.7061,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 240
+    "basePrice": 205
   },
   {
     "name": "Materials research",
@@ -2177,7 +2288,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.4226,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 235
+    "basePrice": 230
   },
   {
     "name": "Fashion research",
@@ -2187,7 +2298,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 6.7762,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 195
+    "basePrice": 175
   },
   {
     "name": "Recipes",
@@ -2197,7 +2308,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.806,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 220
+    "basePrice": 190
   },
   {
     "name": "Aerospace research",
@@ -2207,7 +2318,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 0.346,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 420
+    "basePrice": 315
   },
   {
     "name": "Electronics research",
@@ -2217,7 +2328,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 2.4028,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 310
+    "basePrice": 265
   },
   {
     "name": "Energy research",
@@ -2227,7 +2338,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.3038,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 250
+    "basePrice": 210
   },
   {
     "name": "Mining research",
@@ -2237,7 +2348,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.0035,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 245
+    "basePrice": 225
   },
   {
     "name": "Plant research",
@@ -2247,7 +2358,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 4.7832,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 185
+    "basePrice": 165
   },
   {
     "name": "Software",
@@ -2257,7 +2368,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 5.7066,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 340
+    "basePrice": 185
   },
   {
     "name": "Apple juice",
@@ -2482,40 +2593,6 @@ export function buildCatalogData(): {
     arr.push(recipe);
     recipesByBuilding.set(it.buildingId, arr);
   }
-
-  // Keep Bio-Greenhouse (plantation) functional with its classic seeds/sugarcane/cocoa recipes
-  recipesByBuilding.set('plantation', [
-    {
-      id: 'grow_seeds',
-      outputId: 'seeds',
-      outputQty: 180,
-      inputs: [{ itemId: 'water', qty: 60 }],
-      hoursPerBatch: 2,
-      wageCostPerBatch: 75,
-    },
-    {
-      id: 'grow_sugar_cane',
-      outputId: 'sugarcane',
-      outputQty: 140,
-      inputs: [
-        { itemId: 'water', qty: 90 },
-        { itemId: 'seeds', qty: 20 },
-      ],
-      hoursPerBatch: 3,
-      wageCostPerBatch: 110,
-    },
-    {
-      id: 'grow_cocoa',
-      outputId: 'cocoa',
-      outputQty: 85,
-      inputs: [
-        { itemId: 'water', qty: 65 },
-        { itemId: 'seeds', qty: 20 },
-      ],
-      hoursPerBatch: 3,
-      wageCostPerBatch: 130,
-    },
-  ]);
 
   // Keep starter Water Reservoir recipe ID 'pump_water' for starter state compatibility
   const resRecipes = recipesByBuilding.get('reservoir');

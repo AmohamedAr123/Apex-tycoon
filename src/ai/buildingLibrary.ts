@@ -96,7 +96,6 @@ export interface SpecialtyLibraryIndexEntry {
 export const SPECIALTY_BUILDING_GROUPS: Record<string, string[]> = {
   verdant: [
     'farm',
-    'plantation',
     'forest_nursery',
     'reservoir',
     'power_plant',
@@ -116,7 +115,6 @@ export const SPECIALTY_BUILDING_GROUPS: Record<string, string[]> = {
     'beverage_factory',
     'slaughterhouse',
     'farm',
-    'plantation',
     'reservoir',
     'grocery',
     'restaurant',
@@ -144,7 +142,6 @@ export const SPECIALTY_BUILDING_GROUPS: Record<string, string[]> = {
     'power_plant',
     'reservoir',
     'shipping_depot',
-    'plantation',
     'bank',
     'oil_rig',
     'refinery',
@@ -214,7 +211,6 @@ export const SPECIALTY_BUILDING_GROUPS: Record<string, string[]> = {
     'fashion_factory',
     'fashion_store',
     'fashion_design',
-    'plantation',
     'ranch',
     'factory',
     'chemistry_laboratory',
