@@ -564,15 +564,21 @@ export function renderAuctionsTab(s: GameState): string {
                         </div>
                         <div class="tiny muted">${esc(auc.notes ?? '')}</div>
                         <div style="display:flex;justify-content:space-between;font-size:12px;">
-                          <span>Guide Start: <b class="mono">${money(auc.currentBidUsd)}</b></span>
+                          <span>Guide Start: <b class="mono">${money(auc.startingBidUsd ?? auc.currentBidUsd)}</b></span>
                           <span class="tiny">${auc.playerSealedBidUsd ? `<span class="tag good">YOUR SEALED BID: ${money(auc.playerSealedBidUsd)}</span>` : `<span class="tag blue">SEALED VICKREY · 24H</span>`}</span>
                         </div>
+                        ${
+                          (s.similarAuctionUnlocks?.[auc.buildingType] ?? 0) > s.totalHours
+                            ? `<div class="tiny pos">Similar clearing guide unlocked: <b class="mono">${money(Math.round((auc.startingBidUsd ?? auc.currentBidUsd) * 0.92))} – ${money(Math.round((auc.startingBidUsd ?? auc.currentBidUsd) * 1.48))}</b> (24h pass)</div>`
+                            : `<div class="tiny muted">Want similar clearing prices? <button class="wiki-link" data-action="unlock-similar-auctions" data-building="${esc(auc.buildingType)}">Unlock (◆ 10 SB / 24h)</button></div>`
+                        }
                         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                           ${
                             auc.isPlayerListing
-                              ? `<span class="tag blue">YOUR LISTING · 20% seller fee · Highest: ${esc(auc.highestBidder)}</span>`
+                              ? `<span class="tag blue">YOUR LISTING · SEALED BIDS · 20% fee (${(auc.aiSealedBids?.length ?? 0)} sealed bid(s))</span>`
                               : `<input class="form-control" style="max-width:130px;height:28px;font-size:12px;" type="number" id="sealed-bid-${esc(auc.id)}" value="${auc.playerSealedBidUsd ?? nextMinBid}" step="500">
-                                 <button class="btn tiny primary" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}" data-input="sealed-bid-${esc(auc.id)}">Submit Sealed Bid</button>`
+                                 <button class="btn tiny primary" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}" data-input="sealed-bid-${esc(auc.id)}">${auc.playerSealedBidUsd ? 'Update Bid' : 'Submit Sealed Bid'}</button>
+                                 ${auc.playerSealedBidUsd ? `<button class="btn tiny" data-action="withdraw-auction-bid" data-auction="${esc(auc.id)}">Withdraw Bid</button>` : ''}`
                           }
                         </div>
                       </div>`;
@@ -621,7 +627,10 @@ export function renderAuctionsTab(s: GameState): string {
                             <td class="mono ${have >= g.qty ? 'pos' : ''}">${have}</td>
                             <td class="mono pos">${money(g.rewardPerUnit)} <span class="tag good">+${g.bonusPctOverSpot}%</span></td>
                             <td class="mono tiny">${fmtTimeLeft(g.deadlineTotalHours - s.totalHours)}</td>
-                            <td><button class="btn tiny primary" data-action="fulfill-gov-order" data-order="${esc(g.id)}">Fulfill</button></td>
+                            <td style="display:flex;gap:4px;align-items:center;">
+                              ${g.playerCommitted ? `<span class="tag warn">Committed</span>` : `<button class="btn tiny" data-action="commit-gov-order" data-order="${esc(g.id)}">Commit</button>`}
+                              <button class="btn tiny primary" data-action="fulfill-gov-order" data-order="${esc(g.id)}">Fulfill</button>
+                            </td>
                           </tr>`;
                         })
                         .join('')}

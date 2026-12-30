@@ -37,6 +37,8 @@ import {
   cancelProduction,
   cancelQueuedProduction,
   cancelRetail,
+  chooseLevelUpSpeedBonus,
+  commitGovOrder,
   constructBuilding,
   createInitialState,
   createStandingOrder,
@@ -72,6 +74,7 @@ import {
   poachExecutive,
   postChatMessage,
   promoteApprenticeToExec,
+  realignLevelUpSpeedBonuses,
   reconstructRestaurantStyle,
   refreshCandidates,
   rejectSalesOfficeOrder,
@@ -113,10 +116,12 @@ import {
   trainExecutive,
   unlockExtraStaffSlot,
   unlockPlotWithBoosts,
+  unlockSimilarAuctions,
   updateAiModelSettings,
   updateCompanyProfile,
   updateGameSetting,
   upgradeBuilding,
+  withdrawAuctionBid,
   type SimCallbacks,
 } from './sim/engine';
 import type { AiPlannerModel, AiThinkingLevel } from './ai/types';
@@ -1760,6 +1765,35 @@ document.addEventListener('click', (e) => {
       }
       break;
     }
+    case 'withdraw-auction-bid': {
+      const aucId = target.dataset.auction ?? '';
+      if (withdrawAuctionBid(state, aucId, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'unlock-similar-auctions': {
+      const bType = target.dataset.building ?? '';
+      if (bType && unlockSimilarAuctions(state, bType, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'choose-speed-bonus': {
+      const choice = target.dataset.choice === 'sales' ? 'sales' : 'prod';
+      if (chooseLevelUpSpeedBonus(state, choice, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'realign-speed-bonus': {
+      const inp = document.getElementById('realign-prod-input') as HTMLInputElement | null;
+      const newProd = inp ? Number(inp.value) : Math.max(0, (state.prodSpeedLevels ?? 0) - 1);
+      if (realignLevelUpSpeedBonuses(state, newProd, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
     case 'place-reposition': {
       const queueId = target.dataset.queueId ?? '';
       const plotIdx = Number(target.dataset.plot ?? 0);
@@ -1910,6 +1944,13 @@ document.addEventListener('click', (e) => {
     case 'buyout-auction': {
       const aucId = target.dataset.auction ?? '';
       if (buyNowAuction(state, aucId, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'commit-gov-order': {
+      const ordId = target.dataset.order ?? '';
+      if (commitGovOrder(state, ordId, simCallbacks)) {
         persistActiveSave();
       }
       break;

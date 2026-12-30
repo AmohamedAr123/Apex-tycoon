@@ -8,6 +8,7 @@ import {
   BOND_MIN_RATE_PCT,
   BUILDINGS,
   CREDIT_RATINGS,
+  EXCHANGE_MARKET_FEE_RATE,
   EXEC_MAX_TRAININGS,
   EXEC_SCIENCE_PATENT_PROB_PER_POINT,
   EXEC_TRAINING_COST_USD,
@@ -302,7 +303,7 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'market_sell',
-    description: 'Sell on Exchange (3%+1tr).',
+    description: 'Sell on Exchange (4%+1tr).',
     parameters: {
       type: 'object',
       properties: { itemId: { type: 'string' }, quality: { type: 'number' }, qty: { type: 'number' }, unitPrice: { type: 'number' } },
@@ -1464,7 +1465,7 @@ export function executeAiTool(
       if (trNeed > 0) consumeStock(company, 'transport', trNeed, 0, false);
       const price = Math.max(0.05, num('unitPrice', getSpotPrice(s, itemId, q)));
       const gross = round2(price * qty);
-      const fee = round2(gross * 0.03);
+      const fee = round2(gross * EXCHANGE_MARKET_FEE_RATE);
       const net = Math.max(0, round2(gross - fee));
       company.cash = round2(company.cash + net);
       const qBook = getQualityOrderBook(s, itemId, q);

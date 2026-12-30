@@ -3,11 +3,12 @@ import {
   AVERAGE_SALARY,
   BUILDING_LIST,
   BUILDINGS,
+  EXCHANGE_MARKET_FEE_RATE,
+  LEGACY_ITEM_IDS,
   MATERIALS_PER_COST_UNIT,
   REF_PRICES_Q0,
   RESOURCE_LIST,
   RESOURCES,
-  qualityMultiplier,
 } from '../data/catalog';
 import {
   getBuildingVisualTier,
@@ -131,8 +132,7 @@ function getSpecialRulesText(type: string): string | null {
     case 'park':
     case 'lake':
     case 'temple':
-    case 'castle':
-      return 'Recreation facility: boosts production speed across your campus (production only) and awards 120 XP/hr over 7-day cycles (40 Sim Boosts upkeep).';
+      return 'Recreation facility: boosts production speed across your campus (production only, max 1 per type, max Lv.3, up to +9%) and awards 120 XP/hr over 7-day cycles (40 Sim Boosts upkeep).';
     default:
       return null;
   }
@@ -206,9 +206,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
   const channel = draft.encCalcChannel;
   const unitSalePrice =
     channel === 'retail'
-      ? spotSell * 1.18 * qualityMultiplier(0) * getRetailMarginBonus(s)
+      ? spotSell * 1.18 * getRetailMarginBonus(s)
       : spotSell;
-  const feeRate = channel === 'exchange' ? 0.03 : 0;
+  const feeRate = channel === 'exchange' ? EXCHANGE_MARKET_FEE_RATE : 0;
   const trMult = channel === 'contract' ? 0.5 : channel === 'exchange' ? 1 : 0;
   const trCostPerUnit = item.transportPerUnit * trUnitPrice * trMult;
   const revenuePerHr = unitSalePrice * unitsPerHr;
@@ -431,7 +431,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
             </label>
             <label>Channel
               <select data-wiki-calc="channel">
-                <option value="exchange" ${channel === 'exchange' ? 'selected' : ''}>Exchange (-3%)</option>
+                <option value="exchange" ${channel === 'exchange' ? 'selected' : ''}>Exchange (-${Math.round(EXCHANGE_MARKET_FEE_RATE * 100)}%)</option>
                 <option value="contract" ${channel === 'contract' ? 'selected' : ''}>Contract (0%)</option>
                 <option value="retail" ${channel === 'retail' ? 'selected' : ''}>Retail</option>
               </select>
@@ -516,7 +516,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
                   <td class="mono">${lot ? money(lot.avgCost) : '—'}</td>
                   <td class="mono">${qi === 0 ? 'Q0' : `Q${qi - 1}`}</td>
                   <td>${unlocked ? '<span class="tag good">Yes</span>' : '<span class="tag">Locked</span>'}</td>
-                  <td class="mono">${item.retailEligible ? money(sp * 1.18 * qualityMultiplier(0)) : '—'}</td>
+                  <td class="mono">${item.retailEligible ? money(sp * 1.18) : '—'}</td>
                 </tr>
               `;
             }).join('')}
@@ -756,6 +756,7 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
   const cat = draft.encCategory;
 
   const filteredItems = RESOURCE_LIST.filter((r) => {
+    if (LEGACY_ITEM_IDS.has(r.id)) return false;
     if (cat !== 'all' && r.category !== cat) return false;
     if (q && !r.name.toLowerCase().includes(q) && !r.id.toLowerCase().includes(q)) return false;
     return true;
@@ -854,7 +855,7 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
         </div>
         <div style="display:flex;gap:4px;">
           <button class="btn btn-xs ${draft.encMode === 'buildings' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="buildings">Buildings (${BUILDING_LIST.length})</button>
-          <button class="btn btn-xs ${draft.encMode === 'items' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="items">Resources (${RESOURCE_LIST.length})</button>
+          <button class="btn btn-xs ${draft.encMode === 'items' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="items">Resources (${RESOURCE_LIST.filter((r) => !LEGACY_ITEM_IDS.has(r.id)).length})</button>
         </div>
       </div>
 

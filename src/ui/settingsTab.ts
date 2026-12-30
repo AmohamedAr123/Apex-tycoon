@@ -137,6 +137,17 @@ export function renderSettingsTab(s: GameState): string {
         ${toggleRow('simcalc.includeAoDefault', 'Include Current Company AO', 'Pre-fill simulator AO% and Executive skills from live GameState.', simcalc.includeAoDefault)}
         ${toggleRow('simcalc.autoSaveLastScenario', 'Remember Last Simulator Setup', 'Save last selected building, level range, and recipe tree across reloads.', simcalc.autoSaveLastScenario)}
       </div>
+
+      <div class="panel-card">
+        <h3>Classic Parity Rules</h3>
+        ${toggleRow('gameplay.classicNoStandardUpkeep', 'No Standard Building Upkeep', 'Classic rule: skip daily upkeep on non-recreation buildings at 00:00 UTC.', st.gameplay.classicNoStandardUpkeep !== false)}
+        ${toggleRow('gameplay.restaurantFoodSpoilage', 'Restaurant Food Spoilage (0.25%/hr)', 'Enable hourly spoilage of unconsumed restaurant food stock.', st.gameplay.restaurantFoodSpoilage !== false)}
+        ${toggleRow('gameplay.allowProductionQueue', 'Allow Multi-Job Production Queue', 'Off by default in Classic (except Launch Pad rockets).', Boolean(st.gameplay.allowProductionQueue))}
+        ${toggleRow('gameplay.allowLegacyQualityResearch', 'Allow Timed Legacy Quality Research', 'Off by default in Classic (use instant patent rolling instead).', Boolean(st.gameplay.allowLegacyQualityResearch))}
+        ${toggleRow('gameplay.allowResearchAutoBuy', 'Allow Auto-Buying Missing RP', 'Off by default in Classic (must hold Research Points in warehouse).', Boolean(st.gameplay.allowResearchAutoBuy))}
+        ${toggleRow('gameplay.allowBondSecondaryResale', 'Allow Secondary Bond Resale', 'Off by default in Classic (hold bonds until maturity/call).', Boolean(st.gameplay.allowBondSecondaryResale))}
+        ${toggleRow('gameplay.allowRobotToggle', 'Allow Free Robot On/Off Toggle', 'Off by default in Classic (remove robots instead of toggling).', Boolean(st.gameplay.allowRobotToggle))}
+      </div>
     </div>
   </div>`;
 }

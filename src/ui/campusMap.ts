@@ -4,8 +4,8 @@ import { getBuildingVisualTier, getMilestoneStatues } from '../sim/engine';
 import type { BuildingDef, BuildingType, GameState, PlotState } from '../types';
 
 const ISO_Y = 0.57735; // tan(30 deg) — matches generated isometric diamond bases
-const COLS = 4;
-const ROWS = 3;
+const COLS = 5;
+const ROWS = 4;
 const PLOT_GAP = 0.22;
 const STEP = 1 + PLOT_GAP;
 const ROAD_PAD = 0.4;
@@ -106,18 +106,18 @@ interface DeliveryVan {
 
 const TREE_POSITIONS: Array<{ gx: number; gy: number; scale: number }> = [
   { gx: -0.62, gy: -0.55, scale: 0.54 },
-  { gx: 0.55, gy: -0.62, scale: 0.48 },
-  { gx: 1.9, gy: -0.62, scale: 0.52 },
-  { gx: 3.25, gy: -0.62, scale: 0.5 },
-  { gx: 4.45, gy: -0.58, scale: 0.55 },
-  { gx: -0.64, gy: 0.65, scale: 0.5 },
-  { gx: -0.64, gy: 2.0, scale: 0.54 },
-  { gx: -0.62, gy: 3.35, scale: 0.52 },
-  { gx: 5.28, gy: 0.55, scale: 0.52 },
-  { gx: 5.28, gy: 1.9, scale: 0.5 },
-  { gx: 5.24, gy: 3.25, scale: 0.54 },
-  { gx: 0.55, gy: 4.08, scale: 0.48 },
-  { gx: 4.2, gy: 4.08, scale: 0.51 },
+  { gx: 0.65, gy: -0.62, scale: 0.48 },
+  { gx: 2.15, gy: -0.62, scale: 0.52 },
+  { gx: 3.65, gy: -0.62, scale: 0.5 },
+  { gx: 5.15, gy: -0.58, scale: 0.55 },
+  { gx: -0.64, gy: 0.75, scale: 0.5 },
+  { gx: -0.64, gy: 2.25, scale: 0.54 },
+  { gx: -0.62, gy: 3.85, scale: 0.52 },
+  { gx: 6.46, gy: 0.75, scale: 0.52 },
+  { gx: 6.46, gy: 2.25, scale: 0.5 },
+  { gx: 6.44, gy: 3.85, scale: 0.54 },
+  { gx: 0.85, gy: 5.26, scale: 0.48 },
+  { gx: 4.85, gy: 5.26, scale: 0.51 },
 ];
 
 export interface CampusMapController {

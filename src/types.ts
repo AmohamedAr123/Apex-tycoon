@@ -155,6 +155,8 @@ export interface SalesOfficeState {
   searchHoursElapsed: number;
   searchHoursTotal: number;
   orders: SalesOfficeOrder[];
+  searchWageCostPerHr?: number;
+  searchWagesPaid?: number;
 }
 
 export interface RestaurantMenuConfig {
@@ -166,6 +168,13 @@ export interface RestaurantMenuConfig {
   autoRenew: boolean;
 }
 
+export interface RestaurantConsumedLot {
+  itemId: ResourceId;
+  quality: number;
+  qty: number;
+  unitCost: number;
+}
+
 export interface RestaurantState {
   style: 'economy' | 'luxury';
   rating: number; // starts at 0
@@ -175,6 +184,7 @@ export interface RestaurantState {
   expectedRevenue: number;
   lastOccupancyPct: number;
   menu: RestaurantMenuConfig;
+  consumedLots?: RestaurantConsumedLot[];
   reconstructingTo?: 'economy' | 'luxury' | null;
   reconstructHoursElapsed?: number;
   reconstructHoursTotal?: number;
@@ -206,6 +216,7 @@ export interface PlotState {
   restaurant?: RestaurantState | null;
   recreation?: RecreationState | null;
   seasonalLockedLevel?: number | null;
+  inAuction?: boolean;
 }
 
 export interface InventoryLot {
@@ -290,6 +301,8 @@ export interface B2BContract {
   isOutgoing: boolean;
   transportReserved?: number;
   transportUnitCostBasis?: number;
+  escrowedQty?: number;
+  escrowedUnitCost?: number;
 }
 
 export interface ActiveResearch {
@@ -327,6 +340,7 @@ export interface Executive {
   strikeDays?: number;
   isApprentice?: boolean;
   apprenticeRole?: ExecutiveRole | null;
+  trainingTimestamps?: number[]; // days when training completed (42d poach reimbursement window)
 }
 
 export interface ExchangeOrder {
@@ -484,6 +498,10 @@ export interface RepositionQueueItem {
   addedDay?: number;
   acquiredDay?: number;
   source: string;
+  hasRobots?: boolean;
+  robotsInstalled?: boolean;
+  robotsCount?: number;
+  robotsQuality?: number;
 }
 
 export interface ContractTemplate {
@@ -649,6 +667,13 @@ export interface GameSettings {
     standingOrdersAutoRenew: boolean;
     restockSourcePriority: RestockSourcePriority;
     accountingDiffDefaultMode: AccountingDiffMode;
+    allowLegacyQualityResearch?: boolean;
+    allowResearchAutoBuy?: boolean;
+    allowProductionQueue?: boolean;
+    allowRobotToggle?: boolean;
+    allowBondSecondaryResale?: boolean;
+    classicNoStandardUpkeep?: boolean;
+    restaurantFoodSpoilage?: boolean;
   };
   timeline: {
     recordingEnabled: boolean;
@@ -716,6 +741,7 @@ export interface GovernmentOrder {
   bonusPctOverSpot: number;
   deadlineTotalHours: number;
   status: 'open' | 'fulfilled' | 'expired';
+  playerCommitted?: boolean;
 }
 
 export interface BondMarketListing {
@@ -798,6 +824,7 @@ export interface AccountingLedger {
   rdExpense: number;
   cogs: number;
   recruitingFees: number;
+  trainingExpense?: number;
 }
 
 export interface NewsEntry {
@@ -966,6 +993,27 @@ export interface GameState {
   prodXpAccumHours?: number;
   rdXpAccumHours?: number;
   evaScore?: number;
+  // v6 Audit Parity Fields (all optional-safe on hydrate)
+  prodSpeedLevels?: number;
+  salesSpeedLevels?: number;
+  pendingSpeedChoices?: number;
+  tutorialFinishedAwarded?: boolean;
+  similarAuctionUnlocks?: Record<string, number>; // buildingType -> expiry totalHours
+  pendingPoachOffers?: Array<{
+    id: string;
+    targetCompanyId: string;
+    execRole: ExecutiveRole;
+    execName: string;
+    execSkill: number;
+    execAge: number;
+    currentSalary: number;
+    offeredSalary: number;
+    reimburseFee: number;
+    createdTotalHours: number;
+    expiresTotalHours: number;
+  }>;
+  lastRestaurantSpoilageHours?: number;
+  aiRetailUnitsSoldToday?: number;
 }
 
 export interface GameHandle {

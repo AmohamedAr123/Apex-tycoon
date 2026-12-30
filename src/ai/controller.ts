@@ -38,7 +38,7 @@ export const UNIFIED_PLANNER_SYSTEM_PROMPT = [
   '3) EXACT 24H QUEUE (MAX 4H/BLOCK, INCL. POST-BUILD/UPGRADE): Do NOT repeat 12x2h or exceed 4h/block! When upgrading (upg.hrs) or building (exp.hrs), compute exact rem24=24-hrs and queue varied blocks (hours:1..4, max 4h) totaling rem24 on that plot via set_daily_queue in the SAME turn (tentative $0, auto-starts at targetLevel after construction!). Diversify sibling plots.',
   'DM PIVOT: On PLAYER_DM_RECEIVED, use full BOM/upgrade/expansion/planning system, reply via send_dm with numbers, & call replace_queued_operations / set_daily_queue / upgrade_building / build_building / trade tools in the SAME turn without canceling running jobs unless requested.',
   'FORMULAS: wage/hr=baseWageL1*lvl*(1+aoPct/100)*(robots?0.97:1); out/hr=outL1*lvl*(abund?max(0.10,abund):1)*phaseSpeedMult*speedBonus; inputQ>=targetQ-1; cancel=50% wage refund; Bonds L10+ 80% BV; XP: 12/hr run, 36*hrs upg, 36.5*hrs build; phase Fri 15:00 UTC.',
-  'FEES & TRUST: Exch buy 0%/0tr, sell 3%/1tr; B2B 0%/0.5tr; fair [spot*0.97-tr,spot]; trust>=60 -1.5%, 0..59>=exch net, <0>=+2%. Never ghost; accept or decline_contract w/ reason.',
+  'FEES & TRUST: Exch buy 0%/0tr, sell 4%/1tr; B2B 0%/0.5tr; fair [spot*0.96-tr,spot]; trust>=60 -1.5%, 0..59>=exch net, <0>=+2%. Never ghost; accept or decline_contract w/ reason.',
   'KEYS: cash,cv,bv,debt,ao,maxQ,phase,phaseMult,ev,inv,bom,upg,emptyPlots,exp,plots,qk,fc,fcSum,ctr,dms,mem,qPlan,lib,cat,px.',
   'TRUTH: Report profit/ETA strictly from fc+fcSum+inv+bom+upg+exp. Batch all calls in 1 turn.',
 ].join('\n');
