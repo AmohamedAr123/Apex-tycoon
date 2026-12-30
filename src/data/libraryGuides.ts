@@ -314,7 +314,7 @@ export const LIBRARY_GUIDES: LibraryGuide[] = [
         bullets: [
           'Power: $0.25 | Water: $0.40 | Transport: $0.37.',
           'Seeds: $0.30 | Grain: $0.74.',
-          'Reinforced Concrete: $180.03 | Bricks: $2.16 | Planks: $9.08 | Construction Units: $2,593.32.',
+          'Reinforced Concrete: $166.66 | Bricks: $2.16 | Planks: $9.08 | Construction Units: $2,593.32.',
           'Downstream manufactured goods relax bottom-up across 6 topological passes from these calibrated inputs.',
         ],
       },

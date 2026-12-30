@@ -171,6 +171,7 @@ export function createCampusMapController(
   let resizeObserver: ResizeObserver | null = null;
   let groundCache: HTMLCanvasElement | null = null;
   let groundDirty = true;
+  let lastMobileFlag = false;
   let renderDpr = 1;
 
   const puffs: PuffParticle[] = [];
@@ -330,6 +331,7 @@ export function createCampusMapController(
   function drawCampusGround(c: CanvasRenderingContext2D): void {
     const { width, height, u } = transform;
 
+    const isMob = Boolean(currentState?.settings?.qol?.mobileMode);
     const bgGrad = c.createRadialGradient(
       width * 0.5,
       height * 0.45,
@@ -338,9 +340,15 @@ export function createCampusMapController(
       height * 0.5,
       Math.max(width, height) * 0.78
     );
-    bgGrad.addColorStop(0, '#14243e');
-    bgGrad.addColorStop(0.55, '#0c1629');
-    bgGrad.addColorStop(1, '#070d1a');
+    if (isMob) {
+      bgGrad.addColorStop(0, '#6a8280');
+      bgGrad.addColorStop(0.55, '#597272');
+      bgGrad.addColorStop(1, '#4c6363');
+    } else {
+      bgGrad.addColorStop(0, '#14243e');
+      bgGrad.addColorStop(0.55, '#0c1629');
+      bgGrad.addColorStop(1, '#070d1a');
+    }
     c.fillStyle = bgGrad;
     c.fillRect(0, 0, width, height);
 
@@ -388,9 +396,15 @@ export function createCampusMapController(
     const lawnTop = toScreen(minX, minY);
     const lawnBot = toScreen(minX + slabW, minY + slabH);
     const lawnGrad = c.createLinearGradient(lawnTop.x, lawnTop.y, lawnBot.x, lawnBot.y);
-    lawnGrad.addColorStop(0, '#2a4d3f');
-    lawnGrad.addColorStop(0.5, '#213f35');
-    lawnGrad.addColorStop(1, '#1a332c');
+    if (isMob) {
+      lawnGrad.addColorStop(0, '#96ba6e');
+      lawnGrad.addColorStop(0.5, '#86ab5f');
+      lawnGrad.addColorStop(1, '#789d53');
+    } else {
+      lawnGrad.addColorStop(0, '#2a4d3f');
+      lawnGrad.addColorStop(0.5, '#213f35');
+      lawnGrad.addColorStop(1, '#1a332c');
+    }
     c.fillStyle = lawnGrad;
     c.fill();
 
@@ -647,6 +661,26 @@ export function createCampusMapController(
       c.moveTo(center.x, center.y - 2 - arm);
       c.lineTo(center.x, center.y - 2 + arm);
       c.stroke();
+    }
+
+    const isMobEmpty = Boolean(currentState?.settings?.qol?.mobileMode);
+    if (isMobEmpty) {
+      const label = isLocked ? `UNLOCK 50 ★` : 'CONSTRUCTION SLOT';
+      const pFont = Math.max(9, Math.min(11, Math.round(u * 0.145)));
+      c.font = `700 ${pFont}px "Roboto Condensed", sans-serif`;
+      const pw = Math.round(c.measureText(label).width + 12);
+      const ph = Math.round(pFont + 7);
+      const px0 = Math.round(center.x - pw * 0.5);
+      const py0 = Math.round(center.y - ph * 0.5);
+      roundRect(c, px0, py0, pw, ph, 3);
+      c.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      c.fill();
+      c.fillStyle = '#2b2f33';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(label, center.x, py0 + ph * 0.5 + 0.5);
+      c.restore();
+      return;
     }
 
     const fontSize = Math.max(9, Math.min(12, Math.round(u * 0.15)));
@@ -1202,6 +1236,36 @@ export function createCampusMapController(
     const lvAnchor = toScreen(px + 0.92, py + 0.65);
     const badgeFont = Math.max(9, Math.min(11, Math.round(u * 0.145)));
     const lvText = st.gfx.buildingTierTextures ? `Lv.${plot.level} · ${tierRoman}` : `Lv.${plot.level}`;
+    const isMobBldg = Boolean(s.settings?.qol?.mobileMode);
+    if (isMobBldg) {
+      const bTitle = (plot.customName ?? def.shortName ?? def.name).toUpperCase();
+      const lFont = Math.max(9, Math.min(11, Math.round(u * 0.14)));
+      c.save();
+      c.font = `700 ${lFont}px "Roboto Condensed", sans-serif`;
+      const nameW = Math.round(c.measureText(bTitle).width + 10);
+      const pillH = Math.round(lFont + 6);
+      const topCtr = toScreen(px + 0.5, py + 0.5);
+      const baseTopY = Math.round(fittedY + liftY - 14);
+      roundRect(c, Math.round(topCtr.x - nameW * 0.5), baseTopY, nameW, pillH, 3);
+      c.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      c.fill();
+      c.fillStyle = '#222528';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(bTitle, topCtr.x, baseTopY + pillH * 0.5 + 0.5);
+
+      const lvlLabel = `LVL ${plot.level}`;
+      const lvlW = Math.round(c.measureText(lvlLabel).width + 10);
+      const lvlY = baseTopY + pillH + 3;
+      roundRect(c, Math.round(topCtr.x - lvlW * 0.5), lvlY, lvlW, pillH, 3);
+      c.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      c.fill();
+      c.fillStyle = '#33363a';
+      c.fillText(lvlLabel, topCtr.x, lvlY + pillH * 0.5 + 0.5);
+      c.restore();
+      return;
+    }
+
     c.save();
     c.font = `700 ${badgeFont}px "Space Mono", monospace`;
     const tw = c.measureText(lvText).width;
@@ -1625,14 +1689,16 @@ export function createCampusMapController(
 
       updateAndDrawParticles(ctx, dt, currentState);
 
-      // F-007: Day/Night UTC Lighting Cycle
+      // F-007: Day/Night UTC Lighting Cycle (keep bright misty daylight in Mobile Mode)
       const dnMode = st.map.dayNightMode;
       let nightAlpha = 0;
-      if (dnMode === 'night') nightAlpha = 0.36;
-      else if (dnMode === 'auto') {
-        const hr = currentState.hour % 24;
-        const darkness = (1 - Math.cos(((hr - 0) / 24) * Math.PI * 2)) * 0.5;
-        nightAlpha = Math.max(0, (0.45 - darkness) * 0.55);
+      if (!st.qol?.mobileMode) {
+        if (dnMode === 'night') nightAlpha = 0.36;
+        else if (dnMode === 'auto') {
+          const hr = currentState.hour % 24;
+          const darkness = (1 - Math.cos(((hr - 0) / 24) * Math.PI * 2)) * 0.5;
+          nightAlpha = Math.max(0, (0.45 - darkness) * 0.55);
+        }
       }
       if (nightAlpha > 0.01) {
         ctx.save();
@@ -1823,6 +1889,11 @@ export function createCampusMapController(
       isDragging = false;
     },
     updateState(state: GameState) {
+      const nextMob = Boolean(state.settings?.qol?.mobileMode);
+      if (nextMob !== lastMobileFlag) {
+        lastMobileFlag = nextMob;
+        groundDirty = true;
+      }
       currentState = state;
     },
     zoomBy(delta: number) {

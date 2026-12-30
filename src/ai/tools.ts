@@ -382,7 +382,7 @@ export const AI_TOOL_DECLARATIONS = [
     description: 'Issue bond (max 3).',
     parameters: {
       type: 'object',
-      properties: { principal: { type: 'number' }, ratePct: { type: 'number' }, maturityDays: { type: 'number' } },
+      properties: { principal: { type: 'number' }, ratePct: { type: 'number' } },
       required: ['principal'],
     },
   },

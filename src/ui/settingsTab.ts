@@ -78,6 +78,11 @@ export function renderSettingsTab(s: GameState): string {
       </div>
     </div>
 
+    <div class="panel-card" style="margin-bottom:12px;border-left:4px solid var(--primary-blue);">
+      <h3 style="margin-bottom:4px;">Display Mode</h3>
+      ${toggleRow('qol.mobileMode', 'Mobile Mode (Compact Layout)', 'Switch to the portrait mobile interface with bottom navigation, full-screen drawer, floating building inspector, and compact upgrade modal.', Boolean(st.qol.mobileMode))}
+    </div>
+
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;">
       <div class="panel-card">
         <h3>Visuals &amp; Textures</h3>

@@ -121,6 +121,7 @@ import {
   updateCompanyProfile,
   updateGameSetting,
   upgradeBuilding,
+  getConstructionBreakdown,
   withdrawAuctionBid,
   type SimCallbacks,
 } from './sim/engine';
@@ -139,6 +140,7 @@ import type {
   ResourceId,
   TabId,
 } from './types';
+import { BUILDINGS, RESOURCES } from './data/catalog';
 import {
   buildCompetitorViewState,
   createInitialDraft,
@@ -149,7 +151,10 @@ import {
   renderTopbar,
   renderWorkspace,
   resetRenderCaches,
+  type UiDraft,
 } from './ui/render';
+import { computeMobileProdCalc, isMobileMode, renderMobileProdGoRowHtml } from './ui/mobile';
+import { computeMobileMarketAction } from './ui/mobileViews';
 import { createCampusMapController, preloadCampusAssets } from './ui/campusMap';
 import { openEncBuildingInDraft, openEncItemInDraft } from './ui/wiki';
 import {
@@ -240,6 +245,11 @@ const campusMap = createCampusMapController(
       state.selectedPlot = plotIndex;
       draft.showBuildingMore = false;
       draft.selectedRecipeId = null;
+      if (isMobileMode(state)) {
+        draft.mobileInspectorOpen = true;
+        draft.mobileSelectedRecipeId = null;
+        draft.mobileProdQty = '';
+      }
     }
     playSfx('click');
     uiDirty = true;
@@ -261,6 +271,7 @@ const campusMap = createCampusMapController(
 function applyTheme(): void {
   const theme = state.theme === 'light' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.setAttribute('data-mobile-mode', isMobileMode(state) ? 'true' : 'false');
   if (metaThemeEl) {
     metaThemeEl.setAttribute('content', '#262626');
   }
@@ -499,6 +510,245 @@ document.addEventListener('click', (e) => {
     case 'close-drawer': {
       draft.drawerOpen = false;
       playSfx('click');
+      break;
+    }
+    case 'toggle-mobile-mode': {
+      const next = !isMobileMode(state);
+      updateGameSetting(state, 'qol.mobileMode', next);
+      draft.drawerOpen = false;
+      draft.mobileInspectorOpen = false;
+      draft.mobileSelectedRecipeId = null;
+      draft.mobileProdQty = '';
+      draft.showBuildingMore = false;
+      resetRenderCaches();
+      applyTheme();
+      pushToast(next ? 'Mobile Mode enabled.' : 'Switched to Desktop Mode.', 'info');
+      playSfx('click');
+      persistActiveSave();
+      break;
+    }
+    case 'mob-nav-map': {
+      draft.viewingCompanyId = null;
+      state.selectedTab = 'map';
+      draft.mobileInspectorOpen = false;
+      draft.showBuildingMore = false;
+      draft.mobileSelectedRecipeId = null;
+      draft.drawerOpen = false;
+      playSfx('click');
+      break;
+    }
+    case 'mob-open-inspector': {
+      draft.mobileInspectorOpen = true;
+      draft.showBuildingMore = false;
+      draft.mobileSelectedRecipeId = null;
+      draft.mobileProdQty = '';
+      playSfx('click');
+      break;
+    }
+    case 'mob-close-inspector': {
+      draft.mobileInspectorOpen = false;
+      draft.showBuildingMore = false;
+      draft.mobileSelectedRecipeId = null;
+      draft.mobileProdQty = '';
+      playSfx('click');
+      break;
+    }
+    case 'mob-insp-backdrop': {
+      if (e.target === target) {
+        draft.mobileInspectorOpen = false;
+        draft.showBuildingMore = false;
+        draft.mobileSelectedRecipeId = null;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-next-idle': {
+      const idx = Number(target.dataset.plot);
+      if (Number.isFinite(idx)) {
+        state.selectedPlot = idx;
+        draft.mobileInspectorOpen = true;
+        draft.showBuildingMore = false;
+        draft.mobileSelectedRecipeId = null;
+        draft.mobileProdQty = '';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-select-recipe': {
+      draft.mobileSelectedRecipeId = target.dataset.recipe ?? null;
+      draft.mobileProdQty = '';
+      playSfx('click');
+      break;
+    }
+    case 'mob-recipe-back': {
+      draft.mobileSelectedRecipeId = null;
+      draft.mobileProdQty = '';
+      playSfx('click');
+      break;
+    }
+    case 'mob-by-time': {
+      const lbl = target.dataset.label;
+      if (lbl === 'max') {
+        const plot = state.plots[state.selectedPlot];
+        const def = plot?.buildingType ? BUILDINGS[plot.buildingType] : undefined;
+        const rec = def?.recipes.find((r) => r.id === draft.mobileSelectedRecipeId);
+        if (plot && rec) {
+          const calc = computeMobileProdCalc(state, plot, rec, 'max', draft.prodQuality);
+          draft.mobileProdQty = calc.maxUnits > 0 ? String(calc.maxUnits) : 'max';
+        } else {
+          const q = Math.max(0, Math.floor(Number(target.dataset.qty ?? 0)));
+          draft.mobileProdQty = q > 0 ? String(q) : 'max';
+        }
+      } else {
+        const q = Math.max(1, Math.floor(Number(target.dataset.qty ?? 1)));
+        draft.mobileProdQty = lbl ? lbl : String(q);
+      }
+      const inp = document.getElementById('mob-prod-qty-input') as HTMLInputElement | null;
+      if (inp) inp.value = draft.mobileProdQty;
+      updateMobileProdQtyUi();
+      playSfx('click');
+      break;
+    }
+    case 'mob-qty-step': {
+      const delta = Number(target.dataset.delta ?? 1);
+      const plot = state.plots[state.selectedPlot];
+      const def = plot?.buildingType ? BUILDINGS[plot.buildingType] : undefined;
+      const rec = def?.recipes.find((r) => r.id === draft.mobileSelectedRecipeId);
+      let cur = 0;
+      if (plot && rec) {
+        const calc = computeMobileProdCalc(state, plot, rec, draft.mobileProdQty, draft.prodQuality);
+        cur = calc.targetUnits;
+      } else {
+        cur = Math.max(0, Math.floor(Number(draft.mobileProdQty) || 0));
+      }
+      const next = Math.max(0, cur + delta);
+      draft.mobileProdQty = next > 0 ? String(next) : '';
+      const inp = document.getElementById('mob-prod-qty-input') as HTMLInputElement | null;
+      if (inp) inp.value = draft.mobileProdQty;
+      updateMobileProdQtyUi();
+      playSfx('click');
+      break;
+    }
+    case 'mob-mkt-open-item': {
+      const id = target.dataset.item as ResourceId | undefined;
+      if (id && RESOURCES[id]) {
+        state.selectedMarketItem = id;
+        state.selectedTab = 'market';
+        draft.mobileMarketSubTab = 'resources';
+        draft.mobileMarketItemOpen = true;
+        draft.mobileMarketQty = '';
+        draft.mobileMarketShowChart = false;
+        draft.viewingCompanyId = null;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-mkt-back': {
+      draft.mobileMarketItemOpen = false;
+      draft.mobileMarketShowChart = false;
+      draft.mobileMarketQty = '';
+      playSfx('click');
+      break;
+    }
+    case 'mob-mkt-sub': {
+      const sub = (target.dataset.sub as UiDraft['mobileMarketSubTab'] | undefined) ?? 'resources';
+      draft.mobileMarketSubTab = sub;
+      if (sub !== 'resources') {
+        draft.mobileMarketItemOpen = false;
+      }
+      playSfx('click');
+      break;
+    }
+    case 'mob-mkt-toggle-side': {
+      draft.mobileMarketSide = draft.mobileMarketSide === 'buy' ? 'sell' : 'buy';
+      playSfx('click');
+      break;
+    }
+    case 'mob-mkt-toggle-chart': {
+      draft.mobileMarketShowChart = !draft.mobileMarketShowChart;
+      playSfx('click');
+      break;
+    }
+    case 'mob-mkt-cycle-q': {
+      const maxQ = Math.max(0, state.qualityUnlocks[state.selectedMarketItem] ?? 0);
+      const cap = Math.max(maxQ, 2);
+      state.selectedMarketQuality = (state.selectedMarketQuality + 1) % (cap + 1);
+      playSfx('click');
+      break;
+    }
+    case 'mob-mkt-pick-row': {
+      const cumQty = Math.max(0, Math.floor(Number(target.dataset.cumQty ?? 0)));
+      if (cumQty > 0) {
+        draft.mobileMarketQty = String(cumQty);
+        const inp = document.getElementById('mob-mkt-qty-input') as HTMLInputElement | null;
+        if (inp) inp.value = draft.mobileMarketQty;
+        updateMobileMarketQtyUi();
+        playSfx('click');
+      }
+      return;
+    }
+    case 'mob-chart-res': {
+      draft.mobileChartRes = (target.dataset.res as UiDraft['mobileChartRes'] | undefined) ?? '1h';
+      playSfx('click');
+      break;
+    }
+    case 'mob-mkt-submit': {
+      const itemId = state.selectedMarketItem;
+      const q = state.selectedMarketQuality;
+      const calc = computeMobileMarketAction(state, itemId, q, draft.mobileMarketQty, draft.mobileMarketSide);
+      if (calc.qty <= 0) break;
+      const ok =
+        draft.mobileMarketSide === 'buy'
+          ? marketBuy(state, itemId, q, calc.qty, simCallbacks)
+          : marketSell(state, itemId, q, calc.qty, undefined, simCallbacks);
+      if (ok) {
+        draft.mobileMarketQty = '';
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'mob-wh-sub': {
+      draft.mobileWarehouseSubTab = (target.dataset.sub as UiDraft['mobileWarehouseSubTab'] | undefined) ?? 'total';
+      playSfx('click');
+      break;
+    }
+    case 'mob-ctr-sort': {
+      draft.mobileContractSort = target.dataset.sort === 'price' ? 'price' : 'date';
+      playSfx('click');
+      break;
+    }
+    case 'mob-quick-retail': {
+      const plotIdx = Number(target.dataset.plot);
+      const itemId = target.dataset.item as ResourceId | undefined;
+      const q = Number(target.dataset.quality ?? 0);
+      if (itemId) {
+        const lot = state.inventory.find((l) => l.itemId === itemId && l.quality === q && l.qty > 0);
+        if (lot) {
+          const qty = Math.min(Math.floor(lot.qty), 50);
+          const price = Math.max(0.05, Math.round(getSpotPrice(state, itemId, q) * 1.15 * 100) / 100);
+          if (startRetail(state, plotIdx, itemId, q, qty, price, simCallbacks)) {
+            persistActiveSave();
+          }
+        }
+      }
+      break;
+    }
+    case 'mob-buy-missing-build': {
+      if (draft.modal?.kind === 'construction' && draft.modal.buildingType) {
+        const bd = getConstructionBreakdown(state, draft.modal.buildingType, draft.modal.targetLevel ?? 1);
+        let boughtAny = false;
+        for (const mi of bd.missingItems) {
+          if (mi.missing > 0) {
+            if (marketBuy(state, mi.itemId, mi.missing, 0, simCallbacks)) {
+              boughtAny = true;
+            }
+          }
+        }
+        if (boughtAny) {
+          pushToast('Purchased missing construction materials.', 'good');
+          persistActiveSave();
+        }
+      }
       break;
     }
     case 'drawer-nav': {
@@ -2174,6 +2424,12 @@ document.addEventListener('change', (e) => {
     renderAll(true);
     return;
   }
+  if (el.id === 'mob-chart-q-select') {
+    draft.mobileChartQuality = el.value === 'all' ? 'all' : Math.max(0, Math.min(12, Number(el.value) || 0));
+    playSfx('click');
+    renderAll(true);
+    return;
+  }
   if (el.dataset.wikiCalc) {
     const wc = el.dataset.wikiCalc;
     if (wc === 'level') draft.encCalcLevel = Math.max(1, Number(el.value) || 1);
@@ -2189,6 +2445,14 @@ document.addEventListener('change', (e) => {
   }
   if (el.dataset.settingToggle) {
     updateGameSetting(state, el.dataset.settingToggle, Boolean((el as HTMLInputElement).checked));
+    if (el.dataset.settingToggle === 'qol.mobileMode') {
+      draft.drawerOpen = false;
+      draft.mobileInspectorOpen = false;
+      draft.mobileSelectedRecipeId = null;
+      draft.mobileProdQty = '';
+      draft.showBuildingMore = false;
+      resetRenderCaches();
+    }
     playSfx('click');
     persistActiveSave();
     renderAll(true);
@@ -2351,6 +2615,55 @@ document.addEventListener('change', (e) => {
   renderAll(true);
 });
 
+function updateMobileProdQtyUi(): void {
+  const plot = state.plots[state.selectedPlot];
+  const def = plot?.buildingType ? BUILDINGS[plot.buildingType] : undefined;
+  const rec = def?.recipes.find((r) => r.id === draft.mobileSelectedRecipeId);
+  if (!plot || !rec) return;
+  const calc = computeMobileProdCalc(state, plot, rec, draft.mobileProdQty, draft.prodQuality);
+
+  const previewEl = document.getElementById('mob-prod-preview');
+  if (previewEl) {
+    previewEl.textContent = calc.parsed.summary;
+    previewEl.className = `mob-prod-preview ${calc.parsed.valid ? 'valid' : (draft.mobileProdQty.trim() ? 'invalid' : '')}`;
+  }
+  document.querySelectorAll<HTMLElement>('[data-mob-inp-id]').forEach((chip) => {
+    const id = chip.dataset.mobInpId;
+    if (id) chip.classList.toggle('missing', Boolean(calc.missingByItem[id]));
+  });
+  const goWrap = document.getElementById('mob-prod-go-wrap');
+  if (goWrap) {
+    goWrap.innerHTML = renderMobileProdGoRowHtml(
+      plot.index,
+      rec.id,
+      calc.useQ,
+      calc.batches,
+      calc.targetUnits,
+      calc.hasAllInputs,
+      calc.canProduce
+    );
+  }
+}
+
+function updateMobileMarketQtyUi(): void {
+  const btn = document.getElementById('mob-mkt-submit-btn') as HTMLButtonElement | null;
+  const side = draft.mobileMarketSide === 'sell' ? 'sell' : 'buy';
+  const calc = computeMobileMarketAction(state, state.selectedMarketItem, state.selectedMarketQuality, draft.mobileMarketQty, side);
+  if (btn) {
+    btn.innerHTML = calc.buttonHtml;
+    btn.disabled = !calc.canSubmit;
+    btn.className = `mob-mkt-submit-btn ${side} ${calc.canSubmit ? 'ready' : ''} ${calc.qty > 0 ? 'has-qty' : ''}`;
+  }
+  document.querySelectorAll<HTMLElement>('.mob-mkt-row[data-rank-from-bottom]').forEach((row) => {
+    const rank = Number(row.dataset.rankFromBottom ?? -1);
+    const cumQty = Number(row.dataset.cumQty ?? 0);
+    const isFilled = calc.qty > 0 && rank >= 0 && rank < calc.filledCount;
+    const isPartial = isFilled && rank === calc.filledCount - 1 && calc.qty < cumQty;
+    row.classList.toggle('filled', isFilled);
+    row.classList.toggle('partial', isPartial);
+  });
+}
+
 document.addEventListener('input', (e) => {
   const el = e.target as HTMLInputElement | HTMLTextAreaElement | null;
   if (!el) return;
@@ -2372,10 +2685,20 @@ document.addEventListener('input', (e) => {
     return;
   }
   const di = el.dataset.draftInput;
-  if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft' || di === 'timeSkipInput') {
+  if (di === 'mobileProdQty') {
+    draft.mobileProdQty = el.value;
+    updateMobileProdQtyUi();
+    return;
+  }
+  if (di === 'mobileMarketQty') {
+    draft.mobileMarketQty = el.value;
+    updateMobileMarketQtyUi();
+    return;
+  }
+  if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft' || di === 'timeSkipInput' || di === 'marketSearch') {
     const selStart = el.selectionStart ?? el.value.length;
     draft[di] = el.value;
-    if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch') {
+    if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'marketSearch') {
       renderAll(true);
       const restored = workspaceEl.querySelector(`input[data-draft-input="${di}"]`) as HTMLInputElement | null;
       if (restored) {

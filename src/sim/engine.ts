@@ -4208,6 +4208,14 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
           : Math.max(1, Math.round(recipe.outputQty))
         : Math.max(1, Math.round(recipe.outputQty * (order.batchLevel ?? plot.level)));
       addInventory(s, order.outputId, order.quality, producedQty, order.unitCostEstimate);
+      if (!Array.isArray(plot.recentOutputs)) plot.recentOutputs = [];
+      plot.recentOutputs.unshift({
+        itemId: order.outputId,
+        qty: producedQty,
+        quality: order.quality,
+        totalHours: s.totalHours,
+      });
+      if (plot.recentOutputs.length > 3) plot.recentOutputs.length = 3;
       if (order.batchesDone >= order.batchesTotal) {
         if (plot.buildingType === 'launch_pad') {
           s.totalRocketsLaunched = (s.totalRocketsLaunched ?? 0) + Math.max(1, order.batchesTotal);

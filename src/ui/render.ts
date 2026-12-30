@@ -58,6 +58,24 @@ import {
   type SimulatorUiState,
 } from './simulator';
 import { renderSettingsTab } from './settingsTab';
+import {
+  isMobileMode,
+  renderMobileBuildingInspectorHtml,
+  renderMobileConstructionModalHtml,
+  renderMobileDrawerHtml,
+  renderMobileMapTabShell,
+  renderMobileNavbarHtml,
+  renderMobileTopbarHtml,
+} from './mobile';
+import {
+  renderMobileExecutivesTabHtml,
+  renderMobileHqBondsHtml,
+  renderMobileHqStatementsHtml,
+  renderMobileHqSubNavHtml,
+  renderMobileHqTransactionsHtml,
+  renderMobileMarketTabHtml,
+  renderMobileWarehouseTabHtml,
+} from './mobileViews';
 import { buildingIconSvg, resourceIconSvg, sparklineSvg } from '../icons';
 import {
   computeEvaScore,
@@ -237,6 +255,18 @@ export interface UiDraft {
   priceAlertCond: 'above' | 'below';
   priceAlertPrice: number;
   zoneLabelDraft: string;
+  mobileInspectorOpen: boolean;
+  mobileSelectedRecipeId: string | null;
+  mobileProdQty: string;
+  mobileMarketItemOpen: boolean;
+  mobileMarketSide: 'buy' | 'sell';
+  mobileMarketQty: string;
+  mobileMarketShowChart: boolean;
+  mobileMarketSubTab: 'resources' | 'orders' | 'contracts' | 'bonds' | 'auctions';
+  mobileWarehouseSubTab: 'total' | 'inventory' | 'outgoing' | 'incoming' | 'stats' | 'rd';
+  mobileContractSort: 'date' | 'price';
+  mobileChartRes: 'month' | 'week' | 'day' | '4h' | '1h' | '5m';
+  mobileChartQuality: 'all' | number;
 }
 
 export function createInitialDraft(): UiDraft {
@@ -323,6 +353,18 @@ export function createInitialDraft(): UiDraft {
     priceAlertCond: 'below',
     priceAlertPrice: 1.0,
     zoneLabelDraft: '',
+    mobileInspectorOpen: false,
+    mobileSelectedRecipeId: null,
+    mobileProdQty: '',
+    mobileMarketItemOpen: false,
+    mobileMarketSide: 'buy',
+    mobileMarketQty: '',
+    mobileMarketShowChart: false,
+    mobileMarketSubTab: 'resources',
+    mobileWarehouseSubTab: 'total',
+    mobileContractSort: 'date',
+    mobileChartRes: '1h',
+    mobileChartQuality: 'all',
   };
 }
 
@@ -668,21 +710,31 @@ export function renderTopbar(
   const xpPct = Math.min(100, Math.round((s.playerXp / Math.max(1, xpNeed)) * 100));
   const unreadNews = Math.max(0, s.newsFeed.length - s.notificationsRead);
   const isDev = Boolean(s.devMode);
-  const structKey = `${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.economyPhase}:${s.theme}:${s.playerLevel}:${s.companyName}:${unreadNews > 0 ? 1 : 0}:${isDev ? 1 : 0}`;
+  const mob = isMobileMode(s);
+  const structKey = `${mob ? 'M' : 'D'}:${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.economyPhase}:${s.theme}:${s.playerLevel}:${s.companyName}:${unreadNews > 0 ? 1 : 0}:${isDev ? 1 : 0}:${s.companyLogoIcon ?? ''}`;
   if (lastTopbarKey === structKey && el.querySelector('#tb-cash')) {
     const cashEl = el.querySelector('#tb-cash');
     const boostEl = el.querySelector('#tb-boosts');
     const clkEl = el.querySelector('#tb-clock');
     const xpEl = el.querySelector('#tb-xp-fill') as HTMLElement | null;
     const xpPctEl = el.querySelector('#tb-xp-pct');
+    const mobLvlEl = el.querySelector('#tb-mob-lvl');
+    const unreadEl = el.querySelector('#tb-unread');
     if (cashEl) cashEl.textContent = isDev ? '$∞' : fmtMoney(s.cash);
     if (boostEl) boostEl.textContent = isDev ? '∞' : `${s.simBoosts}`;
     if (clkEl) clkEl.textContent = fmtClock(s.day, s.hour);
     if (xpEl) xpEl.style.width = `${xpPct}%`;
     if (xpPctEl) xpPctEl.textContent = `${xpPct}%`;
+    if (mobLvlEl) mobLvlEl.textContent = `${s.playerLevel} (${xpPct}%)`;
+    if (unreadEl) unreadEl.textContent = `${unreadNews}`;
     return;
   }
   lastTopbarKey = structKey;
+
+  if (mob) {
+    el.innerHTML = renderMobileTopbarHtml(s);
+    return;
+  }
 
   const musicIcon = musicMuted
     ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`
@@ -739,6 +791,7 @@ export function renderTopbar(
       <button class="tb-icon-btn ${muted ? 'muted-state' : ''}" data-action="toggle-mute" title="${muted ? 'Unmute All Audio' : 'Mute All Audio'}" aria-label="${muted ? 'Unmute All Audio' : 'Mute All Audio'}">
         ${sfxIcon}
       </button>
+      <button class="tb-icon-btn" data-action="toggle-mobile-mode" title="Switch to Mobile Mode">Mobile</button>
       <button class="tb-icon-btn" data-action="toggle-theme" title="Toggle Light / Dark Mode">${s.theme === 'dark' ? '☀' : '☾'}</button>
       <button class="tb-icon-btn" data-action="select-tab" data-tab="chat" title="News & Notifications">
         <span>🔔</span>${unreadNews > 0 ? `<span style="color:#f0ad4e">•</span>` : ''}
@@ -752,12 +805,18 @@ export function renderTopbar(
 }
 
 export function renderDrawer(el: HTMLElement, s: GameState, draft: UiDraft, muted: boolean, musicMuted: boolean): void {
-  const dKey = `${draft.drawerOpen ? 1 : 0}:${s.selectedTab}:${s.selectedHqSubTab}:${s.realm}:${s.theme}:${s.devMode ? 1 : 0}:${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.onboarding.dismissed ? 1 : 0}`;
+  const mob = isMobileMode(s);
+  const dKey = `${mob ? 'M' : 'D'}:${draft.drawerOpen ? 1 : 0}:${s.selectedTab}:${s.selectedHqSubTab}:${s.realm}:${s.theme}:${s.devMode ? 1 : 0}:${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.onboarding.dismissed ? 1 : 0}`;
   if (dKey === lastDrawerKey) return;
   lastDrawerKey = dKey;
 
   if (!draft.drawerOpen) {
     el.innerHTML = '';
+    return;
+  }
+
+  if (mob) {
+    el.innerHTML = renderMobileDrawerHtml(s);
     return;
   }
 
@@ -801,9 +860,15 @@ export function renderNavbar(el: HTMLElement, s: GameState): void {
   const incomingContracts = s.contracts.filter((c) => c.status === 'incoming').length;
   const execCount = Object.values(s.executives).filter(Boolean).length;
   const openAuc = (s.auctions ?? []).length;
-  const navKey = `${s.selectedTab}:${activePlots}:${s.inventory.length}:${incomingContracts}:${s.activeResearch ? 1 : 0}:${execCount}:${openAuc}`;
+  const mob = isMobileMode(s);
+  const navKey = `${mob ? 'M' : 'D'}:${s.selectedTab}:${activePlots}:${s.inventory.length}:${incomingContracts}:${s.activeResearch ? 1 : 0}:${execCount}:${openAuc}`;
   if (navKey === lastNavbarKey) return;
   lastNavbarKey = navKey;
+
+  if (mob) {
+    el.innerHTML = renderMobileNavbarHtml(s);
+    return;
+  }
 
   const tabs: { id: TabId; label: string; badge?: string; cls?: string }[] = [
     { id: 'map', label: 'Map', badge: activePlots > 0 ? `${activePlots}` : undefined },
@@ -2522,6 +2587,27 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
     `;
   }
 
+  if (isMobileMode(s)) {
+    let mobBody = body;
+    if (s.selectedHqSubTab === 'statements') {
+      mobBody = renderMobileHqStatementsHtml(s);
+    } else if (s.selectedHqSubTab === 'transactions') {
+      mobBody = renderMobileHqTransactionsHtml(s);
+    } else if (s.selectedHqSubTab === 'bonds') {
+      mobBody = renderMobileHqBondsHtml(s, draft);
+    }
+    return `
+      <div class="mob-page-shell">
+        <div class="mob-page-body">
+          <div class="mob-sheet-scroll mob-hq-scroll">
+            ${s.selectedHqSubTab === 'statements' || s.selectedHqSubTab === 'transactions' || s.selectedHqSubTab === 'bonds' ? mobBody : `<div class="mob-hq-card">${mobBody}</div>`}
+          </div>
+        </div>
+        ${renderMobileHqSubNavHtml(s.selectedHqSubTab)}
+      </div>
+    `;
+  }
+
   return `
     <section class="panel">
       <div class="panel-header">
@@ -2922,7 +3008,8 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
     return;
   }
 
-  const key = `${m.kind}:${m.plotIndex}:${m.buildingType ?? ''}:${m.targetLevel ?? ''}:${m.partnerId ?? ''}:${draft.showAiLogInProfile ? 1 : 0}:${draft.auctionStartBid}:${draft.auctionDurationHrs}:${draft.aiServerConfigured ? 1 : 0}:${loadSlotRegistry().slots.length}:${Math.floor(s.cash)}:${Math.floor(getStockQty(s, 'reinforced_concrete'))}:${Math.floor(getStockQty(s, 'bricks'))}:${Math.floor(getStockQty(s, 'planks'))}:${Math.floor(getStockQty(s, 'construction_units'))}`;
+  const mob = isMobileMode(s);
+  const key = `${mob ? 'M' : 'D'}:${m.kind}:${m.plotIndex}:${m.buildingType ?? ''}:${m.targetLevel ?? ''}:${m.partnerId ?? ''}:${draft.showAiLogInProfile ? 1 : 0}:${draft.auctionStartBid}:${draft.auctionDurationHrs}:${draft.aiServerConfigured ? 1 : 0}:${loadSlotRegistry().slots.length}:${Math.floor(s.cash)}:${Math.floor(getStockQty(s, 'reinforced_concrete'))}:${Math.floor(getStockQty(s, 'bricks'))}:${Math.floor(getStockQty(s, 'planks'))}:${Math.floor(getStockQty(s, 'construction_units'))}`;
   if (key === lastModalKey) return;
   lastModalKey = key;
 
@@ -3344,6 +3431,10 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
     el.classList.add('hidden');
     return;
   }
+  if (isMobileMode(s)) {
+    el.innerHTML = renderMobileConstructionModalHtml(s, m);
+    return;
+  }
   const targetLvl = m.targetLevel ?? 1;
   const bd = getConstructionBreakdown(s, btype, targetLvl);
   const hasAll = bd.missingCostUsd <= 0;
@@ -3418,20 +3509,21 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
 
 function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
   const devFlag = s.devMode ? 1 : 0;
+  const mob = isMobileMode(s) ? 'M' : 'D';
   switch (s.selectedTab) {
     case 'warehouse':
-      return `wh:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whShowBlockedOnly ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}:${l.isBlocked ? 1 : 0}:${l.isLocked ? 1 : 0}:${l.displayOnProfile ? 1 : 0}`).join(',')}:${Math.floor(s.cash / 50)}`;
+      return `${mob}:wh:${draft.mobileWarehouseSubTab}:${draft.mobileContractSort}:${s.contracts.length}:${s.contractHistory.length}:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whShowBlockedOnly ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}:${l.isBlocked ? 1 : 0}:${l.isLocked ? 1 : 0}:${l.displayOnProfile ? 1 : 0}`).join(',')}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 50)}`;
     case 'market':
-      // IMPORTANT: exclude volatile prices from structural key so scrolling the 153-item list never teleports!
-      return `mkt:${draft.marketViewMode}:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${devFlag}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}:${(s.priceAlerts ?? []).map((a) => `${a.id}:${a.enabled ? 1 : 0}`).join(',')}:${draft.priceAlertCond}:${draft.priceAlertPrice}`;
+      // IMPORTANT: exclude volatile prices and mobileMarketQty from structural key so scrolling/typing never teleports or drops focus!
+      return `${mob}:mkt:${draft.mobileMarketSubTab}:${draft.mobileMarketItemOpen ? 1 : 0}:${draft.mobileMarketSide}:${draft.mobileMarketShowChart ? 1 : 0}:${draft.mobileChartRes}:${draft.mobileChartQuality}:${draft.marketViewMode}:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${devFlag}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}:${(s.priceAlerts ?? []).map((a) => `${a.id}:${a.enabled ? 1 : 0}`).join(',')}:${draft.priceAlertCond}:${draft.priceAlertPrice}`;
     case 'hq': {
       const totalPatents = Object.values(s.patents).reduce((a, b) => a + b, 0);
-      return `hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${Math.floor(s.cash / 50)}:${s.day}:${draft.accountingDiffMode}:${draft.timelineScrubIdx}:${(s.timelineSnapshots ?? []).length}:${s.simBoostCashToday ?? 0}`;
+      return `${mob}:hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${Math.floor(s.cash / 50)}:${s.day}:${draft.accountingDiffMode}:${draft.timelineScrubIdx}:${(s.timelineSnapshots ?? []).length}:${s.simBoostCashToday ?? 0}`;
     }
     case 'contracts':
-      return `ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${(s.contractTemplates ?? []).length}:${(s.standingOrders ?? []).map((o) => `${o.id}:${o.enabled ? 1 : 0}`).join(',')}:${draft.standingOrderQty}:${draft.standingOrderPrice}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
+      return `${mob}:ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${(s.contractTemplates ?? []).length}:${(s.standingOrders ?? []).map((o) => `${o.id}:${o.enabled ? 1 : 0}`).join(',')}:${draft.standingOrderQty}:${draft.standingOrderPrice}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
     case 'executives':
-      return `exec:${devFlag}:${s.execCompetingOffer ? s.execCompetingOffer.role : 'none'}:${s.extraStaffSlots}:${s.apprentices.map((a) => `${a.id}:${a.skill}:${a.trainingsUsed ?? 0}`).join(',')}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
+      return `${mob}:exec:${devFlag}:${s.execCompetingOffer ? s.execCompetingOffer.role : 'none'}:${s.extraStaffSlots}:${s.apprentices.map((a) => `${a.id}:${a.skill}:${a.trainingsUsed ?? 0}`).join(',')}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'encyclopedia':
       return `enc:${draft.encMode}:${draft.encCategory}:${draft.encSearch}:${draft.encSelectedType ?? ''}:${draft.encSelectedId ?? ''}:${draft.encHistoryIdx}:${draft.encCalcLevel}:${draft.encCalcQuality}:${draft.encCalcRobots ? 1 : 0}:${draft.encCalcSourceMode}:${draft.encCalcChannel}:${draft.encCalcSpeedBonusPct ?? 'auto'}:${draft.encCalcAoPct ?? 'auto'}:${draft.encShowPriceChart ? 1 : 0}:${s.inventory.length}:${Math.floor(s.cash / 100)}`;
     case 'library':
@@ -3947,7 +4039,32 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
     return;
   }
 
+  const mob = isMobileMode(s);
+  el.classList.toggle('mob-non-map', mob && s.selectedTab !== 'map');
+
   if (s.selectedTab === 'map') {
+    if (mob) {
+      const selectedPlot = s.plots[s.selectedPlot] ?? s.plots[0];
+      // Exclude volatile draft.mobileProdQty from inspKey so typing inside #mob-prod-qty-input never destroys focus/caret!
+      const inspKey = `${draft.mobileInspectorOpen ? 1 : 0}:${draft.mobileSelectedRecipeId ?? ''}:${computeInspectorKey(s, selectedPlot.index, draft)}:${(selectedPlot.recentOutputs ?? []).length}`;
+      const desiredMapKey = `mob-map:${draft.mobileInspectorOpen ? 1 : 0}`;
+      const needsShell = lastWorkspaceKey !== desiredMapKey || !el.querySelector('#campus-canvas');
+      if (needsShell) {
+        lastWorkspaceKey = desiredMapKey;
+        lastInspectorKey = inspKey;
+        el.innerHTML = renderMobileMapTabShell(s, draft);
+        return;
+      }
+      if (draft.mobileInspectorOpen && inspKey !== lastInspectorKey) {
+        lastInspectorKey = inspKey;
+        const inspEl = el.querySelector('#plot-inspector');
+        if (inspEl) {
+          inspEl.innerHTML = renderMobileBuildingInspectorHtml(s, selectedPlot.index, draft);
+        }
+      }
+      return;
+    }
+
     lastWorkspaceKey = 'map';
     if (el.querySelector('#campus-canvas')) {
       updateMapTabInPlace(el, s, draft);
@@ -3977,10 +4094,10 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
 
   switch (s.selectedTab) {
     case 'warehouse':
-      el.innerHTML = renderWarehouseTab(s, draft);
+      el.innerHTML = mob ? renderMobileWarehouseTabHtml(s, draft) : renderWarehouseTab(s, draft);
       break;
     case 'market':
-      el.innerHTML = renderMarketTab(s, draft);
+      el.innerHTML = mob ? renderMobileMarketTabHtml(s, draft) : renderMarketTab(s, draft);
       break;
     case 'hq':
       el.innerHTML = renderHqTab(s, draft);
@@ -3989,7 +4106,7 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       el.innerHTML = renderContractsTab(s, draft);
       break;
     case 'executives':
-      el.innerHTML = renderExecutivesTab(s, draft);
+      el.innerHTML = mob ? renderMobileExecutivesTabHtml(s) : renderExecutivesTab(s, draft);
       break;
     case 'encyclopedia':
       el.innerHTML = renderEncyclopediaTab(s, draft);
@@ -4027,12 +4144,14 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       node.scrollLeft = prev.left;
     }
   });
-  const cta = document.createElement('button');
-  cta.className = 'floating-go-map';
-  cta.dataset.action = 'select-tab';
-  cta.dataset.tab = 'map';
-  cta.textContent = '↓ Go to the map';
-  el.appendChild(cta);
+  if (!mob) {
+    const cta = document.createElement('button');
+    cta.className = 'floating-go-map';
+    cta.dataset.action = 'select-tab';
+    cta.dataset.tab = 'map';
+    cta.textContent = '↓ Go to the map';
+    el.appendChild(cta);
+  }
 }
 
 function round2(n: number): number {

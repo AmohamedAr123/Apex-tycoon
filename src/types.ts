@@ -217,6 +217,12 @@ export interface PlotState {
   recreation?: RecreationState | null;
   seasonalLockedLevel?: number | null;
   inAuction?: boolean;
+  recentOutputs?: Array<{
+    itemId: ResourceId;
+    qty: number;
+    quality: number;
+    totalHours: number;
+  }>;
 }
 
 export interface InventoryLot {
@@ -692,6 +698,7 @@ export interface GameSettings {
     smartAlertsEnabled?: boolean;
     smartAlertSound?: boolean;
     accountingDiffDefaultMode?: AccountingDiffMode;
+    mobileMode?: boolean;
   };
   sim: {
     defaultPriceSource: SimCalcPriceSource;
