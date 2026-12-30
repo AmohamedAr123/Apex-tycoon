@@ -1689,8 +1689,7 @@ document.addEventListener('click', (e) => {
           state,
           draft.bondCustomPrincipal,
           simCallbacks,
-          draft.bondCustomRatePct,
-          draft.bondCustomMaturityDays
+          draft.bondCustomRatePct
         )
       ) {
         persistActiveSave();

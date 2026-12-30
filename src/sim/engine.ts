@@ -521,12 +521,7 @@ export function createInitialState(): GameState {
       { itemId: 'seeds', quality: 0, qty: 300, avgCost: 0.3 },
       { itemId: 'power', quality: 0, qty: 1000, avgCost: 0.25 },
       { itemId: 'apples', quality: 0, qty: 90, avgCost: 1.9 },
-      { itemId: 'bread', quality: 0, qty: 40, avgCost: 224.0 },
-      // Starter construction materials so players can immediately inspect/use construction dialog
-      { itemId: 'reinforced_concrete', quality: 0, qty: 40, avgCost: REF_PRICES_Q0.reinforced_concrete },
-      { itemId: 'bricks', quality: 0, qty: 550, avgCost: REF_PRICES_Q0.bricks },
-      { itemId: 'planks', quality: 0, qty: 160, avgCost: REF_PRICES_Q0.planks },
-      { itemId: 'construction_units', quality: 0, qty: 10, avgCost: REF_PRICES_Q0.construction_units },
+      { itemId: 'bread', quality: 0, qty: 4, avgCost: 224.0 },
       { itemId: 'transport', quality: 0, qty: 400, avgCost: 0.37 },
     ],
     market,
@@ -585,9 +580,7 @@ export function createInitialState(): GameState {
     missedInterestDays: 0,
     extraStaffSlots: 0,
     apprentices: [],
-    cvHistory: [
-      { day: initialDay, value: 22000, cv: 22000, cash: 5000, bv: 10000, inv: 7000 },
-    ],
+    cvHistory: [],
     lastPartnerContractPrice: {},
     nextOrderSeq: 1,
     nextBondSeq: 1,
@@ -700,6 +693,12 @@ export function createInitialState(): GameState {
   generateBondMarketListings(initialState);
   generateDailyAuctions(initialState);
   generateGovOrders(initialState);
+  const initBv = Math.round(getBuildingValue(initialState));
+  const initInv = Math.round(getInventoryValue(initialState));
+  const initCv = Math.round(initialState.cash + initBv + initInv);
+  initialState.cvHistory = [
+    { day: initialDay, value: initCv, cv: initCv, cash: initialState.cash, bv: initBv, inv: initInv },
+  ];
   return initialState;
 }
 
@@ -3051,8 +3050,7 @@ export function issueBond(
   s: GameState,
   principal: number,
   cb?: SimCallbacks,
-  ratePct?: number,
-  maturityDays?: number
+  ratePct?: number
 ): boolean {
   if (s.playerLevel < BONDS_UNLOCK_LEVEL) {
     cb?.onSfx?.('error');
@@ -5292,12 +5290,19 @@ export function placeAuctionBid(s: GameState, auctionId: string, bidUsd: number,
     );
     return true;
   }
+  // Legacy non-sealed auction fallback (deprecated — Classic parity uses sealed Vickrey auctions)
+  const minNextBid = Math.max(minBid, Math.ceil(auc.currentBidUsd * 1.05));
+  if (roundedBid < minNextBid) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Bid rejected: must be at least $${minNextBid.toLocaleString()} (+5% over current bid).`, 'warn');
+    return false;
+  }
   if (!hasEnoughCash(s, roundedBid)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Need $${roundedBid.toLocaleString()} cash to bid.`, 'bad');
     return false;
   }
-  auc.currentBidUsd = Math.max(Math.round(auc.currentBidUsd * 1.05), roundedBid);
+  auc.currentBidUsd = roundedBid;
   auc.highestBidder = s.companyName;
   auc.playerIsHighest = true;
   cb?.onSfx?.('click');

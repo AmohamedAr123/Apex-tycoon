@@ -1251,7 +1251,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 188.2682,
     "transportPerUnit": 10,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 180.03
+    "basePrice": 166.66
   },
   {
     "name": "Beams",
@@ -2466,7 +2466,7 @@ export function buildCatalogData(): {
     bricks: 2.16,
     planks: 9.08,
     cement: 6.8,
-    reinforced_concrete: 180.03,
+    reinforced_concrete: 166.66,
     construction_units: 2593.32,
     beams: 18.5,
     windows: 127.0,
