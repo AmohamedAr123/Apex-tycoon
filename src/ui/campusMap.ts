@@ -4,6 +4,7 @@ import {
   estimateRetailUnitsPerHour,
   getBuildingVisualTier,
   getEffectiveProductionSpeed,
+  getNextSlotBoostCost,
   getRobotInstallRemainingMs,
 } from '../sim/engine';
 import type { BuildingDef, BuildingType, GameState, PlotState } from '../types';
@@ -690,7 +691,12 @@ export function createCampusMapController(
 
     const isMobEmpty = Boolean(currentState?.settings?.qol?.mobileMode);
     if (isMobEmpty) {
-      const label = isLocked ? `UNLOCK 50 ★` : 'CONSTRUCTION SLOT';
+      const isNextUnlockable = Boolean(currentState && plot.index === currentState.unlockedSlots);
+      const label = !isLocked
+        ? 'CONSTRUCTION SLOT'
+        : isNextUnlockable && currentState
+          ? `UNLOCK ${getNextSlotBoostCost(currentState.unlockedSlots)} ★`
+          : 'LOCKED';
       const pFont = Math.max(9, Math.min(11, Math.round(u * 0.145)));
       c.font = `700 ${pFont}px "Roboto Condensed", sans-serif`;
       const pw = Math.round(c.measureText(label).width + 12);

@@ -27,6 +27,15 @@ export function isMobileMode(s: GameState): boolean {
   return Boolean(s.settings?.qol?.mobileMode);
 }
 
+function esc(str: string): string {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export interface ParsedMobileProdInput {
   valid: boolean;
   mode: 'units' | 'time';
@@ -283,7 +292,8 @@ export function computeMobileProdCalc(
   const targetUnits = parsed.valid && parsed.units > 0 ? parsed.units : 0;
   const batchRatio = targetUnits / Math.max(0.01, rec.outputQty);
   const batches = Math.max(1, Math.round(batchRatio));
-  const wageCost = targetUnits > 0 ? Math.max(1, Math.round(hourlyWage * ((rec.hoursPerBatch / levelScale) * batchRatio))) : 0;
+  const estHours = targetUnits / Math.max(0.01, ratePerHr);
+  const wageCost = targetUnits > 0 ? Math.max(1, Math.round(hourlyWage * estHours)) : 0;
 
   let hasAllInputs = true;
   const missingByItem: Record<string, boolean> = {};
@@ -889,7 +899,7 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
 
   const def = BUILDINGS[plot.buildingType];
   if (!def) return '';
-  const displayName = (plot.customName ?? def.name).toUpperCase();
+  const displayName = esc((plot.customName ?? def.name).toUpperCase());
   const hourlyWage = getEffectiveHourlyWage(s, plot);
   const workers = Math.max(10, Math.round((def.wagePerHr ?? 104) * plot.level));
   const adminCount = Math.max(1, Math.round(getEffectiveAoPct(s) / 2.2));
@@ -1068,7 +1078,7 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
         ${renderMobileRecentOutputs(s, plot)}
         ${
           nextIdle
-            ? `<button class="mob-next-idle" data-action="mob-next-idle" data-plot="${nextIdle.index}">Next idle: ${nextIdle.customName ?? BUILDINGS[nextIdle.buildingType!]?.name ?? 'Building'} (lvl ${nextIdle.level}) &gt;&gt;</button>`
+            ? `<button class="mob-next-idle" data-action="mob-next-idle" data-plot="${nextIdle.index}">Next idle: ${esc(nextIdle.customName ?? BUILDINGS[nextIdle.buildingType!]?.name ?? 'Building')} (lvl ${nextIdle.level}) &gt;&gt;</button>`
             : ''
         }
       </div>
@@ -1122,8 +1132,8 @@ export function renderMobileConstructionModalHtml(s: GameState, m: ActiveModal):
         <tr class="${missing ? 'missing' : ''}">
           <td>
             <div class="mob-upg-mat-cell">
-              <img src="${getItemArtworkUrl(mi.itemId)}" alt="${mi.name}" />
-              <span><strong>x${mi.need.toLocaleString()}</strong> ${mi.name}</span>
+              <img src="${getItemArtworkUrl(mi.itemId)}" alt="${esc(mi.name)}" />
+              <span><strong>x${mi.need.toLocaleString()}</strong> ${esc(mi.name)}</span>
             </div>
           </td>
           <td>${Math.floor(mi.have).toLocaleString()}</td>

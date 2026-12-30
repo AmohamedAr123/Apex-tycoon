@@ -30,8 +30,10 @@ import {
   getRetailSpeedMult,
   getSpotPrice,
   getStockQty,
+  getTransportCost,
   hasEnoughBoosts,
   hasEnoughCash,
+  isInventoryLocked,
 } from '../sim/engine';
 import type { B2BContract, BuildingAuction, GameState, HqSubTab, ResourceCategory, ResourceId, TransactionEntry } from '../types';
 import type { UiDraft } from './render';
@@ -499,12 +501,26 @@ export function computeMobileMarketAction(
 
   const avgPrice = parsed > 0 ? totalRaw / parsed : spotPrice;
   const totalUsd = side === 'buy' ? totalRaw : totalRaw * (1 - feeRate);
-  const canSubmit = side === 'buy' ? parsed > 0 && hasEnoughCash(s, totalUsd) : parsed > 0 && owned >= parsed;
+  const lotLocked = side === 'sell' && isInventoryLocked(s, itemId, quality);
+  const transportNeed = side === 'sell' && parsed > 0 ? getTransportCost(itemId, parsed, false) : 0;
+  const transportHave = Math.floor(getStockQty(s, 'transport', 0));
+  const lacksTransport = side === 'sell' && parsed > 0 && !s.devMode && transportNeed > transportHave;
+  const canSubmit =
+    side === 'buy'
+      ? parsed > 0 && hasEnoughCash(s, totalUsd)
+      : parsed > 0 && owned >= parsed && !lotLocked && !lacksTransport;
   const verb = side === 'buy' ? 'BUY' : 'SELL';
+  const subText = lotLocked
+    ? 'Lot locked'
+    : lacksTransport
+      ? `Need ${transportNeed.toLocaleString()} transport (${transportHave.toLocaleString()})`
+      : `${fmtBookPrice(avgPrice)} /unit`;
   const buttonHtml =
     parsed > 0
-      ? `<span class="mob-btn-top">${verb}</span><span class="mob-btn-mid">${fmtUsdPlain(totalUsd)}</span><span class="mob-btn-sub">${fmtBookPrice(avgPrice)} /unit</span>`
-      : `<span class="mob-btn-plain">${verb}</span>`;
+      ? `<span class="mob-btn-top">${verb}</span><span class="mob-btn-mid">${fmtUsdPlain(totalUsd)}</span><span class="mob-btn-sub">${subText}</span>`
+      : lotLocked
+        ? `<span class="mob-btn-top">${verb}</span><span class="mob-btn-sub">Lot locked</span>`
+        : `<span class="mob-btn-plain">${verb}</span>`;
 
   return {
     qty: parsed,
