@@ -639,6 +639,13 @@ document.addEventListener('click', (e) => {
         draft.mobileMarketQty = '';
         draft.mobileMarketShowChart = false;
         draft.viewingCompanyId = null;
+        const prevRecent = (draft.recentMarketItems ?? []).filter((r) => r !== id);
+        draft.recentMarketItems = [id, ...prevRecent].slice(0, 5);
+        try {
+          localStorage.setItem('apex_recent_mkt_v1', JSON.stringify(draft.recentMarketItems));
+        } catch {
+          // ignore storage errors
+        }
         playSfx('click');
       }
       break;
@@ -707,6 +714,81 @@ document.addEventListener('click', (e) => {
       }
       break;
     }
+    case 'mob-bond-filter-toggle': {
+      const bucket = target.dataset.bucket;
+      if (bucket) {
+        const cur = new Set(draft.mobBondRatingFilters ?? []);
+        if (cur.has(bucket)) cur.delete(bucket);
+        else cur.add(bucket);
+        draft.mobBondRatingFilters = Array.from(cur);
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-bond-set-all': {
+      draft.mobBondRatingFilters = ['AAA_AA', 'AA_A', 'A_BBB', 'BBB_BB', 'BB_B', 'B_C', 'D'];
+      playSfx('click');
+      break;
+    }
+    case 'mob-bond-clear-all': {
+      draft.mobBondRatingFilters = [];
+      playSfx('click');
+      break;
+    }
+    case 'mob-bond-sort': {
+      draft.mobBondSort = target.dataset.sort === 'interest' ? 'interest' : 'rating';
+      playSfx('click');
+      break;
+    }
+    case 'mob-auc-tab': {
+      const tab = target.dataset.tab;
+      draft.mobAuctionTab = tab === 'mine' || tab === 'bids' ? tab : 'all';
+      playSfx('click');
+      break;
+    }
+    case 'mob-auc-toggle-filter': {
+      draft.mobAuctionFilterOpen = !draft.mobAuctionFilterOpen;
+      playSfx('click');
+      break;
+    }
+    case 'mob-auc-filter-type': {
+      draft.mobAuctionFilterType = target.dataset.btype ?? 'all';
+      draft.mobAuctionFilterOpen = false;
+      playSfx('click');
+      break;
+    }
+    case 'mob-auc-bookmark': {
+      const aucId = target.dataset.auction;
+      if (aucId) {
+        const cur = new Set(draft.mobAuctionBookmarks ?? []);
+        if (cur.has(aucId)) cur.delete(aucId);
+        else cur.add(aucId);
+        draft.mobAuctionBookmarks = Array.from(cur);
+        try {
+          localStorage.setItem('apex_auc_bm_v1', JSON.stringify(draft.mobAuctionBookmarks));
+        } catch {
+          // ignore storage errors
+        }
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-auc-open-bid': {
+      const aucId = target.dataset.auction;
+      if (aucId) {
+        draft.mobAuctionBidOpenId = draft.mobAuctionBidOpenId === aucId ? null : aucId;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-open-levels-guide': {
+      draft.viewingCompanyId = null;
+      state.selectedTab = 'library';
+      draft.librarySelectedGuide = 'index';
+      draft.drawerOpen = false;
+      playSfx('click');
+      break;
+    }
     case 'mob-wh-sub': {
       draft.mobileWarehouseSubTab = (target.dataset.sub as UiDraft['mobileWarehouseSubTab'] | undefined) ?? 'total';
       playSfx('click');
@@ -736,20 +818,48 @@ document.addEventListener('click', (e) => {
     case 'mob-buy-missing-build': {
       if (draft.modal?.kind === 'construction' && draft.modal.buildingType) {
         const bd = getConstructionBreakdown(state, draft.modal.buildingType, draft.modal.targetLevel ?? 1);
-        let boughtAny = false;
+        let boughtTypes = 0;
+        let boughtUnits = 0;
         for (const mi of bd.missingItems) {
           if (mi.missing > 0) {
-            if (marketBuy(state, mi.itemId, mi.missing, 0, simCallbacks)) {
-              boughtAny = true;
+            if (marketBuy(state, mi.itemId, 0, mi.missing, simCallbacks)) {
+              boughtTypes += 1;
+              boughtUnits += mi.missing;
             }
           }
         }
-        if (boughtAny) {
-          pushToast('Purchased missing construction materials.', 'good');
+        if (boughtTypes > 0) {
+          pushToast(`Purchased ${boughtUnits.toLocaleString()} missing construction units across ${boughtTypes} material(s).`, 'good');
           persistActiveSave();
         }
       }
       break;
+    }
+    case 'mob-toggle-tx': {
+      const txId = target.dataset.txId ?? '';
+      if (txId) {
+        const idx = Number(target.dataset.txIdx ?? 99);
+        const curExpanded =
+          draft.expandedTxIds[txId] !== undefined ? draft.expandedTxIds[txId] : idx < 3;
+        draft.expandedTxIds[txId] = !curExpanded;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-copy-tx': {
+      const text = target.dataset.copyText ?? '';
+      if (text) {
+        if (navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(text).then(
+            () => pushToast('Copied transaction details!', 'info'),
+            () => pushToast('Could not copy transaction details.', 'warn')
+          );
+        } else {
+          pushToast('Clipboard not available.', 'warn');
+        }
+        playSfx('click');
+      }
+      return;
     }
     case 'drawer-nav': {
       const tab = (target.dataset.tab as TabId | undefined) ?? 'map';
@@ -757,6 +867,9 @@ document.addEventListener('click', (e) => {
       state.selectedTab = tab;
       if (tab === 'chat') {
         state.notificationsRead = state.newsFeed.length;
+      } else if (tab === 'auctions') {
+        draft.mobileMarketSubTab = 'auctions';
+        draft.mobileMarketItemOpen = false;
       }
       draft.drawerOpen = false;
       playSfx('click');
@@ -788,6 +901,9 @@ document.addEventListener('click', (e) => {
       state.selectedTab = tab;
       if (tab === 'chat') {
         state.notificationsRead = state.newsFeed.length;
+      } else if (tab === 'auctions') {
+        draft.mobileMarketSubTab = 'auctions';
+        draft.mobileMarketItemOpen = false;
       }
       playSfx('click');
       break;

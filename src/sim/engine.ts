@@ -1876,7 +1876,11 @@ export function constructBuilding(
     // D-01: XP (~36.5/hr) is awarded ONCE upon completion in completeConstruction(), not on start.
     cb?.onToast?.(`Construction started: ${def.name} on Plot #${plotIndex + 1} (${bd.buildDurationHours}h).`, 'good');
   }
-  recordTransaction(s, 'construction', `Constructed ${def.name} (Plot #${plotIndex + 1})`, -bd.missingCostUsd);
+  recordTransaction(s, 'construction', `Constructed ${def.name} (Plot #${plotIndex + 1})`, -bd.missingCostUsd, undefined, undefined, {
+    buildingType: type,
+    buildingName: def.name,
+    buildingLevel: 1,
+  });
   checkAchievements(s, cb);
   checkCertificates(s, cb);
 
@@ -2137,6 +2141,20 @@ function completeConstruction(s: GameState, plot: PlotState, cb?: SimCallbacks):
       'good'
     );
   }
+  recordTransaction(
+    s,
+    'construction',
+    job.kind === 'upgrading' ? `Building upgrade finished` : `Building expansion finished`,
+    0,
+    undefined,
+    undefined,
+    {
+      buildingType: plot.buildingType,
+      buildingName: plot.customName ?? def.name,
+      buildingLevel: plot.level,
+      allowZero: true,
+    }
+  );
 }
 
 export function demolishBuilding(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
@@ -2558,6 +2576,21 @@ export function startProduction(
       'info'
     );
   }
+  recordTransaction(
+    s,
+    'expense',
+    `Production of ${RESOURCES[recipe.outputId]?.name ?? recipe.outputId}`,
+    -totalWage,
+    recipe.outputId,
+    totalUnits,
+    {
+      quality: q,
+      unitPrice: newOrder.unitCostEstimate,
+      buildingType: plot.buildingType,
+      buildingName: plot.customName ?? def.name,
+      buildingLevel: plot.level,
+    }
+  );
   checkOnboarding(s, 'startedProduction', cb);
   return true;
 }
@@ -2756,7 +2789,10 @@ export function marketBuy(
     }
   }
 
-  recordTransaction(s, 'trade', `Bought ${count} ${RESOURCES[itemId].name} Q${quality}`, -totalCost, itemId, count);
+  recordTransaction(s, 'trade', `Bought ${count} ${RESOURCES[itemId].name} Q${quality}`, -totalCost, itemId, count, {
+    quality,
+    unitPrice,
+  });
   cb?.onSfx?.('cash');
   cb?.onToast?.(`Bought ${count} ${RESOURCES[itemId].name} (Q${quality}) for $${totalCost.toLocaleString()} (0% buyer fee).`, 'good');
   checkOnboarding(s, 'tradedSpot', cb);
@@ -2919,7 +2955,16 @@ export function marketSell(
       }
     }
 
-    recordTransaction(s, 'trade', `Sold ${filledQty} ${RESOURCES[itemId].name} Q${quality}`, proceeds, itemId, filledQty);
+    const avgSellPrice = filledQty > 0 ? round2(filledGross / filledQty) : unitPrice;
+    recordTransaction(s, 'trade', `${RESOURCES[itemId].name} market order filled`, filledGross, itemId, filledQty, {
+      quality,
+      unitPrice: avgSellPrice,
+    });
+    if (filledFee >= 0.01) {
+      recordTransaction(s, 'expense', `Market fees selling ${RESOURCES[itemId].name}`, -filledFee, itemId, filledQty, {
+        quality,
+      });
+    }
     cb?.onSfx?.('cash');
     cb?.onToast?.(
       remQty > 0
@@ -4779,11 +4824,19 @@ export function recordTransaction(
   label: string,
   amountUsd: number,
   itemId?: ResourceId,
-  qty?: number
+  qty?: number,
+  meta?: {
+    quality?: number;
+    unitPrice?: number;
+    buildingType?: BuildingType;
+    buildingName?: string;
+    buildingLevel?: number;
+    allowZero?: boolean;
+  }
 ): void {
   if (!Array.isArray(s.transactions)) s.transactions = [];
   const amt = round2(amountUsd);
-  if (Math.abs(amt) < 0.01 && category !== 'trade') return;
+  if (Math.abs(amt) < 0.01 && category !== 'trade' && !meta?.allowZero) return;
   s.transactions.unshift({
     id: `TX-${s.nextTxSeq++}`,
     timestampMs: Date.now(),
@@ -4795,6 +4848,11 @@ export function recordTransaction(
     balanceAfterUsd: round2(s.cash),
     itemId,
     qty,
+    quality: meta?.quality,
+    unitPrice: meta?.unitPrice,
+    buildingType: meta?.buildingType,
+    buildingName: meta?.buildingName,
+    buildingLevel: meta?.buildingLevel,
   });
   if (s.transactions.length > 250) s.transactions.length = 250;
 }

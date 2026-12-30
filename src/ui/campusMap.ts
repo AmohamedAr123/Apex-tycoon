@@ -1,6 +1,11 @@
-import { TIER_ARTWORK_URL, TIER_SPRITE_TYPES, getBuildingArtworkUrl } from '../config';
+import { TIER_ARTWORK_URL, TIER_SPRITE_TYPES, getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
 import { BUILDINGS, RESOURCES, createDefaultGameSettings } from '../data/catalog';
-import { getBuildingVisualTier, getMilestoneStatues } from '../sim/engine';
+import {
+  estimateRetailUnitsPerHour,
+  getBuildingVisualTier,
+  getEffectiveProductionSpeed,
+  getRobotInstallRemainingMs,
+} from '../sim/engine';
 import type { BuildingDef, BuildingType, GameState, PlotState } from '../types';
 
 const ISO_Y = 0.57735; // tan(30 deg) — matches generated isometric diamond bases
@@ -60,6 +65,26 @@ function getConstructionAsset(name: (typeof CONSTRUCTION_ASSETS)[number]): HTMLI
   img.src = `${TIER_ARTWORK_URL}/${name}.png`;
   spriteCache[key] = img;
   return img;
+}
+
+function getItemSprite(itemId: string): HTMLImageElement {
+  const key = `item:${itemId}`;
+  const cached = spriteCache[key];
+  if (cached) return cached;
+  const img = new Image();
+  img.src = getItemArtworkUrl(itemId);
+  spriteCache[key] = img;
+  return img;
+}
+
+function fmtMapPillDuration(hours: number): string {
+  const totalSec = Math.max(0, Math.ceil(hours * 3600));
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMins = Math.floor(totalSec / 60);
+  if (totalMins < 60) return `${totalMins}m`;
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
 export function preloadCampusAssets(): void {
@@ -1238,31 +1263,124 @@ export function createCampusMapController(
     const lvText = st.gfx.buildingTierTextures ? `Lv.${plot.level} · ${tierRoman}` : `Lv.${plot.level}`;
     const isMobBldg = Boolean(s.settings?.qol?.mobileMode);
     if (isMobBldg) {
-      const bTitle = (plot.customName ?? def.shortName ?? def.name).toUpperCase();
-      const lFont = Math.max(9, Math.min(11, Math.round(u * 0.14)));
-      c.save();
-      c.font = `700 ${lFont}px "Roboto Condensed", sans-serif`;
-      const nameW = Math.round(c.measureText(bTitle).width + 10);
-      const pillH = Math.round(lFont + 6);
       const topCtr = toScreen(px + 0.5, py + 0.5);
-      const baseTopY = Math.round(fittedY + liftY - 14);
-      roundRect(c, Math.round(topCtr.x - nameW * 0.5), baseTopY, nameW, pillH, 3);
-      c.fillStyle = 'rgba(255, 255, 255, 0.92)';
-      c.fill();
-      c.fillStyle = '#222528';
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      c.fillText(bTitle, topCtr.x, baseTopY + pillH * 0.5 + 0.5);
+      const isBusyPlot = Boolean(plot.construction || plot.robotInstall || plot.production || plot.retail);
 
-      const lvlLabel = `LVL ${plot.level}`;
-      const lvlW = Math.round(c.measureText(lvlLabel).width + 10);
-      const lvlY = baseTopY + pillH + 3;
-      roundRect(c, Math.round(topCtr.x - lvlW * 0.5), lvlY, lvlW, pillH, 3);
-      c.fillStyle = 'rgba(255, 255, 255, 0.92)';
-      c.fill();
-      c.fillStyle = '#33363a';
-      c.fillText(lvlLabel, topCtr.x, lvlY + pillH * 0.5 + 0.5);
-      c.restore();
+      if (isBusyPlot) {
+        let iconId: string | null = null;
+        let timeText = '';
+        let barPct = 0;
+        let barColor = '#62b144';
+
+        if (plot.production) {
+          const ord = plot.production;
+          const effSpeed = getEffectiveProductionSpeed(s, plot, ord.outputId);
+          const remHrs = Math.max(0, ((ord.batchesTotal - ord.batchesDone) * ord.hoursPerBatch - ord.hoursElapsed) / Math.max(0.1, effSpeed));
+          iconId = ord.outputId;
+          timeText = fmtMapPillDuration(remHrs);
+          barPct = Math.min(1, (ord.batchesDone + ord.hoursElapsed / Math.max(0.01, ord.hoursPerBatch)) / Math.max(1, ord.batchesTotal));
+          barColor = '#62b144';
+        } else if (plot.retail) {
+          const r = plot.retail;
+          const rate = Math.max(0.01, estimateRetailUnitsPerHour(s, plot.level, r.itemId, r.quality, r.unitPrice));
+          const remHrs = Math.max(0, (r.qtyRemaining - Math.max(0, r.progress || 0)) / rate);
+          iconId = r.itemId;
+          timeText = fmtMapPillDuration(remHrs);
+          barPct = Math.min(1, r.qtySold / Math.max(1, r.qtySold + r.qtyRemaining));
+          barColor = '#e6a817';
+        } else if (plot.construction) {
+          const cj = plot.construction;
+          const remHrs = Math.max(0, cj.hoursTotal - cj.hoursElapsed);
+          timeText = fmtMapPillDuration(remHrs);
+          barPct = Math.min(1, cj.hoursElapsed / Math.max(0.01, cj.hoursTotal));
+          barColor = '#3c8cb6';
+        } else if (plot.robotInstall) {
+          const ri = plot.robotInstall;
+          const remMs = getRobotInstallRemainingMs(s, plot);
+          timeText = fmtMapPillDuration(remMs / 3_600_000);
+          barPct = Math.min(1, (ri.totalMs - remMs) / Math.max(1, ri.totalMs));
+          barColor = '#3c8cb6';
+        }
+
+        const pFont = Math.max(10, Math.min(13, Math.round(u * 0.19)));
+        const iconSize = Math.max(15, Math.min(22, Math.round(pFont * 1.65)));
+        const padX = Math.max(6, Math.round(u * 0.11));
+        const gap = iconId ? Math.max(4, Math.round(u * 0.08)) : 0;
+
+        c.save();
+        c.font = `500 ${pFont}px "Roboto", -apple-system, sans-serif`;
+        const txtW = Math.ceil(c.measureText(timeText).width);
+        const pillW = Math.round(padX * 2 + (iconId ? iconSize + gap : 0) + txtW);
+        const pillH = Math.round(Math.max(iconSize + 5, pFont + 10));
+        const pillX = Math.round(topCtr.x - pillW * 0.5);
+        const pillY = Math.round(bottomCorner.y - fittedH * 0.48 + liftY - pillH * 0.5);
+
+        // Soft translucent white pill matching Screenshot 233120
+        c.shadowColor = 'rgba(0, 0, 0, 0.16)';
+        c.shadowBlur = 4;
+        c.shadowOffsetY = 1;
+        roundRect(c, pillX, pillY, pillW, pillH, Math.min(8, Math.round(pillH * 0.3)));
+        c.fillStyle = 'rgba(255, 255, 255, 0.88)';
+        c.fill();
+        c.shadowColor = 'transparent';
+        c.shadowBlur = 0;
+        c.shadowOffsetY = 0;
+
+        // Subtle thin progress underline clipped inside the bottom edge of the pill
+        c.save();
+        roundRect(c, pillX, pillY, pillW, pillH, Math.min(8, Math.round(pillH * 0.3)));
+        c.clip();
+        c.fillStyle = 'rgba(0, 0, 0, 0.08)';
+        c.fillRect(pillX, pillY + pillH - 2.5, pillW, 2.5);
+        c.fillStyle = barColor;
+        c.fillRect(pillX, pillY + pillH - 2.5, Math.max(2, pillW * barPct), 2.5);
+        c.restore();
+
+        let textStartX = pillX + padX;
+        if (iconId) {
+          const itemImg = getItemSprite(iconId);
+          const ix = pillX + padX;
+          const iy = Math.round(pillY + (pillH - iconSize) * 0.5 - 0.5);
+          if (itemImg.complete && itemImg.naturalWidth > 0) {
+            const natRatio = itemImg.naturalWidth / Math.max(1, itemImg.naturalHeight);
+            const dw = natRatio >= 1 ? iconSize : iconSize * natRatio;
+            const dh = natRatio >= 1 ? iconSize / natRatio : iconSize;
+            c.drawImage(itemImg, ix + (iconSize - dw) * 0.5, iy + (iconSize - dh) * 0.5, dw, dh);
+          }
+          textStartX += iconSize + gap;
+        }
+
+        c.fillStyle = '#2d3135';
+        c.textAlign = 'left';
+        c.textBaseline = 'middle';
+        c.fillText(timeText, textStartX, pillY + pillH * 0.5 - 0.5);
+        c.restore();
+      } else {
+        const bTitle = (plot.customName ?? def.shortName ?? def.name).toUpperCase();
+        const lFont = Math.max(8, Math.min(10, Math.round(u * 0.13)));
+        c.save();
+        c.font = `700 ${lFont}px "Roboto Condensed", sans-serif`;
+        const nameW = Math.round(c.measureText(bTitle).width + 8);
+        const pillH = Math.round(lFont + 5);
+        const baseTopY = Math.round(fittedY + liftY - 12);
+        roundRect(c, Math.round(topCtr.x - nameW * 0.5), baseTopY, nameW, pillH, 3);
+        c.fillStyle = 'rgba(255, 255, 255, 0.9)';
+        c.fill();
+        c.fillStyle = '#222528';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(bTitle, topCtr.x, baseTopY + pillH * 0.5 + 0.5);
+
+        const lvlLabel = `LVL ${plot.level}`;
+        const lvlW = Math.round(c.measureText(lvlLabel).width + 8);
+        const lvlY = baseTopY + pillH + 2;
+        roundRect(c, Math.round(topCtr.x - lvlW * 0.5), lvlY, lvlW, pillH, 3);
+        c.fillStyle = 'rgba(255, 255, 255, 0.9)';
+        c.fill();
+        c.fillStyle = '#33363a';
+        c.fillText(lvlLabel, topCtr.x, lvlY + pillH * 0.5 + 0.5);
+        c.restore();
+      }
       return;
     }
 

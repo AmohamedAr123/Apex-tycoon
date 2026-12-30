@@ -1,34 +1,39 @@
-import { getItemArtworkUrl } from '../config';
+import { getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
 import {
   BONDS_UNLOCK_LEVEL,
   BOND_INCREMENT_USD,
   BOND_MAX_RATE_PCT,
   BOND_MIN_RATE_PCT,
+  BUILDINGS,
   LEGACY_ITEM_IDS,
   NON_EXCHANGEABLE_ITEMS,
   PARTNERS,
   RESOURCE_LIST,
   RESOURCES,
+  resolvePartnerByName,
 } from '../data/catalog';
 import {
   getAccountingOverheadBreakdown,
   getBondsPurchasedTotal,
   getBondsSoldTotal,
   getBuildingValue,
+  getBuildingVisualTier,
   getCreditRating,
   getEffectiveAoPct,
   getInventoryValue,
   getLotQty,
   getMarketFeeRate,
+  getNextSlotBoostCost,
   getPatentProbability,
   getQualityOrderBook,
   getRdSpeedMult,
   getRetailSpeedMult,
   getSpotPrice,
   getStockQty,
+  hasEnoughBoosts,
   hasEnoughCash,
 } from '../sim/engine';
-import type { B2BContract, GameState, HqSubTab, ResourceCategory, ResourceId } from '../types';
+import type { B2BContract, BuildingAuction, GameState, HqSubTab, ResourceCategory, ResourceId, TransactionEntry } from '../types';
 import type { UiDraft } from './render';
 
 function esc(str: string): string {
@@ -107,15 +112,15 @@ const SIMCO_ENERGY_IDS = new Set(['power', 'crude_oil', 'methane', 'petrol', 'di
 const SIMCO_AGRI_EXTRA_IDS = new Set(['seeds']);
 
 export const SIMCO_CATEGORY_ORDER: Array<{ id: string; label: string }> = [
-  { id: 'resources', label: 'Resources' },
-  { id: 'energy', label: 'Energy' },
   { id: 'agriculture', label: 'Agriculture' },
   { id: 'food', label: 'Food' },
   { id: 'construction', label: 'Construction' },
   { id: 'fashion', label: 'Fashion' },
+  { id: 'energy', label: 'Energy' },
   { id: 'electronics', label: 'Electronics' },
   { id: 'automotive', label: 'Automotive' },
   { id: 'aerospace', label: 'Aerospace' },
+  { id: 'resources', label: 'Resources' },
   { id: 'research', label: 'Research' },
   { id: 'seasonal', label: 'Seasonal' },
 ];
@@ -389,48 +394,55 @@ export function renderMobileMarketTickerHtml(s: GameState): string {
 }
 
 function renderMobileExchangeSubNavHtml(active: UiDraft['mobileMarketSubTab']): string {
-  const items: Array<{ id: UiDraft['mobileMarketSubTab']; label: string; action: string; attr: string; svg: string }> = [
+  const items: Array<{ id: UiDraft['mobileMarketSubTab']; label: string; svg: string }> = [
     {
       id: 'resources',
       label: 'Resources',
-      action: 'mob-mkt-sub',
-      attr: 'data-sub="resources"',
-      svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zM7.16 14.26l.03-.12.9-1.64h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49A1 1 0 0 0 20 3.5H5.21l-.94-2H1v2h2l3.6 7.59-1.35 2.44C4.52 15.37 5.48 17 7 17h12v-2H7.42c-.14 0-.25-.11-.26-.24z"/></svg>`,
+      svg:
+        active === 'resources'
+          ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zM7.16 14.26l.03-.12.9-1.64h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49A1 1 0 0 0 20 3.5H5.21l-.94-2H1v2h2l3.6 7.59-1.35 2.44C4.52 15.37 5.48 17 7 17h12v-2H7.42c-.14 0-.25-.11-.26-.24z"/></svg>`
+          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>`,
     },
     {
       id: 'orders',
       label: 'My Orders',
-      action: 'mob-mkt-sub',
-      attr: 'data-sub="orders"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
+      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="1.5"/><circle cx="12" cy="12" r="2.8"/><circle cx="6" cy="12" r="0.8" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="0.8" fill="currentColor" stroke="none"/></svg>`,
     },
     {
-      id: 'contracts',
-      label: 'Contracts',
-      action: 'select-tab',
-      attr: 'data-tab="contracts"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/></svg>`,
+      id: 'boosts',
+      label: 'Sim Boosts',
+      svg: `<svg viewBox="0 0 24 24" fill="${active === 'boosts' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><polygon points="6 3 18 3 22 9 12 21 2 9 6 3"/>${active === 'boosts' ? '' : '<line x1="2" y1="9" x2="22" y2="9"/><polyline points="6 3 12 21 18 3"/>'}</svg>`,
     },
     {
       id: 'bonds',
       label: 'Bonds',
-      action: 'jump-hq',
-      attr: 'data-sub="bonds"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 21h18"/><path d="M5 21V10"/><path d="M9 21V10"/><path d="M15 21V10"/><path d="M19 21V10"/><path d="M2 10l10-6 10 6z"/></svg>`,
+      svg:
+        active === 'bonds'
+          ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 14.5v1h-2v-1c-1-.15-1.8-.65-2.1-1.5l1.3-.55c.25.55.65.85 1.35.85.7 0 1.15-.3 1.15-.75 0-.45-.3-.7-1.2-.95-1.35-.35-2.25-.9-2.25-2.15 0-1.05.75-1.8 1.75-2V9.5h2v1c.85.15 1.45.55 1.85 1.25l-1.25.6c-.2-.4-.5-.7-1.1-.7-.65 0-1 .3-1 .65 0 .4.35.6 1.3.9 1.45.4 2.2.95 2.2 2.2 0 1.15-.75 1.9-1.95 2.1z"/></svg>`
+          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 10.5v7M13.8 12.1a1.8 1.8 0 0 0-1.8-1c-1 0-1.8.55-1.8 1.35s.7 1.15 1.8 1.4 1.8.65 1.8 1.45-0.8 1.4-1.8 1.4a2 2 0 0 1-1.85-1"/></svg>`,
+    },
+    {
+      id: 'gov_orders',
+      label: 'Government orders',
+      svg:
+        active === 'gov_orders'
+          ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L2 8.5V10h20V8.5L12 3zM4 11.5v7H2.5V21h19v-2.5H20v-7h-2.5v7h-3v-7h-5v7h-3v-7H4z"/></svg>`
+          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 18h14"/><path d="M6 18v-7"/><path d="M10 18v-7"/><path d="M14 18v-7"/><path d="M18 18v-7"/><path d="M3 10l9-6 9 6H3z"/></svg>`,
     },
     {
       id: 'auctions',
-      label: 'Auctions',
-      action: 'select-tab',
-      attr: 'data-tab="auctions"',
-      svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M14.7 3.3l6 6-2 2-1.4-1.4-5.2 5.2 1.4 1.4-2 2-6-6 2-2 1.4 1.4 5.2-5.2-1.4-1.4 2-2zM3 19h10v2H3v-2z"/></svg>`,
+      label: 'Building auctions',
+      svg:
+        active === 'auctions'
+          ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13.9 2.6l7.5 7.5-2.1 2.1-1.4-1.4-4.7 4.7 1.4 1.4-2.1 2.1-7.5-7.5 2.1-2.1 1.4 1.4 4.7-4.7-1.4-1.4 2.1-2.1zM3 19.5h11V22H3v-2.5z"/></svg>`
+          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14.5 3.5l6 6-2.5 2.5-6-6 2.5-2.5z"/><path d="M9 9l6 6"/><path d="M4.5 18.5l6-6"/><path d="M2 21h10"/></svg>`,
     },
   ];
   return `
-    <div class="mob-subnav-bar mob-subnav-5">
+    <div class="mob-subnav-bar mob-subnav-6">
       ${items
         .map(
-          (it) => `<button class="mob-subnav-btn ${active === it.id ? 'active' : ''}" data-action="${it.action}" ${it.attr} title="${it.label}" aria-label="${it.label}">${it.svg}</button>`
+          (it) => `<button class="mob-subnav-btn ${active === it.id ? 'active' : ''}" data-action="mob-mkt-sub" data-sub="${it.id}" title="${it.label}" aria-label="${it.label}">${it.svg}</button>`
         )
         .join('')}
     </div>
@@ -664,20 +676,46 @@ function renderMobileExchangeOrdersHtml(s: GameState): string {
   `;
 }
 
-function renderMobileExchangeGridHtml(s: GameState, draft: UiDraft): string {
-  const cats: Array<{ id: string; label: string }> = [
-    { id: 'all', label: 'All' },
-    ...SIMCO_CATEGORY_ORDER,
-  ];
-  const q = draft.marketSearch.trim().toLowerCase();
-  const activeCat = draft.marketCategory || 'all';
-  const items = getTradableItems().filter((r) => {
-    const sc = getSimcoCategory(r.id, r.category);
-    if (activeCat !== 'all' && sc !== activeCat) return false;
-    if (q && !r.name.toLowerCase().includes(q)) return false;
-    return true;
-  });
+function fmtHmsCountdown(hours: number): string {
+  const totalSec = Math.max(0, Math.round(hours * 3600));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
+function fmtAuctionClockEnd(hoursLeft: number): string {
+  const d = new Date(Date.now() + Math.max(0, hoursLeft) * 3_600_000);
+  let hr = d.getHours();
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const ampm = hr >= 12 ? 'PM' : 'AM';
+  hr = hr % 12 || 12;
+  return `${hr}:${min} ${ampm}`;
+}
+
+function newspaperIconSvg(): string {
+  return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 5h14v14H6a2 2 0 0 1-2-2V5z"/><path d="M18 9h2v8a2 2 0 0 1-2 2"/><rect x="7" y="8" width="4" height="4"/><line x1="13" y1="8.5" x2="15.5" y2="8.5"/><line x1="13" y1="11.5" x2="15.5" y2="11.5"/><line x1="7" y1="15" x2="15.5" y2="15"/></svg>`;
+}
+
+const BOND_RATING_BUCKETS: Array<{ id: string; label: string; ratings: string[] }> = [
+  { id: 'AAA_AA', label: 'AAA to AA', ratings: ['AAA', 'AA+', 'AA'] },
+  { id: 'AA_A', label: 'AA- to A', ratings: ['AA-', 'A+', 'A'] },
+  { id: 'A_BBB', label: 'A- to BBB', ratings: ['A-', 'BBB+', 'BBB'] },
+  { id: 'BBB_BB', label: 'BBB- to BB', ratings: ['BBB-', 'BB+', 'BB'] },
+  { id: 'BB_B', label: 'BB- to B', ratings: ['BB-', 'B+', 'B'] },
+  { id: 'B_C', label: 'B- to C', ratings: ['B-', 'CCC+', 'CCC', 'CCC-', 'CC', 'C'] },
+  { id: 'D', label: 'D', ratings: ['D'] },
+];
+
+const RATING_RANK: Record<string, number> = {
+  AAA: 1, 'AA+': 2, AA: 3, 'AA-': 4, 'A+': 5, A: 6, 'A-': 7,
+  'BBB+': 8, BBB: 9, 'BBB-': 10, 'BB+': 11, BB: 12, 'BB-': 13,
+  'B+': 14, B: 15, 'B-': 16, 'CCC+': 17, CCC: 18, 'CCC-': 19,
+  CC: 20, C: 21, D: 22,
+};
+
+function renderMobileExchangeGridHtml(s: GameState, draft: UiDraft): string {
+  const items = getTradableItems();
   const grouped = new Map<string, typeof items>();
   for (const r of items) {
     const sc = getSimcoCategory(r.id, r.category);
@@ -686,54 +724,478 @@ function renderMobileExchangeGridHtml(s: GameState, draft: UiDraft): string {
   }
   const orderedGroups = SIMCO_CATEGORY_ORDER.filter((c) => grouped.has(c.id));
 
-  const sectionsHtml =
-    items.length === 0
-      ? `<div class="mob-empty-state">No resources match "${esc(draft.marketSearch)}".</div>`
-      : orderedGroups
-          .map((c) => {
-            const list = grouped.get(c.id) ?? [];
-            return `
-              <div class="mob-sec-bar mob-mkt-cat-head"><span>${c.label}</span></div>
-              <div class="mob-mkt-grid">
-                ${list
-                  .map((r) => {
-                    const m = s.market[r.id];
-                    const up = m ? m.price >= m.prevPrice : true;
-                    const owned = Math.floor(getStockQty(s, r.id, 0));
-                    return `
-                      <button class="mob-mkt-card" data-action="mob-mkt-open-item" data-item="${r.id}">
-                        <img src="${getItemArtworkUrl(r.id)}" alt="${esc(r.name)}" loading="lazy" />
-                        <div class="mob-mkt-card-name">${esc(r.name)}</div>
-                        <div class="mob-mkt-card-price">${fmtBookPrice(m?.price ?? r.basePrice)} <span class="${up ? 'mob-pos' : 'mob-neg'}">${up ? '↑' : '↓'}</span></div>
-                        ${owned > 0 ? `<div class="mob-mkt-card-owned">Owned: ${owned.toLocaleString()}</div>` : ''}
-                      </button>
-                    `;
-                  })
-                  .join('')}
-              </div>
-            `;
-          })
-          .join('');
+  const sectionsHtml = orderedGroups
+    .map((c) => {
+      const list = grouped.get(c.id) ?? [];
+      return `
+        <section class="mob-exch-cat">
+          <div class="mob-exch-cat-title">${c.label}</div>
+          <div class="mob-exch-icon-grid">
+            ${list
+              .map(
+                (r) => `
+                <button class="mob-exch-tile" data-action="mob-mkt-open-item" data-item="${r.id}" title="${esc(r.name)}" aria-label="${esc(r.name)}">
+                  <img src="${getItemArtworkUrl(r.id)}" alt="${esc(r.name)}" loading="lazy" />
+                </button>`
+              )
+              .join('')}
+          </div>
+        </section>
+      `;
+    })
+    .join('');
+
+  // Recent section populated from player's recently viewed items or recent trades
+  const recentIds: string[] = [];
+  for (const id of draft.recentMarketItems ?? []) {
+    if (RESOURCES[id] && !recentIds.includes(id)) recentIds.push(id);
+  }
+  if (recentIds.length === 0) {
+    for (const tx of s.transactions ?? []) {
+      if (tx.itemId && RESOURCES[tx.itemId] && !recentIds.includes(tx.itemId)) {
+        recentIds.push(tx.itemId);
+      }
+      if (recentIds.length >= 5) break;
+    }
+  }
+
+  const recentHtml =
+    recentIds.length > 0
+      ? `
+        <section class="mob-exch-cat mob-exch-recent">
+          <div class="mob-exch-cat-title">Recent</div>
+          <div class="mob-exch-icon-grid">
+            ${recentIds
+              .slice(0, 5)
+              .map(
+                (id) => `
+                <button class="mob-exch-tile" data-action="mob-mkt-open-item" data-item="${id}" title="${esc(RESOURCES[id].name)}" aria-label="${esc(RESOURCES[id].name)}">
+                  <img src="${getItemArtworkUrl(id)}" alt="${esc(RESOURCES[id].name)}" />
+                </button>`
+              )
+              .join('')}
+          </div>
+        </section>
+      `
+      : '';
 
   return `
-    <div class="mob-sheet-scroll">
-      <div class="mob-mkt-toolbar">
-        <input
-          type="text"
-          class="mob-mkt-search"
-          placeholder="Search resources..."
-          value="${esc(draft.marketSearch)}"
-          data-draft-input="marketSearch"
-        />
-        <div class="mob-mkt-cats">
-          ${cats
-            .map(
-              (c) => `<button class="mob-cat-chip ${activeCat === c.id ? 'active' : ''}" data-action="market-cat" data-cat="${c.id}">${c.label}</button>`
-            )
-            .join('')}
+    <div class="mob-sheet-scroll mob-exch-scroll" data-scroll-id="mob-exch-grid">
+      ${sectionsHtml}
+      ${recentHtml}
+    </div>
+  `;
+}
+
+function renderMobileExchangeBoostsHtml(s: GameState): string {
+  const slotCost = getNextSlotBoostCost(s.unlockedSlots);
+  const canUnlockSlot = hasEnoughBoosts(s, slotCost);
+  return `
+    <div class="mob-sheet-scroll mob-exch-page">
+      <div class="mob-exch-hdr">
+        <div class="mob-exch-hdr-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 18 3 22 9 12 21 2 9 6 3"/></svg>
+          <span>Sim Boosts</span>
+        </div>
+        <span class="mob-exch-hdr-badge">★ ${(s.simBoosts ?? 0).toLocaleString()}</span>
+      </div>
+      <div class="mob-boost-card">
+        <div class="mob-boost-title">Unlock Building Slot</div>
+        <div class="mob-boost-sub">Expand your campus immediately instead of waiting for your next level milestone.</div>
+        <button class="mob-cfg-go-btn" ${canUnlockSlot ? '' : 'disabled'} data-action="unlock-slot">Unlock Slot (${s.devMode ? '∞' : `★ ${slotCost}`})</button>
+      </div>
+      <div class="mob-boost-card">
+        <div class="mob-boost-title">Convert Boosts to Cash</div>
+        <div class="mob-boost-sub">Exchange Sim Boosts for immediate working capital.</div>
+        <div class="mob-boost-row">
+          <button class="mob-mini-btn accept" ${hasEnoughBoosts(s, 1) ? '' : 'disabled'} data-action="exchange-sb-cash" data-boosts="1">1 ★ → Cash</button>
+          <button class="mob-mini-btn accept" ${hasEnoughBoosts(s, 5) ? '' : 'disabled'} data-action="exchange-sb-cash" data-boosts="5">5 ★ → Cash</button>
+          <button class="mob-mini-btn accept" ${hasEnoughBoosts(s, 10) ? '' : 'disabled'} data-action="exchange-sb-cash" data-boosts="10">10 ★ → Cash</button>
         </div>
       </div>
-      ${sectionsHtml}
+    </div>
+  `;
+}
+
+function renderMobileExchangeBondsHtml(s: GameState, draft: UiDraft): string {
+  const listings = s.bondMarketListings ?? [];
+  const activeBuckets = new Set(draft.mobBondRatingFilters ?? BOND_RATING_BUCKETS.map((b) => b.id));
+  const sortMode = draft.mobBondSort || 'rating';
+
+  const countsByBucket: Record<string, number> = {};
+  for (const b of BOND_RATING_BUCKETS) {
+    countsByBucket[b.id] = listings.filter((l) => b.ratings.includes(l.rating)).length;
+  }
+
+  const allowedRatings = new Set<string>();
+  for (const b of BOND_RATING_BUCKETS) {
+    if (activeBuckets.has(b.id)) {
+      b.ratings.forEach((rt) => allowedRatings.add(rt));
+    }
+  }
+
+  const filtered = listings
+    .filter((l) => allowedRatings.has(l.rating))
+    .sort((a, b) => {
+      if (sortMode === 'interest') return b.dailyRatePct - a.dailyRatePct;
+      return (RATING_RANK[a.rating] ?? 99) - (RATING_RANK[b.rating] ?? 99);
+    });
+
+  return `
+    <div class="mob-sheet-scroll mob-exch-page">
+      <div class="mob-exch-hdr">
+        <div class="mob-exch-hdr-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 14.5v1h-2v-1c-1-.15-1.8-.65-2.1-1.5l1.3-.55c.25.55.65.85 1.35.85.7 0 1.15-.3 1.15-.75 0-.45-.3-.7-1.2-.95-1.35-.35-2.25-.9-2.25-2.15 0-1.05.75-1.8 1.75-2V9.5h2v1c.85.15 1.45.55 1.85 1.25l-1.25.6c-.2-.4-.5-.7-1.1-.7-.65 0-1 .3-1 .65 0 .4.35.6 1.3.9 1.45.4 2.2.95 2.2 2.2 0 1.15-.75 1.9-1.95 2.1z"/></svg>
+          <span>Bonds</span>
+        </div>
+        <button class="mob-exch-guide-link" data-action="drawer-nav" data-tab="library">
+          ${newspaperIconSvg()}
+          <span>Bonds guide</span>
+        </button>
+      </div>
+
+      <div class="mob-bond-actions-row">
+        <button class="mob-link-btn" data-action="mob-bond-set-all">SET ALL</button>
+        <span class="mob-bond-slash">/</span>
+        <button class="mob-link-btn" data-action="mob-bond-clear-all">CLEAR ALL</button>
+      </div>
+
+      <div class="mob-bond-filter-grid">
+        ${BOND_RATING_BUCKETS.map((b) => {
+          const checked = activeBuckets.has(b.id);
+          return `
+            <button type="button" class="mob-bond-filter-item" data-action="mob-bond-filter-toggle" data-bucket="${b.id}">
+              <span class="mob-bond-chk ${checked ? 'checked' : ''}">${checked ? '✓' : ''}</span>
+              <span class="mob-bond-lbl">${b.label}</span>
+              <span class="mob-bond-cnt">${countsByBucket[b.id] ?? 0}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      ${
+        filtered.length === 0
+          ? `<div class="mob-bond-empty-msg">Sorry, there are no bonds</div>`
+          : `<div class="mob-bond-list">
+              ${filtered
+                .map(
+                  (b) => `
+                  <div class="mob-bond-row">
+                    <div class="mob-bond-row-l">
+                      <span class="mob-bond-rating">${esc(b.rating)}</span>
+                      <div class="mob-bond-meta">
+                        <div class="mob-bond-issuer">${esc(b.issuerName)}</div>
+                        <div class="mob-bond-sub">${b.dailyRatePct.toFixed(2)}%/day · ${b.maturityDays}d</div>
+                      </div>
+                    </div>
+                    <button class="mob-mini-btn accept" ${hasEnoughCash(s, b.principal) && s.playerLevel >= BONDS_UNLOCK_LEVEL ? '' : 'disabled'} data-action="buy-bond-listing" data-id="${b.id}">${fmtUsdPlain(b.principal)}</button>
+                  </div>`
+                )
+                .join('')}
+            </div>`
+      }
+
+      <div class="mob-bond-sort-row">
+        <span class="mob-bond-sort-lbl">order by:</span>
+        <button class="mob-bond-sort-btn ${sortMode === 'rating' ? 'active' : ''}" data-action="mob-bond-sort" data-sort="rating">Rating</button>
+        <button class="mob-bond-sort-btn ${sortMode === 'interest' ? 'active' : ''}" data-action="mob-bond-sort" data-sort="interest">Interest</button>
+      </div>
+    </div>
+  `;
+}
+
+function govAgencyEmblemSvg(agencyName: string): { bg: string; svg: string } {
+  const low = agencyName.toLowerCase();
+  if (low.includes('health')) {
+    return {
+      bg: '#0c1033',
+      svg: `<svg viewBox="0 0 64 64" width="54" height="54"><path d="M32 10v44M22 20c8-6 12-6 20 0M16 26c6 0 12 4 16 10 4-6 10-10 16-10M24 38c6 6 10 6 16 0M26 48c4-3 8-3 12 0" fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round"/><path d="M12 20c8 2 14 8 20 12 6-4 12-10 20-12" fill="none" stroke="#f59e0b" stroke-width="3" stroke-linecap="round"/></svg>`,
+    };
+  }
+  if (low.includes('energy') || low.includes('power')) {
+    return {
+      bg: '#f2efc9',
+      svg: `<svg viewBox="0 0 64 64" width="54" height="54"><path d="M32 12c-10 0-17 7-17 17 0 7 4 12 8 16v5h18v-5c4-4 8-9 8-16 0-10-7-17-17-17z" fill="#0d6e6e"/><circle cx="32" cy="27" r="10" fill="#f59e0b"/><path d="M25 52h14M27 56h10" stroke="#1e293b" stroke-width="3" stroke-linecap="round"/></svg>`,
+    };
+  }
+  if (low.includes('transport') || low.includes('orbital')) {
+    return {
+      bg: '#ffffff',
+      svg: `<svg viewBox="0 0 64 64" width="54" height="54"><circle cx="34" cy="26" r="14" fill="#f97316"/><path d="M10 38c10-6 26-8 44-4-8 6-22 10-38 14" fill="#0f2942"/><rect x="14" y="30" width="24" height="8" rx="4" fill="#e2e8f0" stroke="#0f2942" stroke-width="2"/></svg>`,
+    };
+  }
+  return {
+    bg: '#f2efc9',
+    svg: `<svg viewBox="0 0 64 64" width="54" height="54"><path d="M32 8l2 8 10 10v24H20V26l10-10 2-8z" fill="none" stroke="#1e293b" stroke-width="2.5"/><path d="M12 50h40M20 32h24M27 50V40h10v10" stroke="#1e293b" stroke-width="2.5"/><circle cx="32" cy="24" r="3.5" fill="#1e293b"/></svg>`,
+  };
+}
+
+function govStarsOverlayHtml(q: number): string {
+  if (q <= 0) return '';
+  const stars = Array.from({ length: Math.min(5, q) }, () => `<svg width="11" height="11" viewBox="0 0 24 24" fill="#f5a623"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg>`).join('');
+  return `<span class="mob-gov-stars">${stars}</span>`;
+}
+
+function renderMobileExchangeGovOrdersHtml(s: GameState): string {
+  const govList = s.govOrders ?? [];
+  const openOrders = govList.filter((g) => g.status === 'open');
+  const activeFulfilling = govList.filter((g) => g.status === 'fulfilled' || g.playerCommitted);
+  const tooSmall = s.playerLevel < 5;
+  const earliestRem =
+    openOrders.length > 0
+      ? Math.max(0, Math.min(...openOrders.map((o) => o.deadlineTotalHours - s.totalHours)))
+      : 0;
+
+  return `
+    <div class="mob-sheet-scroll mob-exch-page">
+      ${
+        tooSmall
+          ? `<div class="mob-warn-banner">
+              <div><span class="mob-warn-tri">▲</span> Your company is too small to participate in Government Orders.</div>
+              <button class="mob-link-btn" data-action="mob-open-levels-guide">Levels</button>
+            </div>
+            <div class="mob-warn-banner">
+              <div><span class="mob-warn-tri">▲</span> Your company was not assigned a tier, you cannot bid and participate. Try again next week.</div>
+            </div>`
+          : ''
+      }
+      <div class="mob-exch-hdr">
+        <div class="mob-exch-hdr-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L2 8.5V10h20V8.5L12 3zM4 11.5v7H2.5V21h19v-2.5H20v-7h-2.5v7h-3v-7h-5v7h-3v-7H4z"/></svg>
+          <span>Government orders</span>
+        </div>
+        <button class="mob-exch-guide-link" data-action="drawer-nav" data-tab="library">
+          ${newspaperIconSvg()}
+          <span>Government orders guide</span>
+        </button>
+      </div>
+
+      <div class="mob-gov-heading">Accepting Bids <span class="mob-gov-timer">${fmtHmsCountdown(earliestRem)}</span></div>
+
+      ${
+        openOrders.length === 0
+          ? `<div class="mob-bond-empty-msg">No open government orders right now.</div>`
+          : openOrders
+              .map((g) => {
+                const em = govAgencyEmblemSvg(g.agencyName);
+                const resName = RESOURCES[g.itemId]?.name ?? g.itemId;
+                const daysLeft = Math.max(1, Math.round((g.deadlineTotalHours - s.totalHours) / 24));
+                const have = Math.floor(getLotQty(s, g.itemId, g.minQuality));
+                return `
+                  <div class="mob-gov-card">
+                    <div class="mob-gov-card-top">
+                      <div class="mob-gov-emblem" style="background:${em.bg};">${em.svg}</div>
+                      <div class="mob-gov-card-info">
+                        <div class="mob-gov-agency">${esc(g.agencyName)}</div>
+                        <div class="mob-gov-title">${esc(resName)} Procurement</div>
+                        <div class="mob-gov-time">Time to fulfill: ${daysLeft} day${daysLeft === 1 ? '' : 's'}</div>
+                      </div>
+                    </div>
+                    <div class="mob-gov-items">
+                      <div class="mob-gov-item-row">
+                        <div class="mob-gov-item-art">
+                          ${govStarsOverlayHtml(g.minQuality)}
+                          <img src="${getItemArtworkUrl(g.itemId)}" alt="${esc(resName)}" />
+                        </div>
+                        <div class="mob-gov-item-lbl">
+                          <span>${esc(resName)}${g.minQuality > 0 ? ` Q${g.minQuality}+` : ''}</span>
+                          <span class="mob-gov-item-sub">${g.qty.toLocaleString()} u · ${fmtBookPrice(g.rewardPerUnit)}/u (+${g.bonusPctOverSpot}%) · Have ${have}</span>
+                        </div>
+                        ${
+                          !tooSmall
+                            ? `<div class="mob-gov-item-acts">
+                                ${g.playerCommitted ? `<span class="mob-gov-comm">✓</span>` : `<button class="mob-mini-btn" data-action="commit-gov-order" data-order="${esc(g.id)}">Bid</button>`}
+                                <button class="mob-mini-btn accept" ${have >= g.qty ? '' : 'disabled'} data-action="fulfill-gov-order" data-order="${esc(g.id)}">Deliver</button>
+                              </div>`
+                            : ''
+                        }
+                      </div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')
+      }
+
+      <div class="mob-gov-subhead">Orders being fulfilled at the moment</div>
+      ${
+        activeFulfilling.length === 0
+          ? `<div class="mob-bond-empty-msg" style="padding:10px;">No active fulfillment orders.</div>`
+          : activeFulfilling
+              .map((g) => {
+                const em = govAgencyEmblemSvg(g.agencyName);
+                const resName = RESOURCES[g.itemId]?.name ?? g.itemId;
+                const rem = Math.max(0, g.deadlineTotalHours - s.totalHours);
+                return `
+                  <div class="mob-gov-card">
+                    <div class="mob-gov-card-top">
+                      <div class="mob-gov-emblem" style="background:${em.bg};">${em.svg}</div>
+                      <div class="mob-gov-card-info" style="flex:1;">
+                        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px;">
+                          <span class="mob-gov-agency">${esc(g.agencyName)}</span>
+                          <span class="mob-gov-fulfill-timer">${fmtHmsCountdown(rem)}</span>
+                        </div>
+                        <div class="mob-gov-title">${esc(resName)} Procurement</div>
+                      </div>
+                    </div>
+                    <div class="mob-gov-items">
+                      <div class="mob-gov-item-row">
+                        <div class="mob-gov-item-art">
+                          ${govStarsOverlayHtml(g.minQuality)}
+                          <img src="${getItemArtworkUrl(g.itemId)}" alt="${esc(resName)}" />
+                        </div>
+                        <div class="mob-gov-item-lbl">
+                          <span>${esc(resName)}${g.minQuality > 0 ? ` Q${g.minQuality}+` : ''}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')
+      }
+    </div>
+  `;
+}
+
+function getAuctionAbundanceIcon(buildingType: string): string {
+  if (buildingType === 'oil_rig') return 'crude_oil';
+  if (buildingType === 'quarry') return 'minerals';
+  return 'gold_ore';
+}
+
+function renderMobileAuctionCardHtml(auc: BuildingAuction, s: GameState, draft: UiDraft): string {
+  const def = BUILDINGS[auc.buildingType];
+  const bName = def?.name ?? auc.buildingType;
+  const remHrs = Math.max(0, auc.endsTotalHours - s.totalHours);
+  const isBookmarked = (draft.mobAuctionBookmarks ?? []).includes(auc.id);
+  const hasAb = typeof auc.abundance === 'number';
+  const abPct = hasAb ? Math.round((auc.abundance as number) * 100) : 0;
+  const isOpenBid = draft.mobAuctionBidOpenId === auc.id;
+  const nextMinBid = Math.round(auc.currentBidUsd * 1.05);
+  const sellerPartner = resolvePartnerByName(auc.sellerName);
+
+  return `
+    <div class="mob-auc-card ${isOpenBid ? 'open' : ''}">
+      <button type="button" class="mob-auc-bookmark ${isBookmarked ? 'active' : ''}" data-action="mob-auc-bookmark" data-auction="${esc(auc.id)}" aria-label="Bookmark auction">
+        <svg width="13" height="16" viewBox="0 0 16 20" fill="${isBookmarked ? '#e69500' : '#f5a623'}"><path d="M2 1h12a1 1 0 0 1 1 1v17l-7-4.2L1 19V2a1 1 0 0 1 1-1z"/></svg>
+      </button>
+
+      <button type="button" class="mob-auc-main-tap" data-action="mob-auc-open-bid" data-auction="${esc(auc.id)}">
+        <div class="mob-auc-art-wrap">
+          <img class="mob-auc-sprite" src="${getBuildingArtworkUrl(auc.buildingType, getBuildingVisualTier(auc.level))}" alt="${esc(bName)}" loading="lazy" />
+          <span class="mob-auc-lvl-pill">LVL ${auc.level}</span>
+        </div>
+        <div class="mob-auc-name">${esc(bName)}</div>
+        ${
+          hasAb
+            ? `<div class="mob-auc-ab-row">
+                <div class="mob-auc-ab-badge">
+                  <img src="${getItemArtworkUrl(getAuctionAbundanceIcon(auc.buildingType))}" alt="" />
+                  <span>${abPct}%+</span>
+                </div>
+              </div>`
+            : `<div class="mob-auc-ab-spacer"></div>`
+        }
+        <div class="mob-auc-ends">
+          <div class="mob-auc-ends-lbl">Ends in:</div>
+          <div class="mob-auc-ends-val">${fmtHmsCountdown(remHrs)} (${fmtAuctionClockEnd(remHrs)})</div>
+        </div>
+      </button>
+
+      ${
+        isOpenBid && !auc.isPlayerListing && s.playerLevel >= 5
+          ? `<div class="mob-auc-bid-box">
+              <div class="mob-auc-bid-guide">Start: <b>${fmtUsdPlain(auc.startingBidUsd ?? auc.currentBidUsd)}</b>${auc.playerSealedBidUsd ? ` · Bid: <b>${fmtUsdPlain(auc.playerSealedBidUsd)}</b>` : ''}</div>
+              <div class="mob-auc-bid-controls">
+                <input class="mob-mini-input mob-auc-bid-inp" type="number" id="mob-sealed-bid-${esc(auc.id)}" value="${auc.playerSealedBidUsd ?? nextMinBid}" step="500" />
+                <button class="mob-mini-btn accept" data-action="place-auction-bid" data-auction="${esc(auc.id)}" data-bid="${nextMinBid}" data-input="mob-sealed-bid-${esc(auc.id)}">Bid</button>
+              </div>
+              ${auc.playerSealedBidUsd ? `<button class="mob-link-btn" style="font-size:11px;margin-top:3px;" data-action="withdraw-auction-bid" data-auction="${esc(auc.id)}">Withdraw Bid</button>` : ''}
+            </div>`
+          : ''
+      }
+
+      <div class="mob-auc-seller">
+        <span class="mob-auc-seller-av">
+          ${companyAvatarSvg(auc.sellerName)}
+          <span class="mob-auc-ribbon" aria-hidden="true"></span>
+        </span>
+        <span class="mob-auc-seller-name">${sellerPartner ? esc(sellerPartner.name) : esc(auc.sellerName)}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderMobileExchangeAuctionsHtml(s: GameState, draft: UiDraft): string {
+  const tab = draft.mobAuctionTab || 'all';
+  const filterType = draft.mobAuctionFilterType || 'all';
+  const all = s.auctions ?? [];
+  const tooSmall = s.playerLevel < 5;
+
+  const uniqueTypes = Array.from(new Set(all.map((a) => a.buildingType)));
+  const filtered = all.filter((a) => {
+    if (tab === 'mine' && !a.isPlayerListing) return false;
+    if (tab === 'bids' && !a.playerSealedBidUsd) return false;
+    if (filterType !== 'all' && a.buildingType !== filterType) return false;
+    return true;
+  });
+
+  return `
+    <div class="mob-sheet-scroll mob-exch-page">
+      <div class="mob-exch-hdr">
+        <div class="mob-exch-hdr-left">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M13.9 2.6l7.5 7.5-2.1 2.1-1.4-1.4-4.7 4.7 1.4 1.4-2.1 2.1-7.5-7.5 2.1-2.1 1.4 1.4 4.7-4.7-1.4-1.4 2.1-2.1zM3 19.5h11V22H3v-2.5z"/></svg>
+          <span>Building auctions</span>
+        </div>
+        <button class="mob-exch-guide-link" data-action="drawer-nav" data-tab="library">
+          ${newspaperIconSvg()}
+          <span>Building auctions</span>
+        </button>
+      </div>
+
+      ${
+        tooSmall
+          ? `<div class="mob-warn-banner mob-auc-warn">
+              <div class="mob-auc-warn-txt"><span class="mob-warn-tri">▲</span> Your company is too small to participate in building auctions</div>
+              <button class="mob-auc-levels-btn" data-action="mob-open-levels-guide">ENCYCLOPEDIA LEVELS</button>
+            </div>`
+          : ''
+      }
+
+      <div class="mob-auc-tabs">
+        <button class="mob-auc-tab ${tab === 'all' ? 'active' : ''}" data-action="mob-auc-tab" data-tab="all">ALL</button>
+        <button class="mob-auc-tab ${tab === 'mine' ? 'active' : ''}" data-action="mob-auc-tab" data-tab="mine">MY AUCTIONS</button>
+        <button class="mob-auc-tab ${tab === 'bids' ? 'active' : ''}" data-action="mob-auc-tab" data-tab="bids">MY BIDS</button>
+      </div>
+
+      <div class="mob-auc-filter-bar">
+        <button class="mob-auc-filter-btn" data-action="mob-auc-toggle-filter">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M3 4h18l-7 8.5V19l-4 2v-8.5L3 4z"/></svg>
+          <span>FILTER AUCTIONS${filterType !== 'all' ? `: ${esc(BUILDINGS[filterType]?.name ?? filterType)}` : ''}</span>
+        </button>
+      </div>
+
+      ${
+        draft.mobAuctionFilterOpen
+          ? `<div class="mob-auc-filter-chips">
+              <button class="mob-cat-chip ${filterType === 'all' ? 'active' : ''}" data-action="mob-auc-filter-type" data-btype="all">All</button>
+              ${uniqueTypes
+                .map(
+                  (bt) => `<button class="mob-cat-chip ${filterType === bt ? 'active' : ''}" data-action="mob-auc-filter-type" data-btype="${esc(bt)}">${esc(BUILDINGS[bt]?.name ?? bt)}</button>`
+                )
+                .join('')}
+            </div>`
+          : ''
+      }
+
+      ${
+        filtered.length === 0
+          ? `<div class="mob-bond-empty-msg">No auctions match this view.</div>`
+          : `<div class="mob-auc-grid">
+              ${filtered.map((a) => renderMobileAuctionCardHtml(a, s, draft)).join('')}
+            </div>`
+      }
     </div>
   `;
 }
@@ -743,6 +1205,14 @@ export function renderMobileMarketTabHtml(s: GameState, draft: UiDraft): string 
   let body = '';
   if (sub === 'orders') {
     body = renderMobileExchangeOrdersHtml(s);
+  } else if (sub === 'boosts') {
+    body = renderMobileExchangeBoostsHtml(s);
+  } else if (sub === 'bonds') {
+    body = renderMobileExchangeBondsHtml(s, draft);
+  } else if (sub === 'gov_orders') {
+    body = renderMobileExchangeGovOrdersHtml(s);
+  } else if (sub === 'auctions') {
+    body = renderMobileExchangeAuctionsHtml(s, draft);
   } else if (draft.mobileMarketItemOpen) {
     body = renderMobileExchangeItemDetailHtml(s, draft);
   } else {
@@ -773,7 +1243,10 @@ function renderMobileWarehouseSubNavHtml(active: UiDraft['mobileWarehouseSubTab'
     {
       id: 'inventory',
       label: 'Warehouse',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="7" y="3" width="10" height="8" rx="1"/><rect x="2" y="12" width="9" height="8" rx="1"/><rect x="13" y="12" width="9" height="8" rx="1"/></svg>`,
+      svg:
+        active === 'inventory'
+          ? `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7.5" y="3" width="9" height="7.5" rx="1.2"/><rect x="2.5" y="12" width="8.5" height="8" rx="1.2"/><rect x="13" y="12" width="8.5" height="8" rx="1.2"/><rect x="11.4" y="3" width="1.2" height="3" fill="#f6f8f9"/><rect x="6.15" y="12" width="1.2" height="3" fill="#f6f8f9"/><rect x="16.65" y="12" width="1.2" height="3" fill="#f6f8f9"/></svg>`
+          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="7" y="3" width="10" height="8" rx="1"/><rect x="2" y="12" width="9" height="8" rx="1"/><rect x="13" y="12" width="9" height="8" rx="1"/></svg>`,
     },
     {
       id: 'outgoing',
@@ -936,36 +1409,117 @@ function renderMobileWhTotalHtml(s: GameState): string {
   `;
 }
 
-function renderMobileWhInventoryHtml(s: GameState): string {
-  const lots = s.inventory.filter((l) => l.qty > 0);
-  return `
-    <div class="mob-sheet-scroll">
-      <div class="mob-sec-bar mob-sec-grand">
-        <span>Warehouse Stock</span>
-        <span class="mob-sec-bar-val">${fmtUsdPlain(getInventoryValue(s))}</span>
-      </div>
-      ${
-        lots.length === 0
-          ? `<div class="mob-empty-state">Wow! Such empty</div>`
-          : `<div class="mob-mkt-grid" style="padding:10px;">
-              ${lots
-                .map((l) => {
-                  const res = RESOURCES[l.itemId];
-                  const val = l.qty * (l.avgCost > 0 ? l.avgCost : getSpotPrice(s, l.itemId, l.quality));
-                  return `
-                    <button class="mob-mkt-card" data-action="mob-mkt-open-item" data-item="${l.itemId}">
-                      <img src="${getItemArtworkUrl(l.itemId)}" alt="${esc(res?.name ?? l.itemId)}" loading="lazy" />
-                      <div class="mob-mkt-card-name">${esc(res?.name ?? l.itemId)} Q${l.quality}</div>
-                      <div class="mob-mkt-card-price">${Math.floor(l.qty).toLocaleString()}</div>
-                      <div class="mob-mkt-card-owned">${fmtUsdPlain(val)}</div>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>`
-      }
-    </div>
-  `;
+function fmtWhCompactQty(n: number): string {
+  const v = Math.floor(n);
+  if (v >= 1_000_000) {
+    const m = v / 1_000_000;
+    return `${m >= 10 || Math.abs(m - Math.round(m)) < 0.05 ? Math.round(m) : m.toFixed(1)}m`;
+  }
+  if (v >= 1_000) {
+    const k = v / 1_000;
+    return `${k >= 10 || Math.abs(k - Math.round(k)) < 0.05 ? Math.round(k) : k.toFixed(1)}k`;
+  }
+  return v.toLocaleString('en-US');
+}
+
+function fmtWhUnitPrice(n: number): string {
+  if (n >= 100) return `$${n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+  if (n >= 10) return `$${n.toFixed(2)}`;
+  return `$${n.toFixed(2)}`;
+}
+
+function renderMobileWhInventoryHtml(s: GameState, draft: UiDraft): string {
+  const showAll = Boolean(draft.whShowAll);
+  type WhItem = { itemId: string; name: string; quality: number; qty: number; unitPrice: number; cat: string };
+  const owned: WhItem[] = [];
+  const ownedIds = new Set<string>();
+
+  for (const lot of s.inventory) {
+    if (lot.qty <= 0) continue;
+    const res = RESOURCES[lot.itemId];
+    if (!res) continue;
+    ownedIds.add(lot.itemId);
+    const unitPrice = lot.avgCost > 0 ? lot.avgCost : getSpotPrice(s, lot.itemId, lot.quality);
+    owned.push({
+      itemId: lot.itemId,
+      name: res.name,
+      quality: lot.quality,
+      qty: Math.floor(lot.qty),
+      unitPrice,
+      cat: getSimcoCategory(lot.itemId, res.category),
+    });
+  }
+
+  if (showAll) {
+    for (const res of RESOURCE_LIST) {
+      if (LEGACY_ITEM_IDS.has(res.id) || ownedIds.has(res.id)) continue;
+      owned.push({
+        itemId: res.id,
+        name: res.name,
+        quality: 0,
+        qty: 0,
+        unitPrice: getSpotPrice(s, res.id, 0),
+        cat: getSimcoCategory(res.id, res.category),
+      });
+    }
+  }
+
+  const grouped = new Map<string, WhItem[]>();
+  for (const row of owned) {
+    if (!grouped.has(row.cat)) grouped.set(row.cat, []);
+    grouped.get(row.cat)!.push(row);
+  }
+
+  // Matches Screenshot 232017 order: Agriculture, Energy, Resources, then remaining categories
+  const whCatOrder = ['agriculture', 'energy', 'resources', 'food', 'construction', 'fashion', 'electronics', 'automotive', 'aerospace', 'research', 'seasonal'];
+  const orderedCats = Array.from(grouped.keys()).sort((a, b) => {
+    const ia = whCatOrder.indexOf(a);
+    const ib = whCatOrder.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+
+  const showAllBtn = `<button type="button" class="mob-wh-showall" data-action="wh-toggle-show-all">${showAll ? 'Hide empty' : 'Show all'}</button>`;
+
+  const sectionsHtml =
+    orderedCats.length === 0
+      ? `<div class="mob-wh-section-head" style="justify-content:flex-end;">${showAllBtn}</div><div class="mob-empty-state">Wow! Such empty</div>`
+      : orderedCats
+          .map((cat, idx) => {
+            const list = (grouped.get(cat) ?? []).sort((a, b) => {
+              if ((a.qty > 0) !== (b.qty > 0)) return a.qty > 0 ? -1 : 1;
+              return a.name.localeCompare(b.name);
+            });
+            return `
+              <div class="mob-wh-section">
+                <div class="mob-wh-section-head">
+                  <span class="mob-wh-title">${esc(catDisplayName(cat).toUpperCase())}</span>
+                  ${idx === 0 ? showAllBtn : ''}
+                </div>
+                <div class="mob-wh-grid">
+                  ${list
+                    .map(
+                      (it) => `
+                      <button type="button" class="mob-wh-card ${it.qty <= 0 ? 'empty' : ''}" data-action="mob-mkt-open-item" data-item="${it.itemId}">
+                        ${it.quality > 0 ? `<span class="mob-wh-q">Q${it.quality}</span>` : ''}
+                        <div class="mob-wh-card-top">
+                          <img class="mob-wh-card-art" src="${getItemArtworkUrl(it.itemId)}" alt="${esc(it.name)}" loading="lazy" />
+                          <div class="mob-wh-card-stats">
+                            <span class="mob-wh-card-price">${fmtWhUnitPrice(it.unitPrice)}</span>
+                            <span class="mob-wh-card-qty">${fmtWhCompactQty(it.qty)}</span>
+                          </div>
+                        </div>
+                        <div class="mob-wh-card-name">${esc(it.name.toUpperCase())}</div>
+                      </button>
+                    `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+  return `<div class="mob-sheet-scroll mob-wh-scroll">${sectionsHtml}</div>`;
 }
 
 function renderContractFlowSummary(s: GameState, kind: 'out' | 'in'): string {
@@ -1092,9 +1646,9 @@ function renderMobileWhContractsHtml(s: GameState, draft: UiDraft, kind: 'out' |
 }
 
 export function renderMobileWarehouseTabHtml(s: GameState, draft: UiDraft): string {
-  const sub = draft.mobileWarehouseSubTab || 'total';
+  const sub = draft.mobileWarehouseSubTab || 'inventory';
   let body = '';
-  if (sub === 'inventory') body = renderMobileWhInventoryHtml(s);
+  if (sub === 'inventory') body = renderMobileWhInventoryHtml(s, draft);
   else if (sub === 'outgoing') body = renderMobileWhContractsHtml(s, draft, 'out');
   else if (sub === 'incoming') body = renderMobileWhContractsHtml(s, draft, 'in');
   else body = renderMobileWhTotalHtml(s);
@@ -1152,9 +1706,9 @@ export function renderMobileHqSubNavHtml(active: HqSubTab | 'executives'): strin
     },
     {
       id: 'statements',
-      label: 'Statements',
-      action: 'hq-sub',
-      attr: 'data-sub="statements"',
+      label: 'Warehouse',
+      action: 'select-tab',
+      attr: 'data-tab="warehouse"',
       svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="7" y="3" width="10" height="8" rx="1"/><rect x="2" y="12" width="9" height="8" rx="1"/><rect x="13" y="12" width="9" height="8" rx="1"/></svg>`,
     },
   ];
@@ -1231,10 +1785,62 @@ export function renderMobileHqStatementsHtml(s: GameState): string {
   `;
 }
 
-export function renderMobileHqTransactionsHtml(s: GameState): string {
-  const txs = [...(s.transactions ?? [])].reverse().slice(0, 60);
-  const snaps = s.statementHistory ?? [];
-  const latest = snaps[snaps.length - 1];
+function fmtTxFullTime(tsMs: number): string {
+  try {
+    const d = new Date(tsMs || Date.now());
+    const datePart = `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
+    const timePart = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return `${datePart}, ${timePart}`;
+  } catch {
+    return '';
+  }
+}
+
+function fmtTxUnitPrice(n: number): string {
+  if (n >= 100) return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (n >= 10) return `$${n.toFixed(2)}`;
+  return `$${n.toFixed(3)}`;
+}
+
+function buildTxDetailRows(tx: TransactionEntry): Array<{ label: string; value: string }> {
+  const rows: Array<{ label: string; value: string }> = [
+    { label: 'TIME', value: fmtTxFullTime(tx.timestampMs) },
+  ];
+  const derivedPrice =
+    tx.unitPrice !== undefined && tx.unitPrice > 0
+      ? tx.unitPrice
+      : tx.qty && tx.qty > 0 && Math.abs(tx.amountUsd) > 0
+        ? Math.abs(tx.amountUsd) / tx.qty
+        : undefined;
+  if (derivedPrice !== undefined) {
+    rows.push({ label: 'PRICE', value: fmtTxUnitPrice(derivedPrice) });
+  }
+  if (tx.quality !== undefined) {
+    rows.push({ label: 'QUALITY', value: String(tx.quality) });
+  } else if (tx.itemId) {
+    rows.push({ label: 'QUALITY', value: '0' });
+  }
+  if (tx.qty !== undefined && tx.qty > 0) {
+    rows.push({ label: 'AMOUNT', value: Math.floor(tx.qty).toLocaleString('en-US') });
+  }
+  if (tx.buildingType) {
+    const bName = BUILDINGS[tx.buildingType]?.name ?? tx.buildingType;
+    rows.push({ label: 'BUILDING', value: bName });
+  }
+  if (tx.buildingLevel !== undefined && tx.buildingLevel > 0) {
+    rows.push({ label: 'LEVEL', value: String(tx.buildingLevel) });
+  }
+  if (tx.buildingName) {
+    rows.push({ label: 'BUILDING NAME', value: tx.buildingName });
+  }
+  return rows;
+}
+
+export function renderMobileHqTransactionsHtml(s: GameState, draft?: UiDraft): string {
+  // s.transactions is stored newest-first via unshift()
+  const txs = (s.transactions ?? []).slice(0, 60);
+  const copyIconSvg = `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg>`;
+
   return `
     <div class="mob-stmt-card">
       <div class="mob-sec-bar mob-sec-caps"><span>CASH RECEIPTS AND DISBURSEMENTS</span></div>
@@ -1243,29 +1849,58 @@ export function renderMobileHqTransactionsHtml(s: GameState): string {
           ? `<div class="mob-stmt-empty">No transactions yet.</div>`
           : `<div class="mob-ledger-list">
               ${txs
-                .map(
-                  (tx) => `
-                  <div class="mob-ledger-row">
-                    <div class="mob-ledger-lbl">
-                      <span class="mob-ledger-chev">›</span>
-                      <span class="mob-ledger-date">${fmtDateShort(tx.day)}</span>
-                      <span class="mob-ledger-text">${esc(tx.label)}</span>
+                .map((tx, idx) => {
+                  const explicit = draft?.expandedTxIds?.[tx.id];
+                  const expanded = explicit !== undefined ? explicit : idx < 3;
+                  const detailRows = expanded ? buildTxDetailRows(tx) : [];
+                  const copySummary = expanded
+                    ? `${fmtDateShort(tx.day)} ${tx.label} ${fmtUsd(tx.amountUsd)}\n${detailRows.map((r) => `${r.label}: ${r.value}`).join('\n')}`
+                    : '';
+                  return `
+                    <div class="mob-tx-item ${expanded ? 'expanded' : ''}">
+                      <button
+                        type="button"
+                        class="mob-tx-head"
+                        data-action="mob-toggle-tx"
+                        data-tx-id="${esc(tx.id)}"
+                        data-tx-idx="${idx}"
+                        aria-expanded="${expanded ? 'true' : 'false'}"
+                      >
+                        <div class="mob-ledger-lbl">
+                          <span class="mob-ledger-chev">${expanded ? '⌄' : '›'}</span>
+                          <span class="mob-ledger-date">${fmtDateShort(tx.day)}</span>
+                          <span class="mob-ledger-text">${esc(tx.label)}</span>
+                        </div>
+                        <span class="mob-ledger-amt ${tx.amountUsd < 0 ? 'neg' : ''}">${fmtUsd(tx.amountUsd)}</span>
+                      </button>
+                      ${
+                        expanded
+                          ? `<div class="mob-tx-detail">
+                              <div class="mob-tx-meta">
+                                ${detailRows
+                                  .map((r) => `<div class="mob-tx-meta-line"><strong>${r.label}:</strong> <span>${esc(r.value)}</span></div>`)
+                                  .join('')}
+                              </div>
+                              <button
+                                type="button"
+                                class="mob-tx-copy-btn"
+                                data-action="mob-copy-tx"
+                                data-copy-text="${esc(copySummary)}"
+                                title="Copy details"
+                                aria-label="Copy transaction details"
+                              >${copyIconSvg}</button>
+                            </div>`
+                          : ''
+                      }
                     </div>
-                    <span class="mob-ledger-amt ${tx.amountUsd < 0 ? 'neg' : ''}">${fmtUsd(tx.amountUsd)}</span>
-                  </div>
-                `
-                )
+                  `;
+                })
                 .join('')}
             </div>`
       }
     </div>
-    <div class="mob-stmt-card" style="margin-top:16px;">
-      <div class="mob-sec-bar mob-sec-caps"><span>INCOME STATEMENT</span></div>
-      ${
-        latest
-          ? `<div class="mob-stmt-body"><div class="mob-stmt-row"><span>Latest Profit (D${latest.day})</span><strong>${fmtUsd(latest.dailyProfit)}</strong></div></div>`
-          : `<div class="mob-stmt-empty">No data yet, check back tomorrow!</div>`
-      }
+    <div style="margin-top:16px;">
+      ${renderMobileHqStatementsHtml(s)}
     </div>
   `;
 }

@@ -66,6 +66,7 @@ import {
   renderMobileMapTabShell,
   renderMobileNavbarHtml,
   renderMobileTopbarHtml,
+  updateMobileInspectorBarsInPlace,
 } from './mobile';
 import {
   renderMobileExecutivesTabHtml,
@@ -262,11 +263,20 @@ export interface UiDraft {
   mobileMarketSide: 'buy' | 'sell';
   mobileMarketQty: string;
   mobileMarketShowChart: boolean;
-  mobileMarketSubTab: 'resources' | 'orders' | 'contracts' | 'bonds' | 'auctions';
+  mobileMarketSubTab: 'resources' | 'orders' | 'boosts' | 'bonds' | 'gov_orders' | 'auctions';
   mobileWarehouseSubTab: 'total' | 'inventory' | 'outgoing' | 'incoming' | 'stats' | 'rd';
   mobileContractSort: 'date' | 'price';
   mobileChartRes: 'month' | 'week' | 'day' | '4h' | '1h' | '5m';
   mobileChartQuality: 'all' | number;
+  expandedTxIds: Record<string, boolean>;
+  recentMarketItems: string[];
+  mobBondRatingFilters: string[];
+  mobBondSort: 'rating' | 'interest';
+  mobAuctionTab: 'all' | 'mine' | 'bids';
+  mobAuctionFilterOpen: boolean;
+  mobAuctionFilterType: string;
+  mobAuctionBookmarks: string[];
+  mobAuctionBidOpenId: string | null;
 }
 
 export function createInitialDraft(): UiDraft {
@@ -361,10 +371,35 @@ export function createInitialDraft(): UiDraft {
     mobileMarketQty: '',
     mobileMarketShowChart: false,
     mobileMarketSubTab: 'resources',
-    mobileWarehouseSubTab: 'total',
+    mobileWarehouseSubTab: 'inventory',
     mobileContractSort: 'date',
     mobileChartRes: '1h',
     mobileChartQuality: 'all',
+    expandedTxIds: {},
+    recentMarketItems: (() => {
+      try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('apex_recent_mkt_v1') : null;
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string').slice(0, 5) : [];
+      } catch {
+        return [];
+      }
+    })(),
+    mobBondRatingFilters: ['AAA_AA', 'AA_A', 'A_BBB', 'BBB_BB', 'BB_B', 'B_C', 'D'],
+    mobBondSort: 'rating',
+    mobAuctionTab: 'all',
+    mobAuctionFilterOpen: false,
+    mobAuctionFilterType: 'all',
+    mobAuctionBookmarks: (() => {
+      try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('apex_auc_bm_v1') : null;
+        const arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : [];
+      } catch {
+        return [];
+      }
+    })(),
+    mobAuctionBidOpenId: null,
   };
 }
 
@@ -2592,7 +2627,7 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
     if (s.selectedHqSubTab === 'statements') {
       mobBody = renderMobileHqStatementsHtml(s);
     } else if (s.selectedHqSubTab === 'transactions') {
-      mobBody = renderMobileHqTransactionsHtml(s);
+      mobBody = renderMobileHqTransactionsHtml(s, draft);
     } else if (s.selectedHqSubTab === 'bonds') {
       mobBody = renderMobileHqBondsHtml(s, draft);
     }
@@ -3513,12 +3548,26 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
   switch (s.selectedTab) {
     case 'warehouse':
       return `${mob}:wh:${draft.mobileWarehouseSubTab}:${draft.mobileContractSort}:${s.contracts.length}:${s.contractHistory.length}:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whShowBlockedOnly ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}:${l.isBlocked ? 1 : 0}:${l.isLocked ? 1 : 0}:${l.displayOnProfile ? 1 : 0}`).join(',')}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 50)}`;
-    case 'market':
+    case 'market': {
       // IMPORTANT: exclude volatile prices and mobileMarketQty from structural key so scrolling/typing never teleports or drops focus!
-      return `${mob}:mkt:${draft.mobileMarketSubTab}:${draft.mobileMarketItemOpen ? 1 : 0}:${draft.mobileMarketSide}:${draft.mobileMarketShowChart ? 1 : 0}:${draft.mobileChartRes}:${draft.mobileChartQuality}:${draft.marketViewMode}:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${devFlag}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}:${(s.priceAlerts ?? []).map((a) => `${a.id}:${a.enabled ? 1 : 0}`).join(',')}:${draft.priceAlertCond}:${draft.priceAlertPrice}`;
+      const aucKey = mob
+        ? `${draft.mobAuctionTab}:${draft.mobAuctionFilterOpen ? 1 : 0}:${draft.mobAuctionFilterType}:${draft.mobAuctionBookmarks.join(',')}:${draft.mobAuctionBidOpenId ?? ''}:${(s.auctions ?? []).map((a) => `${a.id}:${a.playerSealedBidUsd ?? 0}:${a.bidCount ?? 0}`).join(',')}:${Math.floor(s.totalHours * 60)}`
+        : '';
+      const bondKey = mob
+        ? `${draft.mobBondRatingFilters.join(',')}:${draft.mobBondSort}:${(s.bondMarketListings ?? []).length}`
+        : '';
+      const govKey = mob
+        ? `${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}:${g.playerCommitted ? 1 : 0}`).join(',')}:${Math.floor(s.totalHours * 60)}`
+        : '';
+      return `${mob}:mkt:${draft.mobileMarketSubTab}:${draft.mobileMarketItemOpen ? 1 : 0}:${draft.mobileMarketSide}:${draft.mobileMarketShowChart ? 1 : 0}:${draft.mobileChartRes}:${draft.mobileChartQuality}:${draft.recentMarketItems.join(',')}:${bondKey}:${govKey}:${aucKey}:${draft.marketViewMode}:${draft.marketCategory}:${draft.marketSearch}:${s.selectedMarketItem}:${s.selectedMarketQuality}:${draft.marketQty}:${s.playerLevel}:${devFlag}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 25)}:${Math.floor(getLotQty(s, s.selectedMarketItem, s.selectedMarketQuality))}:${isInventoryLocked(s, s.selectedMarketItem, s.selectedMarketQuality) ? 1 : 0}:${(s.priceAlerts ?? []).map((a) => `${a.id}:${a.enabled ? 1 : 0}`).join(',')}:${draft.priceAlertCond}:${draft.priceAlertPrice}:${s.simBoosts ?? 0}`;
+    }
     case 'hq': {
       const totalPatents = Object.values(s.patents).reduce((a, b) => a + b, 0);
-      return `${mob}:hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${Math.floor(s.cash / 50)}:${s.day}:${draft.accountingDiffMode}:${draft.timelineScrubIdx}:${(s.timelineSnapshots ?? []).length}:${s.simBoostCashToday ?? 0}`;
+      const txExpKey = Object.entries(draft.expandedTxIds ?? {})
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => `${k}:${v ? 1 : 0}`)
+        .join(',');
+      return `${mob}:hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${txExpKey}:${Math.floor(s.cash / 50)}:${s.day}:${draft.accountingDiffMode}:${draft.timelineScrubIdx}:${(s.timelineSnapshots ?? []).length}:${s.simBoostCashToday ?? 0}`;
     }
     case 'contracts':
       return `${mob}:ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${(s.contractTemplates ?? []).length}:${(s.standingOrders ?? []).map((o) => `${o.id}:${o.enabled ? 1 : 0}`).join(',')}:${draft.standingOrderQty}:${draft.standingOrderPrice}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
@@ -3529,7 +3578,7 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
     case 'library':
       return `lib:${draft.librarySelectedGuide}:${(s.newspaperArchive ?? []).length}`;
     case 'auctions':
-      return `auc:${(s.auctions ?? []).map((a) => `${a.id}:${a.bidCount ?? 0}:${a.playerSealedBidUsd ?? 0}:${a.aiSealedBids?.length ?? 0}`).join(',')}:${Object.keys(s.similarAuctionUnlocks ?? {}).map((k) => `${k}:${(s.similarAuctionUnlocks?.[k] ?? 0) > s.totalHours ? 1 : 0}`).join(',')}:${(s.repositionQueue ?? []).length}:${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}:${g.playerCommitted ? 1 : 0}`).join(',')}:${Math.floor(s.cash / 100)}`;
+      return `${mob}:auc:${draft.mobAuctionTab}:${draft.mobAuctionFilterOpen ? 1 : 0}:${draft.mobAuctionFilterType}:${draft.mobAuctionBookmarks.join(',')}:${draft.mobAuctionBidOpenId ?? ''}:${s.playerLevel}:${Math.floor(s.totalHours * 60)}:${(s.auctions ?? []).map((a) => `${a.id}:${a.bidCount ?? 0}:${a.playerSealedBidUsd ?? 0}:${a.aiSealedBids?.length ?? 0}`).join(',')}:${Object.keys(s.similarAuctionUnlocks ?? {}).map((k) => `${k}:${(s.similarAuctionUnlocks?.[k] ?? 0) > s.totalHours ? 1 : 0}`).join(',')}:${(s.repositionQueue ?? []).length}:${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}:${g.playerCommitted ? 1 : 0}`).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'profile':
       return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${s.aiSettings?.enabled ? 1 : 0}:${s.aiSettings?.useFastTriage !== false ? 1 : 0}:${s.aiSettings?.plannerModel ?? ''}:${s.aiSettings?.fallbackModel ?? ''}:${s.aiSettings?.thinkingLevel ?? ''}:${s.aiSettings?.dmThinkingLevel ?? ''}:${s.aiSettings?.callsToday ?? 0}:${draft.aiServerConfigured ? 1 : 0}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.enabled ? 1 : 0}:${c.lastStatus ?? ''}`).join(',')}:${Math.floor(getCompanyValue(s) / 500)}`;
     case 'chat':
@@ -4055,11 +4104,15 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
         el.innerHTML = renderMobileMapTabShell(s, draft);
         return;
       }
-      if (draft.mobileInspectorOpen && inspKey !== lastInspectorKey) {
-        lastInspectorKey = inspKey;
-        const inspEl = el.querySelector('#plot-inspector');
+      if (draft.mobileInspectorOpen) {
+        const inspEl = el.querySelector('#plot-inspector') as HTMLElement | null;
         if (inspEl) {
-          inspEl.innerHTML = renderMobileBuildingInspectorHtml(s, selectedPlot.index, draft);
+          if (inspKey !== lastInspectorKey) {
+            lastInspectorKey = inspKey;
+            inspEl.innerHTML = renderMobileBuildingInspectorHtml(s, selectedPlot.index, draft);
+          } else {
+            updateMobileInspectorBarsInPlace(inspEl, s, selectedPlot.index);
+          }
         }
       }
       return;
@@ -4115,7 +4168,9 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       el.innerHTML = renderLibraryTab(s, draft);
       break;
     case 'auctions':
-      el.innerHTML = renderAuctionsTab(s);
+      el.innerHTML = mob
+        ? renderMobileMarketTabHtml(s, { ...draft, mobileMarketSubTab: 'auctions' })
+        : renderAuctionsTab(s);
       break;
     case 'profile':
       el.innerHTML = renderProfileTab(s, draft);

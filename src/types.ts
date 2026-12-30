@@ -439,6 +439,11 @@ export interface TransactionEntry {
   balanceAfterUsd: number;
   itemId?: ResourceId;
   qty?: number;
+  quality?: number;
+  unitPrice?: number;
+  buildingType?: BuildingType;
+  buildingName?: string;
+  buildingLevel?: number;
 }
 
 export interface DailyStatementSnapshot {

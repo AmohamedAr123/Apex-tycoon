@@ -398,11 +398,67 @@ function fmtDowntimeFinish(hours: number): string {
 }
 
 function fmtRemaining(hrs: number): string {
-  const totalMins = Math.max(0, Math.ceil(hrs * 60));
+  const totalSec = Math.max(0, Math.ceil(hrs * 3600));
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMins = Math.floor(totalSec / 60);
+  if (totalMins < 10) {
+    const remSec = totalSec % 60;
+    return remSec > 0 ? `${totalMins}m ${remSec}s` : `${totalMins}m`;
+  }
   if (totalMins < 60) return `${totalMins}m`;
   const h = Math.floor(totalMins / 60);
   const m = totalMins % 60;
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+export function updateMobileInspectorBarsInPlace(inspEl: HTMLElement, s: GameState, plotIndex: number): void {
+  const plot = s.plots[plotIndex] ?? s.plots[0];
+  if (!plot) return;
+
+  if (plot.construction) {
+    const cj = plot.construction;
+    const pct = Math.min(100, Math.max(0, (cj.hoursElapsed / Math.max(0.01, cj.hoursTotal)) * 100));
+    const rem = Math.max(0, cj.hoursTotal - cj.hoursElapsed);
+    const boostCost = Math.max(1, Math.ceil(rem * 2));
+    const bar = inspEl.querySelector('#insp-const-bar') as HTMLElement | null;
+    const eta = inspEl.querySelector('#insp-const-eta');
+    const rush = inspEl.querySelector('#insp-const-rush-cost');
+    if (bar) bar.style.width = `${pct.toFixed(2)}%`;
+    if (eta) eta.textContent = fmtRemaining(rem);
+    if (rush && !s.devMode) rush.textContent = `★ ${boostCost}`;
+  } else if (plot.robotInstall) {
+    const ri = plot.robotInstall;
+    const remMs = getRobotInstallRemainingMs(s, plot);
+    const pct = Math.min(100, Math.max(0, ((ri.totalMs - remMs) / Math.max(1, ri.totalMs)) * 100));
+    const bar = inspEl.querySelector('#insp-robot-install-bar') as HTMLElement | null;
+    const eta = inspEl.querySelector('#insp-robot-install-eta');
+    if (bar) bar.style.width = `${pct.toFixed(2)}%`;
+    if (eta) eta.textContent = fmtRemaining(remMs / 3_600_000);
+  } else if (plot.production) {
+    const ord = plot.production;
+    const effSpeed = getEffectiveProductionSpeed(s, plot, ord.outputId);
+    const rawPct = ((ord.batchesDone + ord.hoursElapsed / Math.max(0.01, ord.hoursPerBatch)) / Math.max(1, ord.batchesTotal)) * 100;
+    const pct = Math.min(100, Math.max(0, rawPct));
+    const pctInt = Math.round(pct);
+    const remHrs = Math.max(0, ((ord.batchesTotal - ord.batchesDone) * ord.hoursPerBatch - ord.hoursElapsed) / Math.max(0.1, effSpeed));
+    const boostCost = Math.max(1, Math.ceil(remHrs * 1.5));
+    const bar = inspEl.querySelector('#insp-prod-bar') as HTMLElement | null;
+    const eta = inspEl.querySelector('#insp-prod-eta');
+    const pctEl = inspEl.querySelector('#insp-prod-pct');
+    const rush = inspEl.querySelector('#insp-prod-rush-cost');
+    if (bar) bar.style.width = `${pct.toFixed(2)}%`;
+    if (eta) eta.textContent = fmtRemaining(remHrs);
+    if (pctEl) pctEl.textContent = `${pctInt}%`;
+    if (rush && !s.devMode) rush.textContent = `★ ${boostCost}`;
+  } else if (plot.retail) {
+    const r = plot.retail;
+    const total = Math.max(1, r.qtyRemaining + r.qtySold);
+    const pct = Math.min(100, Math.max(0, (r.qtySold / total) * 100));
+    const bar = inspEl.querySelector('#insp-retail-bar') as HTMLElement | null;
+    const soldEl = inspEl.querySelector('#insp-retail-sold');
+    if (bar) bar.style.width = `${pct.toFixed(2)}%`;
+    if (soldEl) soldEl.textContent = `${r.qtySold} / ${total}`;
+  }
 }
 
 function boxStackIconSvg(size = 15): string {
@@ -879,11 +935,11 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
     const rem = Math.max(0, cj.hoursTotal - cj.hoursElapsed);
     const boostCost = Math.max(1, Math.ceil(rem * 2));
     secondaryHtml = `
-      <div class="mob-glass-card" style="padding:14px;text-align:center;">
-        <div class="mob-prod-heading" style="margin-bottom:8px;">${cj.kind === 'upgrading' ? `UPGRADING TO LV.${cj.targetLevel}` : 'UNDER CONSTRUCTION'}</div>
-        <div class="progress-track" style="height:10px;margin-bottom:8px;"><div class="progress-fill blue" id="insp-const-bar" style="width:${pct}%"></div></div>
-        <div style="font-size:15px;margin-bottom:10px;">Remaining: <strong id="insp-const-eta">${fmtRemaining(rem)}</strong></div>
-        <button class="mob-cfg-go-btn" ${hasEnoughBoosts(s, boostCost) ? '' : 'disabled'} data-action="rush-job" data-plot="${plot.index}">RUSH (${s.devMode ? '∞' : `★ ${boostCost}`})</button>
+      <div class="mob-glass-card mob-insp-active-card">
+        <div class="mob-prod-heading">${cj.kind === 'upgrading' ? `UPGRADING TO LV.${cj.targetLevel}` : 'UNDER CONSTRUCTION'}</div>
+        <div class="progress-track mob-insp-track"><div class="progress-fill blue" id="insp-const-bar" style="width:${pct}%"></div></div>
+        <div class="mob-insp-eta-line">Remaining: <strong id="insp-const-eta">${fmtRemaining(rem)}</strong></div>
+        <button class="mob-cfg-go-btn" ${hasEnoughBoosts(s, boostCost) ? '' : 'disabled'} data-action="rush-job" data-plot="${plot.index}">RUSH (<span id="insp-const-rush-cost">${s.devMode ? '∞' : `★ ${boostCost}`}</span>)</button>
       </div>
     `;
   } else if (plot.robotInstall) {
@@ -891,10 +947,10 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
     const remHrs = getRobotInstallRemainingMs(s, plot) / 3_600_000;
     const pct = Math.min(100, Math.round(((ri.totalMs - getRobotInstallRemainingMs(s, plot)) / Math.max(1, ri.totalMs)) * 100));
     secondaryHtml = `
-      <div class="mob-glass-card" style="padding:14px;text-align:center;">
-        <div class="mob-prod-heading" style="margin-bottom:8px;">INSTALLING ROBOTS</div>
-        <div class="progress-track" style="height:10px;margin-bottom:8px;"><div class="progress-fill blue" style="width:${pct}%"></div></div>
-        <div style="font-size:14px;">${fmtRemaining(remHrs)} remaining</div>
+      <div class="mob-glass-card mob-insp-active-card">
+        <div class="mob-prod-heading">INSTALLING ROBOTS</div>
+        <div class="progress-track mob-insp-track"><div class="progress-fill blue" id="insp-robot-install-bar" style="width:${pct}%"></div></div>
+        <div class="mob-insp-eta-line"><span id="insp-robot-install-eta">${fmtRemaining(remHrs)}</span> remaining</div>
       </div>
     `;
   } else if (plot.production) {
@@ -904,14 +960,14 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
     const remHrs = Math.max(0, ((ord.batchesTotal - ord.batchesDone) * ord.hoursPerBatch - ord.hoursElapsed) / Math.max(0.1, effSpeed));
     const boostCost = Math.max(1, Math.ceil(remHrs * 1.5));
     secondaryHtml = `
-      <div class="mob-glass-card" style="padding:14px;text-align:center;">
-        <div class="mob-prod-heading" style="margin-bottom:8px;">PRODUCING ${(RESOURCES[ord.outputId]?.name ?? ord.outputId).toUpperCase()}</div>
-        <img src="${getItemArtworkUrl(ord.outputId)}" alt="${ord.outputId}" style="width:74px;height:74px;object-fit:contain;margin:0 auto 8px;display:block;" />
-        <div class="progress-track" style="height:10px;margin-bottom:8px;"><div class="progress-fill" id="insp-prod-bar" style="width:${pct}%"></div></div>
-        <div style="font-size:14px;margin-bottom:10px;">Remaining: <strong id="insp-prod-eta">${fmtRemaining(remHrs)}</strong> · ${pct}%</div>
-        <div style="display:flex;justify-content:center;gap:8px;">
-          <button class="mob-cfg-go-btn" style="min-width:120px;" ${hasEnoughBoosts(s, boostCost) ? '' : 'disabled'} data-action="rush-job" data-plot="${plot.index}">RUSH (${s.devMode ? '∞' : `★ ${boostCost}`})</button>
-          <button class="mob-time-btn" style="padding:0 14px;" data-action="cancel-prod" data-plot="${plot.index}">Cancel</button>
+      <div class="mob-glass-card mob-insp-active-card">
+        <div class="mob-prod-heading">PRODUCING ${(RESOURCES[ord.outputId]?.name ?? ord.outputId).toUpperCase()}</div>
+        <img class="mob-insp-active-art" src="${getItemArtworkUrl(ord.outputId)}" alt="${ord.outputId}" />
+        <div class="progress-track mob-insp-track"><div class="progress-fill" id="insp-prod-bar" style="width:${pct}%"></div></div>
+        <div class="mob-insp-eta-line">Remaining: <strong id="insp-prod-eta">${fmtRemaining(remHrs)}</strong> · <span id="insp-prod-pct">${pct}%</span></div>
+        <div class="mob-insp-active-actions">
+          <button class="mob-cfg-go-btn mob-insp-rush-btn" ${hasEnoughBoosts(s, boostCost) ? '' : 'disabled'} data-action="rush-job" data-plot="${plot.index}">RUSH (<span id="insp-prod-rush-cost">${s.devMode ? '∞' : `★ ${boostCost}`}</span>)</button>
+          <button class="mob-time-btn mob-insp-cancel-btn" data-action="cancel-prod" data-plot="${plot.index}">Cancel</button>
         </div>
       </div>
     `;
@@ -920,12 +976,12 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
     const total = r.qtyRemaining + r.qtySold;
     const pct = Math.min(100, Math.round((r.qtySold / Math.max(1, total)) * 100));
     secondaryHtml = `
-      <div class="mob-glass-card" style="padding:14px;text-align:center;">
-        <div class="mob-prod-heading" style="margin-bottom:8px;">SELLING ${(RESOURCES[r.itemId]?.name ?? r.itemId).toUpperCase()}</div>
-        <img src="${getItemArtworkUrl(r.itemId)}" alt="${r.itemId}" style="width:74px;height:74px;object-fit:contain;margin:0 auto 8px;display:block;" />
-        <div class="progress-track" style="height:10px;margin-bottom:8px;"><div class="progress-fill amber" id="insp-retail-bar" style="width:${pct}%"></div></div>
-        <div style="font-size:14px;margin-bottom:10px;">Sold <strong id="insp-retail-sold">${r.qtySold} / ${total}</strong> · ${fmtMoney(r.unitPrice)}/u</div>
-        <button class="mob-time-btn" style="padding:0 18px;" data-action="cancel-retail" data-plot="${plot.index}">Recall Stock</button>
+      <div class="mob-glass-card mob-insp-active-card">
+        <div class="mob-prod-heading">SELLING ${(RESOURCES[r.itemId]?.name ?? r.itemId).toUpperCase()}</div>
+        <img class="mob-insp-active-art" src="${getItemArtworkUrl(r.itemId)}" alt="${r.itemId}" />
+        <div class="progress-track mob-insp-track"><div class="progress-fill amber" id="insp-retail-bar" style="width:${pct}%"></div></div>
+        <div class="mob-insp-eta-line">Sold <strong id="insp-retail-sold">${r.qtySold} / ${total}</strong> · ${fmtMoney(r.unitPrice)}/u</div>
+        <button class="mob-time-btn mob-insp-cancel-btn" data-action="cancel-retail" data-plot="${plot.index}">Recall Stock</button>
       </div>
     `;
   } else if (RECREATION_BUILDINGS.has(plot.buildingType)) {
