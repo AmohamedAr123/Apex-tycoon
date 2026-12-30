@@ -60,6 +60,7 @@ import {
   hireApprentice,
   hireExecutive,
   hydrateState,
+  installRobots,
   issueBond,
   listBuildingForAuction,
   marketBuy,
@@ -74,6 +75,7 @@ import {
   reconstructRestaurantStyle,
   refreshCandidates,
   rejectSalesOfficeOrder,
+  removeRobots,
   renameBuilding,
   reorderPlot,
   resendContractTemplate,
@@ -600,6 +602,11 @@ document.addEventListener('click', (e) => {
       const plotIndex = Number(target.dataset.plot);
       const plot = state.plots[plotIndex];
       if (plot?.buildingType) {
+        if (plot.robotsInstalled || plot.hasRobots || plot.robotInstall) {
+          playSfx('error');
+          pushToast('Cannot upgrade while robots are installed. Remove robots first (50% returned as Q0).', 'warn');
+          break;
+        }
         draft.modal = {
           kind: 'construction',
           plotIndex,
@@ -678,6 +685,22 @@ document.addEventListener('click', (e) => {
           draft.modal = null;
           persistActiveSave();
         }
+      }
+      break;
+    }
+    case 'install-robots': {
+      const plot = Number(target.dataset.plot);
+      const qRaw = target.dataset.quality;
+      const q = qRaw !== undefined ? Number(qRaw) : draft.robotQuality;
+      if (installRobots(state, plot, Number.isFinite(q) ? q : undefined, simCallbacks)) {
+        persistActiveSave();
+      }
+      break;
+    }
+    case 'remove-robots': {
+      const plot = Number(target.dataset.plot);
+      if (removeRobots(state, plot, simCallbacks)) {
+        persistActiveSave();
       }
       break;
     }
@@ -2055,6 +2078,13 @@ document.addEventListener('click', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target as HTMLInputElement | HTMLSelectElement | null;
   if (!el) return;
+  if (el.dataset.robotQualitySelect) {
+    const q = Math.max(0, Math.min(12, Math.floor(Number(el.value) || 0)));
+    draft.robotQuality = q;
+    playSfx('click');
+    renderAll(true);
+    return;
+  }
   if (el.dataset.aiSetting) {
     const k = el.dataset.aiSetting;
     if (k === 'plannerModel') {

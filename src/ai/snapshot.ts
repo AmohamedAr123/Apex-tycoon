@@ -17,6 +17,8 @@ import {
   getCompanyValue,
   getConstructionBreakdown,
   getMaxQueueHours,
+  getMinRobotQuality,
+  getRequiredRobotsCount,
   getSpotPrice,
   getTransportCost,
 } from '../sim/engine';
@@ -111,6 +113,10 @@ export interface PlotInstanceView {
   abundancePct?: number;
   hasRobots: boolean;
   robotsInstalled?: boolean;
+  robotsRequired?: number;
+  minRobotQ?: number;
+  robotsCount?: number;
+  robotsQuality?: number;
   effectiveSpeedMult?: number;
   effectiveWagePerHr?: number;
   upgradeCost?: number;
@@ -550,9 +556,11 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
     const effectiveWagePerHr = round2(getAiEffectiveHourlyWage(company, p));
     totalHourlyWageIfAllActive = round2(totalHourlyWageIfAllActive + effectiveWagePerHr);
 
+    const robotsRequired = def.eligibleForRobots ? getRequiredRobotsCount(p.buildingType, Math.max(1, p.level)) : undefined;
+    const minRobotQ = def.eligibleForRobots ? getMinRobotQuality(Math.max(1, p.level)) : undefined;
     const robotsCost =
-      def.eligibleForRobots && !p.robotsInstalled && !p.hasRobots
-        ? Math.max(BASE_ROBOT_COST, Math.round(BASE_ROBOT_COST * Math.max(1, p.level)))
+      def.eligibleForRobots && !p.robotsInstalled && !p.hasRobots && !p.robotInstall && robotsRequired !== undefined && minRobotQ !== undefined
+        ? Math.round(robotsRequired * getSpotPrice(s, 'robots', minRobotQ))
         : undefined;
 
     let queueHoursUsed = 0;
@@ -706,6 +714,10 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
       upgradeCashGap,
     };
     if (p.robotsInstalled) view.robotsInstalled = true;
+    if (robotsRequired !== undefined) view.robotsRequired = robotsRequired;
+    if (minRobotQ !== undefined) view.minRobotQ = minRobotQ;
+    if (typeof p.robotsCount === 'number' && p.robotsCount > 0) view.robotsCount = p.robotsCount;
+    if (typeof p.robotsQuality === 'number') view.robotsQuality = p.robotsQuality;
     if (typeof p.abundance === 'number') view.abundancePct = Math.round(p.abundance * 100);
     if (robotsCost !== undefined) {
       view.robotsCost = robotsCost;
@@ -1277,7 +1289,7 @@ export function buildUnifiedCompactSnapshot(
 
   // Header-first tuple arrays (TASK-08)
   const plots: unknown[] = [
-    'i,bldg,lv,r,state,runItem,hrsLeft,qLen,qHrs,qk,qSlots',
+    'i,bldg,lv,r,state,runItem,hrsLeft,qLen,qHrs,qk,qSlots,rob',
     ...full.plots.map((p) => [
       p.index,
       p.buildingType,
@@ -1290,6 +1302,7 @@ export function buildUnifiedCompactSnapshot(
       round2(p.queueHoursUsed),
       p.quoteKey ?? '',
       p.qSlots ?? [],
+      p.robotsRequired !== undefined ? [p.robotsRequired, p.minRobotQ ?? 0, p.robotsCount ?? 0] : '',
     ]),
   ];
 
@@ -1482,8 +1495,10 @@ export function buildUnifiedCompactSnapshot(
     const paybackH = gainProfHr > 0.01 ? round2(costUsd / gainProfHr) : 0;
     const idle = !p.construction && !p.production && !p.retail ? 1 : 0;
     const afford = company.cash >= costUsd ? 1 : 0;
-    const eligibleRob = Boolean(def.eligibleForRobots && !p.robotsInstalled && !p.hasRobots);
-    const robCost = eligibleRob ? Math.max(BASE_ROBOT_COST, Math.round(BASE_ROBOT_COST * lv)) : 0;
+    const eligibleRob = Boolean(def.eligibleForRobots && !p.robotsInstalled && !p.hasRobots && !p.robotInstall);
+    const reqRobQty = eligibleRob ? getRequiredRobotsCount(p.buildingType, lv) : 0;
+    const reqRobMinQ = eligibleRob ? getMinRobotQuality(lv) : 0;
+    const robCost = eligibleRob ? Math.round(reqRobQty * getSpotPrice(s, 'robots', reqRobMinQ)) : 0;
     const robSaveHr = eligibleRob ? wageHr * 0.03 : 0;
     const robPaybackH = eligibleRob && robSaveHr > 0.01 ? round2(robCost / robSaveHr) : 0;
 

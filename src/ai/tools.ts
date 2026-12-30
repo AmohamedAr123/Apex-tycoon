@@ -28,7 +28,10 @@ import {
   getAiPlotQueuedHours,
   getConstructionBreakdown,
   getMaxQueueHours,
+  getMinRobotQuality,
   getQualityOrderBook,
+  getRequiredRobotsCount,
+  getRobotInstallDurationMs,
   getSpotPrice,
   getTransportCost,
   incrementOfflineAiActionCount,
@@ -142,17 +145,21 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'install_robots',
-    description: 'Install robots (-3% wage).',
-    parameters: { type: 'object', properties: { plotIndex: { type: 'number' } }, required: ['plotIndex'] },
+    description: 'Install Q>=floor(lv/4) robots from warehouse (-3% wage, install downtime).',
+    parameters: {
+      type: 'object',
+      properties: { plotIndex: { type: 'number' }, quality: { type: 'number' } },
+      required: ['plotIndex'],
+    },
   },
   {
     type: 'function',
-    name: 'toggle_robots',
-    description: 'Toggle plot robots.',
+    name: 'remove_robots',
+    description: 'Remove robots (50% Q0 refund). Required before upgrade.',
     parameters: {
       type: 'object',
-      properties: { plotIndex: { type: 'number' }, enabled: { type: 'boolean' } },
-      required: ['plotIndex', 'enabled'],
+      properties: { plotIndex: { type: 'number' } },
+      required: ['plotIndex'],
     },
   },
   {
@@ -486,7 +493,7 @@ export const AI_TOOL_CATEGORIES: Record<string, string> = {
   construct_building: 'Building & Plots',
   upgrade_building: 'Building & Plots',
   install_robots: 'Building & Plots',
-  toggle_robots: 'Building & Plots',
+  remove_robots: 'Building & Plots',
   scrap_building: 'Building & Plots',
   lookup_building_library: 'Strategy & Library',
   start_production: 'Production',
@@ -589,7 +596,10 @@ export function executeAiTool(
       const plotIndex = Math.floor(num('plotIndex', -1));
       const plot = company.plots[plotIndex];
       if (!plot || !plot.buildingType) return { ok: false, reason: 'Empty plot.' };
-      if (plot.construction || plot.production || plot.retail) return { ok: false, reason: 'Building is busy.' };
+      if (plot.robotsInstalled || plot.hasRobots || plot.robotInstall) {
+        return { ok: false, reason: 'Remove installed robots first using remove_robots.' };
+      }
+      if (plot.construction || plot.robotInstall || plot.production || plot.retail) return { ok: false, reason: 'Building is busy.' };
       const def = BUILDINGS[plot.buildingType];
       const nextLv = plot.level + 1;
       if (def.maxLevel && nextLv > def.maxLevel) {
@@ -620,33 +630,94 @@ export function executeAiTool(
       if (!plot || !plot.buildingType) return { ok: false, reason: 'Empty plot.' };
       const def = BUILDINGS[plot.buildingType];
       if (!def?.eligibleForRobots) return { ok: false, reason: 'Robots allowed on production buildings only.' };
+      if (plot.construction || plot.production || plot.retail || plot.robotInstall) {
+        return { ok: false, reason: 'Building must be idle to install robots.' };
+      }
       if (plot.robotsInstalled || plot.hasRobots) return { ok: false, reason: 'Robots already installed.' };
-      const cost = Math.max(BASE_ROBOT_COST, Math.round(BASE_ROBOT_COST * Math.max(1, plot.level)));
-      if (company.cash < cost) return { ok: false, reason: `Need $${cost.toLocaleString()} cash for robots.` };
-      company.cash = round2(company.cash - cost);
+      const qty = getRequiredRobotsCount(plot.buildingType, plot.level);
+      const minQ = getMinRobotQuality(plot.level);
+      const reqQ = typeof args.quality === 'number' && Number.isFinite(args.quality) ? Math.floor(args.quality) : undefined;
+      let chosenQ: number | undefined;
+      if (reqQ !== undefined) {
+        if (reqQ < minQ) {
+          return { ok: false, reason: `Lv.${plot.level} ${def.name} requires at least Q${minQ} Robots (cannot install Q${reqQ}).` };
+        }
+        const have = Math.floor(getStock(company, 'robots', reqQ, true));
+        if (have < qty) {
+          return { ok: false, reason: `Need ${qty}x Q${reqQ} Robots in warehouse (have ${have}). Buy on exchange first; no cash buyout.` };
+        }
+        chosenQ = reqQ;
+      } else {
+        const match = company.inventory
+          .filter((l) => l.itemId === 'robots' && !l.isBlocked && l.quality >= minQ && Math.floor(l.qty) >= qty)
+          .sort((a, b) => a.quality - b.quality)[0];
+        if (!match) {
+          return { ok: false, reason: `Need ${qty}x Q${minQ}+ Robots in a single warehouse stack. Buy on exchange first; no cash buyout.` };
+        }
+        chosenQ = match.quality;
+      }
+      const lotIdx = company.inventory.findIndex((l) => l.itemId === 'robots' && l.quality === chosenQ && !l.isBlocked);
+      if (lotIdx < 0 || Math.floor(company.inventory[lotIdx].qty) < qty) {
+        return { ok: false, reason: `Need ${qty}x Q${chosenQ} Robots in warehouse.` };
+      }
+      company.inventory[lotIdx].qty = round2(company.inventory[lotIdx].qty - qty);
+      if (company.inventory[lotIdx].qty <= 0.001) company.inventory.splice(lotIdx, 1);
+
+      const totalMs = getRobotInstallDurationMs(plot.buildingType, plot.level);
+      const endsAt = s.totalHours * 3_600_000 + totalMs;
       plot.robotsInstalled = true;
-      plot.hasRobots = true;
+      plot.hasRobots = false;
+      plot.robotsCount = qty;
+      plot.robotsQuality = chosenQ;
+      plot.robotInstall = { endsAt, totalMs, count: qty, quality: chosenQ };
       incrementOfflineAiActionCount();
-      return { ok: true, summary: `Installed robots on ${def.shortName} Lv.${plot.level}.` };
+      return {
+        ok: true,
+        summary: `Installing ${qty}x Q${chosenQ} Robots on ${def.shortName} Lv.${plot.level} (${round2(totalMs / 3_600_000)}h downtime, then -3% wage).`,
+      };
+    }
+
+    case 'remove_robots': {
+      const plotIndex = Math.floor(num('plotIndex', -1));
+      const plot = company.plots[plotIndex];
+      if (!plot || !plot.buildingType) return { ok: false, reason: 'Empty plot.' };
+      if (!plot.robotsInstalled && !plot.hasRobots && !plot.robotInstall) {
+        return { ok: false, reason: 'No robots installed on this plot.' };
+      }
+      if (plot.production || plot.construction) {
+        return { ok: false, reason: 'Building is busy with active production or construction.' };
+      }
+      const count =
+        typeof plot.robotsCount === 'number' && plot.robotsCount > 0
+          ? plot.robotsCount
+          : plot.robotInstall?.count ?? getRequiredRobotsCount(plot.buildingType, plot.level);
+      const refund = Math.floor(count * 0.5);
+      if (refund > 0) {
+        addStock(company, 'robots', 0, refund, RESOURCES.robots?.basePrice ?? BASE_ROBOT_COST);
+      }
+      plot.hasRobots = false;
+      plot.robotsInstalled = false;
+      plot.robotsCount = 0;
+      plot.robotsQuality = undefined;
+      plot.robotInstall = null;
+      incrementOfflineAiActionCount();
+      return { ok: true, summary: `Removed robots. Returned ${refund}x Q0 Robots to warehouse.` };
     }
 
     case 'toggle_robots': {
-      const plotIndex = Math.floor(num('plotIndex', -1));
-      const enabled = Boolean(args.enabled);
-      const plot = company.plots[plotIndex];
-      if (!plot || !plot.buildingType) return { ok: false, reason: 'Empty plot.' };
-      if (!plot.robotsInstalled && !plot.hasRobots) {
-        return { ok: false, reason: 'No robots installed on this plot. Call install_robots first.' };
-      }
-      plot.robotsInstalled = true;
-      plot.hasRobots = enabled;
-      return { ok: true, summary: `${enabled ? 'Enabled' : 'Disabled'} robots on plot #${plotIndex + 1}.` };
+      return {
+        ok: false,
+        reason: 'toggle_robots is deprecated. Use install_robots or remove_robots (refunds 50% as Q0).',
+      };
     }
 
     case 'scrap_building': {
       const plotIndex = Math.floor(num('plotIndex', -1));
       const plot = company.plots[plotIndex];
       if (!plot || !plot.buildingType) return { ok: false, reason: 'Empty plot.' };
+      if (plot.robotsInstalled || plot.hasRobots || plot.robotInstall) {
+        return { ok: false, reason: 'Remove installed robots first using remove_robots.' };
+      }
       if (plot.construction || plot.production || plot.retail) return { ok: false, reason: 'Building is busy.' };
       const def = BUILDINGS[plot.buildingType];
       const cu = Math.max(1, def.constructionUnits ?? 4) * Math.max(1, plot.level);
@@ -668,6 +739,9 @@ export function executeAiTool(
       plot.level = 0;
       plot.hasRobots = false;
       plot.robotsInstalled = false;
+      plot.robotsCount = 0;
+      plot.robotsQuality = undefined;
+      plot.robotInstall = null;
       plot.abundance = null;
       incrementOfflineAiActionCount();
       return { ok: true, summary: `Scrapped ${def.name} for Q0 construction materials.` };
@@ -680,9 +754,11 @@ export function executeAiTool(
       const plot = company.plots[plotIndex];
       const isDryRun = Boolean(args.dryRun ?? false);
       if (!plot || !plot.buildingType) return { ok: false, reason: 'Plot is empty or invalid.' };
-      if (!isDryRun && (plot.construction || plot.production || plot.retail)) {
+      if (!isDryRun && (plot.construction || plot.robotInstall || plot.production || plot.retail)) {
         const busyState = plot.construction
           ? plot.construction.kind
+          : plot.robotInstall
+          ? 'installing robots'
           : plot.production
           ? `producing ${plot.production.outputId}`
           : `retailing ${plot.retail?.itemId}`;

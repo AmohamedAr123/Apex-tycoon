@@ -2601,6 +2601,37 @@ export function buildCatalogData(): {
   }
 
   // Build BUILDINGS dictionary
+  // Verified Sim Companies robots/level values where known; others scaled proportionally to hourly base wage
+  const ROBOTS_PER_LEVEL: Record<string, number> = {
+    forest_nursery: 1,
+    farm: 1,
+    ranch: 3,
+    fashion_factory: 3,
+    beverage_factory: 9,
+    mine: 11,
+    quarry: 11,
+    shipping_depot: 13,
+    reservoir: 15,
+    general_contractor: 15,
+    mill: 17,
+    concrete_plant: 17,
+    electronics_factory: 17,
+    food_processing_plant: 17,
+    factory: 19,
+    power_plant: 19,
+    slaughterhouse: 19,
+    bakery: 22,
+    car_factory: 22,
+    construction_factory: 24,
+    refinery: 24,
+    oil_rig: 26,
+    aerospace_factory: 30,
+    propulsion_factory: 32,
+    catering: 34,
+    aerospace_electronics: 38,
+    hangar: 40,
+    vertical_integration_facility: 40,
+  };
   const abundanceBuildingIds = new Set(['mine', 'oil_rig', 'quarry']);
   const buildings: Record<string, BuildingDef> = {};
   for (const b of RAW_BUILDINGS) {
@@ -2611,6 +2642,9 @@ export function buildCatalogData(): {
     const isRetail = b.category === 'Sales' || b.category === 'Seasonal';
     const hasAbundance = abundanceBuildingIds.has(b.id);
     const eligibleForRobots = b.category === 'Production';
+    const robotsPerLevel = eligibleForRobots
+      ? ROBOTS_PER_LEVEL[b.id] ?? Math.max(1, Math.round((Math.max(80, b.wagePerHr || 103.5) - 80) / 17.5))
+      : undefined;
     const salaryModifier = b.wagePerHr > 0 ? Math.round((b.wagePerHr / 345) * 100) / 100 : 0;
     buildings[b.id] = {
       type: b.id,
@@ -2635,6 +2669,7 @@ export function buildCatalogData(): {
       notes: b.notes,
       hasAbundance,
       eligibleForRobots,
+      robotsPerLevel,
       salaryModifier,
     };
   }

@@ -103,7 +103,12 @@ import {
   getRecreationSpeedBonus,
   getRetailMarginBonus,
   getRetailSpeedMult,
+  getInstalledRobotsRefundOnRemove,
+  getMinRobotQuality,
+  getRequiredRobotsCount,
   getRobotInstallCost,
+  getRobotInstallDurationMs,
+  getRobotInstallRemainingMs,
   getSpotPrice,
   getStockQty,
   getTotalBuildingLevels,
@@ -152,6 +157,7 @@ export interface UiDraft {
   prodQuality: number;
   prodInputMode: 'qty' | 'hours' | 'units';
   prodSmartInput: string;
+  robotQuality?: number;
   retailItemKey: string;
   retailQty: number;
   retailPrice: number;
@@ -877,8 +883,14 @@ function computeInspectorKey(s: GameState, plotIndex: number, draft: UiDraft): s
     return `const:${plotIndex}:${plot.buildingType}:${plot.construction.kind}:${plot.construction.targetLevel}:${hasEnoughBoosts(s, 1) ? 1 : 0}:${devFlag}:${draft.showBuildingMore ? 1 : 0}`;
   }
   const def = BUILDINGS[plot.buildingType];
+  const robotsSig = def?.eligibleForRobots
+    ? `r:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${plot.robotsCount ?? 0}:${plot.robotsQuality ?? -1}:${plot.robotInstall ? 1 : 0}:${draft.robotQuality ?? -1}:${s.inventory
+        .filter((l) => l.itemId === 'robots' && !l.isBlocked && l.qty > 0)
+        .map((l) => `${l.quality}=${Math.floor(l.qty)}`)
+        .join('.')}`
+    : '';
   if (plot.production) {
-    return `prod:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${plot.production.recipeId}:${plot.production.quality}:${plot.production.batchesTotal}:${(plot.productionQueue ?? []).length}:${draft.showQueueFormWhileBusy ? 1 : 0}:${draft.prodSmartInput}:${draft.selectedRecipeId ?? ''}:${devFlag}:${draft.showBuildingMore ? 1 : 0}`;
+    return `prod:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${robotsSig}:${plot.production.recipeId}:${plot.production.quality}:${plot.production.batchesTotal}:${(plot.productionQueue ?? []).length}:${draft.showQueueFormWhileBusy ? 1 : 0}:${draft.prodSmartInput}:${draft.selectedRecipeId ?? ''}:${devFlag}:${draft.showBuildingMore ? 1 : 0}`;
   }
   if (plot.retail) {
     return `retail:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.retail.itemId}:${plot.retail.quality}:${plot.retail.unitPrice}:${draft.showBuildingMore ? 1 : 0}`;
@@ -896,7 +908,7 @@ function computeInspectorKey(s: GameState, plotIndex: number, draft: UiDraft): s
     .flatMap((r) => r.inputs.map((i) => `${i.itemId}:${Math.floor(getStockQty(s, i.itemId, reqInputQ))}`))
     .join(',');
   const soSig = plot.salesOffice ? `${plot.salesOffice.searching ? 1 : 0}:${plot.salesOffice.orders.length}:${devFlag}` : '';
-  return `idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${plot.hasRobots ? 1 : 0}:${plot.robotsInstalled ? 1 : 0}:${draft.prodSmartInput}:${draft.prodQuality}:${draft.selectedRecipeId ?? ''}:${draft.showBuildingMore ? 1 : 0}:${s.economyPhase}:${devFlag}:${Math.floor(s.cash / 50)}:${invSig}:${soSig}`;
+  return `idle:${plotIndex}:${plot.buildingType}:${plot.level}:${plot.customName ?? ''}:${robotsSig}:${draft.prodSmartInput}:${draft.prodQuality}:${draft.selectedRecipeId ?? ''}:${draft.showBuildingMore ? 1 : 0}:${s.economyPhase}:${devFlag}:${Math.floor(s.cash / 50)}:${invSig}:${soSig}`;
 }
 
 function renderMapTabShell(s: GameState, draft: UiDraft): string {
@@ -993,6 +1005,15 @@ function updateMapTabInPlace(el: HTMLElement, s: GameState, draft: UiDraft): voi
     return;
   }
 
+  if (selectedPlot.robotInstall) {
+    const ri = selectedPlot.robotInstall;
+    const remMs = getRobotInstallRemainingMs(s, selectedPlot);
+    const pct = Math.min(100, Math.max(0, Math.round(((ri.totalMs - remMs) / Math.max(1, ri.totalMs)) * 100)));
+    const bar = inspectorEl.querySelector('#insp-robot-install-bar') as HTMLElement | null;
+    const eta = inspectorEl.querySelector('#insp-robot-install-eta');
+    if (bar) bar.style.width = `${pct}%`;
+    if (eta) eta.textContent = fmtRemainingHrs(remMs / 3_600_000);
+  }
   if (selectedPlot.construction) {
     const cj = selectedPlot.construction;
     const pct = Math.min(100, Math.round((cj.hoursElapsed / Math.max(0.01, cj.hoursTotal)) * 100));
@@ -1113,13 +1134,121 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
   const workerCount = Math.max(10, Math.round((def.wagePerHr ?? 104) * plot.level));
   const status: string = plot.construction
     ? plot.construction.kind
+    : plot.robotInstall
+    ? 'installing robots'
     : plot.production
     ? 'producing'
     : plot.retail
     ? 'selling'
     : 'idle';
   const robotCost = getRobotInstallCost(plot);
-  const isBusy = Boolean(plot.construction || plot.production || plot.retail);
+  const hasInstalledRobots = Boolean(plot.robotsInstalled || plot.hasRobots || plot.robotInstall);
+  const isBusy = Boolean(plot.construction || plot.robotInstall || plot.production || plot.retail);
+  const upgradeBlockedByRobots = hasInstalledRobots && !plot.construction;
+  const upgradeDisabled = isBusy || upgradeBlockedByRobots;
+  const upgradeTitle = upgradeBlockedByRobots ? 'Remove robots before upgrading' : 'Upgrade Building';
+
+  const robotsPanelHtml = (() => {
+    if (!def.eligibleForRobots) return '';
+    const reqQty = getRequiredRobotsCount(def.type, plot.level);
+    const minQ = getMinRobotQuality(plot.level);
+    const installHrs = getRobotInstallDurationMs(def.type, plot.level) / 3_600_000;
+
+    if (plot.robotInstall) {
+      const ri = plot.robotInstall;
+      const remMs = getRobotInstallRemainingMs(s, plot);
+      const pct = Math.min(100, Math.max(0, Math.round(((ri.totalMs - remMs) / Math.max(1, ri.totalMs)) * 100)));
+      const refund = Math.floor(ri.count * 0.5);
+      return `
+        <div class="sub-card highlight" style="margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+            <strong>🤖 Installing Robots (${ri.count}× Q${ri.quality})</strong>
+            <span class="mono muted" id="insp-robot-install-eta">${fmtRemainingHrs(remMs / 3_600_000)}</span>
+          </div>
+          <div class="progress-track" style="height:8px;margin-top:4px;"><div class="progress-fill blue" id="insp-robot-install-bar" style="width:${pct}%"></div></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px;">
+            <span class="muted" style="font-size:11px;">Completes to −3% wage cost</span>
+            <button class="btn btn-xs btn-danger" ${plot.production || plot.construction ? 'disabled' : ''} data-action="remove-robots" data-plot="${plotIndex}" title="Returns ${refund}× Q0 Robots">Cancel (${refund}× Q0)</button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (plot.robotsInstalled || plot.hasRobots) {
+      const count = plot.robotsCount && plot.robotsCount > 0 ? plot.robotsCount : reqQty;
+      const installedQ = typeof plot.robotsQuality === 'number' ? plot.robotsQuality : minQ;
+      const refund = getInstalledRobotsRefundOnRemove({ ...plot, robotsCount: count });
+      return `
+        <div class="sub-card" style="margin-top:8px;border-color:rgba(91,192,222,0.45);background:rgba(60,140,182,0.08);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div style="font-size:12px;">
+              <strong>🤖 Robots Installed (${count}× Q${installedQ}, -3% wage)</strong>
+              <div class="muted" style="font-size:11px;">Remove robots before upgrading or scrapping.</div>
+            </div>
+            <button class="btn btn-xs btn-danger" ${plot.production || plot.construction ? 'disabled' : ''} data-action="remove-robots" data-plot="${plotIndex}" title="Returns ${refund}× Q0 Robots to warehouse">
+              Remove Robots (Returns ${refund}× Q0 Robots)
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    const qualifyingLots = s.inventory
+      .filter((l) => l.itemId === 'robots' && !l.isBlocked && l.quality >= minQ && Math.floor(l.qty) > 0)
+      .sort((a, b) => a.quality - b.quality);
+    const totalQualifyingStock = qualifyingLots.reduce((sum, l) => sum + Math.floor(l.qty), 0);
+    const qualityChoices = new Set<number>([minQ]);
+    for (const l of qualifyingLots) qualityChoices.add(l.quality);
+    const sortedChoices = Array.from(qualityChoices).sort((a, b) => a - b);
+    const defaultQ =
+      typeof draft.robotQuality === 'number' && draft.robotQuality >= minQ
+        ? draft.robotQuality
+        : qualifyingLots.find((l) => Math.floor(l.qty) >= reqQty)?.quality ?? minQ;
+    const stockAtSelected = Math.floor(
+      s.inventory.find((l) => l.itemId === 'robots' && l.quality === defaultQ && !l.isBlocked)?.qty ?? 0
+    );
+    const canInstall = !isBusy && stockAtSelected >= reqQty;
+    const stockBreakdown =
+      qualifyingLots.length > 0
+        ? qualifyingLots.map((l) => `Q${l.quality}: ${Math.floor(l.qty)}`).join(', ')
+        : '0 in warehouse';
+    const disabledReason = isBusy
+      ? 'Stop active job first'
+      : stockAtSelected < reqQty
+      ? `Need ${reqQty}× Q${defaultQ} Robots`
+      : '';
+
+    return `
+      <div class="sub-card" style="margin-top:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <div style="font-size:12px;">
+            <strong>🤖 Install Robots: ${reqQty}× Q${minQ}+</strong>
+            <span class="muted" style="font-size:11px;"> · −3% wage · ${fmtRemainingHrs(installHrs)} install (Lv.${plot.level + 1} time)</span>
+          </div>
+          <div class="mono" style="font-size:11px;color:${totalQualifyingStock >= reqQty ? 'var(--good)' : 'var(--bad)'};">
+            Stock: ${stockBreakdown}
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;">
+          <label for="insp-robot-quality" class="muted" style="font-size:11px;">Quality:</label>
+          <select id="insp-robot-quality" data-robot-quality-select="1" class="input" style="width:auto;padding:2px 6px;font-size:11px;">
+            ${sortedChoices
+              .map((q) => {
+                const qtyAtQ = Math.floor(
+                  s.inventory.find((l) => l.itemId === 'robots' && l.quality === q && !l.isBlocked)?.qty ?? 0
+                );
+                return `<option value="${q}" ${q === defaultQ ? 'selected' : ''}>Q${q} (${qtyAtQ} owned)</option>`;
+              })
+              .join('')}
+          </select>
+          <button class="btn btn-xs btn-primary" ${canInstall ? '' : 'disabled'} data-action="install-robots" data-plot="${plotIndex}" data-quality="${defaultQ}" title="${disabledReason || `Install ${reqQty}× Q${defaultQ} Robots`}">
+            Install Robots (${reqQty}× Q${defaultQ})
+          </button>
+          <span class="muted" style="font-size:10px;">Est. value ${fmtMoney(robotCost)} · Q${minQ}+ required</span>
+        </div>
+      </div>
+    `;
+  })();
 
   let bodyHtml = '';
   if (plot.construction) {
@@ -1489,10 +1618,10 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         <div style="flex:1;min-width:0;">
           <div class="simco-sq-toolbar">
             <button class="simco-sq-btn" data-action="toggle-building-more" title="More Building Actions">•••</button>
-            <button class="simco-sq-btn" ${isBusy ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}" title="Upgrade Building">↑</button>
+            <button class="simco-sq-btn" ${upgradeDisabled ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}" title="${upgradeTitle}">↑</button>
             <button class="simco-sq-btn" data-action="open-move-modal" data-plot="${plotIndex}" title="Move / Swap Building">⇄</button>
             <button class="simco-sq-btn" data-action="open-rename-modal" data-plot="${plotIndex}" title="Rename Building">✎</button>
-            <button class="simco-sq-btn" ${isBusy ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="Scrap Building">🗑</button>
+            <button class="simco-sq-btn" ${upgradeDisabled ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="${upgradeBlockedByRobots ? 'Remove robots before scrapping' : 'Scrap Building'}">🗑</button>
           </div>
           <button class="wiki-link" style="font-size:12px;" data-action="enc-open-building" data-building="${def.type}">? Encyclopedia</button>
           <div class="simco-bldg-title">${displayName} <span class="status-pill ${status}" style="vertical-align:middle;">${status}</span></div>
@@ -1504,13 +1633,12 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         draft.showBuildingMore
           ? `<div class="simco-more-list">
               <button class="simco-more-row" data-action="toggle-building-more"><span>⚙</span><span>Control / Production</span></button>
-              ${def.eligibleForRobots ? `<button class="simco-more-row" data-action="toggle-robots" data-plot="${plotIndex}"><span>🤖</span><span>${plot.hasRobots ? 'Robots ON (-3% wages)' : plot.robotsInstalled ? 'Enable Robots' : `Install Robots (${fmtMoney(robotCost)})`}</span></button>` : ''}
               <button class="simco-more-row" data-action="open-move-modal" data-plot="${plotIndex}"><span>⇄</span><span>Move / Swap Building</span></button>
               <button class="simco-more-row" data-action="open-rename-modal" data-plot="${plotIndex}"><span>✎</span><span>Rename</span></button>
-              <button class="simco-more-row" ${isBusy ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}"><span>↑</span><span>Upgrade to Level ${plot.level + 1}</span></button>
+              <button class="simco-more-row" ${upgradeDisabled ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}" title="${upgradeTitle}"><span>↑</span><span>Upgrade to Level ${plot.level + 1}${upgradeBlockedByRobots ? ' (Remove robots first)' : ''}</span></button>
               <button class="simco-more-row" ${isBusy || (plot.productionQueue?.length ?? 0) > 0 ? 'disabled' : ''} data-action="open-auction-list-modal" data-plot="${plotIndex}"><span>🔨</span><span>List for Auction</span></button>
               <button class="simco-more-row" data-action="enc-open-building" data-building="${def.type}"><span>?</span><span>Open Encyclopedia</span></button>
-              <button class="simco-more-row danger" ${isBusy ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}"><span>🗑</span><span>Scrap Building</span></button>
+              <button class="simco-more-row danger" ${upgradeDisabled ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="${upgradeBlockedByRobots ? 'Remove robots before scrapping' : 'Scrap Building'}"><span>🗑</span><span>Scrap Building</span></button>
             </div>`
           : ''
       }
@@ -1519,6 +1647,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
         Workers: <strong class="mono">${workerCount.toLocaleString()}</strong> · Admin overhead: <strong class="mono">${getEffectiveAoPct(s).toFixed(1)}%</strong>
         ${typeof plot.abundance === 'number' ? `<br/>Abundance: <strong class="mono ${plot.abundance >= 0.85 ? 'pos' : plot.abundance < 0.45 ? 'neg' : 'warn'}">${(plot.abundance * 100).toFixed(1)}%</strong>` : ''}
       </div>
+      ${robotsPanelHtml}
       ${s.settings?.map?.inspectorMicroViews !== false ? `
         <div style="margin-top:6px;padding:6px 8px;border-radius:5px;border:1px solid var(--border);background:var(--well-bg);display:flex;align-items:center;gap:8px;">
           <svg width="86" height="34" viewBox="0 0 86 34" aria-hidden="true">
@@ -1530,7 +1659,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
           </svg>
           <div style="font-size:11px;line-height:1.3;">
             <div style="font-weight:700;">Floor View · ${plot.production ? 'Active Line' : plot.retail ? 'Storefront Open' : 'Standby'}</div>
-            <div class="muted">${plot.hasRobots ? 'Automated line (−3% wages)' : 'Standard crew'} · Tier ${Math.min(6, Math.max(1, Math.ceil(plot.level / 2)))}</div>
+            <div class="muted">${plot.hasRobots ? 'Automated line (−3% wages)' : plot.robotInstall ? 'Installing robots' : 'Standard crew'} · Tier ${Math.min(6, Math.max(1, Math.ceil(plot.level / 2)))}</div>
           </div>
         </div>
       ` : ''}
@@ -3443,7 +3572,11 @@ function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PAR
   const activeItem = prod?.outputId ?? prod?.recipeId ?? ret?.itemId ?? null;
   const itemDef = activeItem ? RESOURCES[activeItem] : undefined;
   const hasRob = Boolean(plot.hasRobots || plot.robotsInstalled);
-  const robotLabel = plot.hasRobots ? 'Robots ON (-3% wages)' : plot.robotsInstalled ? 'Robots Installed (OFF)' : 'No Robots';
+  const robotLabel = plot.hasRobots
+    ? `Robots (${plot.robotsCount ?? getRequiredRobotsCount(plot.buildingType, plot.level)}× Q${plot.robotsQuality ?? getMinRobotQuality(plot.level)}, -3% wages)`
+    : plot.robotInstall
+    ? 'Installing Robots'
+    : 'No Robots';
   const hourlyWage = Math.round(
     AVERAGE_SALARY * (def?.salaryModifier ?? 1) * Math.max(1, plot.level) * (plot.hasRobots ? 0.97 : 1)
   );

@@ -17,6 +17,12 @@ export const RESOURCE_LIST: ResourceDef[] = Object.values(RESOURCES);
 export const BUILDINGS: Record<BuildingType, BuildingDef> = built.buildings;
 export const BUILDING_LIST: BuildingDef[] = Object.values(BUILDINGS);
 
+export function getBuildingRobotsPerLevel(buildingType: BuildingType): number {
+  const def = BUILDINGS[buildingType];
+  if (!def?.eligibleForRobots) return 0;
+  return Math.max(1, Math.round(def.robotsPerLevel ?? 1));
+}
+
 export const PARTNERS: PartnerCompany[] = [
   {
     id: 'verdant',

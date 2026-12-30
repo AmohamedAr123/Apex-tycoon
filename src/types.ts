@@ -80,6 +80,7 @@ export interface BuildingDef {
   notes?: string;
   hasAbundance?: boolean;
   eligibleForRobots?: boolean;
+  robotsPerLevel?: number;
   salaryModifier?: number;
   maxLevel?: number;
 }
@@ -193,6 +194,9 @@ export interface PlotState {
   level: number;
   hasRobots?: boolean;
   robotsInstalled?: boolean;
+  robotsCount?: number;
+  robotsQuality?: number;
+  robotInstall?: { endsAt: number; totalMs: number; count: number; quality: number } | null;
   abundance?: number | null; // 0.10..1.00 for Mine/Quarry/Oil Rig
   construction?: ConstructionJob | null;
   production: ProductionOrder | null;

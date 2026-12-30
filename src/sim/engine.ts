@@ -1106,8 +1106,39 @@ export function getEffectiveHourlyWage(s: GameState, plot: PlotState): number {
   return round2(baseHourly * plot.level * (1 + aoPct / 100) * robotMult);
 }
 
+export function getRequiredRobotsCount(buildingType: BuildingType, level: number): number {
+  const def = BUILDINGS[buildingType];
+  if (!def?.eligibleForRobots) return 0;
+  return Math.max(1, Math.round(def.robotsPerLevel ?? 1)) * Math.max(1, Math.floor(level));
+}
+
+export function getMinRobotQuality(level: number): number {
+  return Math.floor(Math.max(1, Math.floor(level)) / 4);
+}
+
+export function getRobotInstallDurationMs(buildingType: BuildingType, level: number): number {
+  const def = BUILDINGS[buildingType];
+  const l1BuildHrs = Math.max(0.5, def?.buildTimeHrs ?? 2);
+  const targetLevel = Math.max(1, Math.floor(level)) + 1;
+  const mult = targetLevel <= 2 ? 1 : targetLevel - 1;
+  const rawHrs = l1BuildHrs * mult;
+  return Math.round(rawHrs * 3_600_000);
+}
+
+export function getInstalledRobotsRefundOnRemove(plot: PlotState): number {
+  return Math.floor(Math.max(0, plot.robotsCount ?? 0) * 0.5);
+}
+
+export function getRobotInstallRemainingMs(s: GameState, plot: PlotState): number {
+  if (!plot.robotInstall) return 0;
+  return Math.max(0, plot.robotInstall.endsAt - s.totalHours * 3_600_000);
+}
+
 export function getRobotInstallCost(plot: PlotState): number {
-  return Math.round(BASE_ROBOT_COST * Math.max(1, plot.level));
+  if (!plot.buildingType) return Math.round(BASE_ROBOT_COST * Math.max(1, plot.level));
+  const qty = getRequiredRobotsCount(plot.buildingType, plot.level);
+  const unitPrice = RESOURCES.robots?.basePrice ?? BASE_ROBOT_COST;
+  return Math.round(qty * unitPrice);
 }
 
 // ---------- Campus Facility Bonuses (Recreation, Bank, Academy) ----------
@@ -1731,6 +1762,11 @@ export function upgradeBuilding(
 ): boolean {
   const plot = s.plots[plotIndex];
   if (!plot || !plot.buildingType || plot.construction) return false;
+  if (plot.robotsInstalled || plot.hasRobots || plot.robotInstall) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Cannot upgrade while robots are installed. Remove robots first (50% returned as Q0).', 'warn');
+    return false;
+  }
   if (plot.production || plot.retail) {
     cb?.onSfx?.('error');
     cb?.onToast?.('Cancel or finish active production/retail before upgrading this facility.', 'warn');
@@ -1933,6 +1969,11 @@ function completeConstruction(s: GameState, plot: PlotState, cb?: SimCallbacks):
 export function demolishBuilding(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
   const plot = s.plots[plotIndex];
   if (!plot || !plot.buildingType) return false;
+  if (plot.robotsInstalled || plot.hasRobots || plot.robotInstall) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Cannot scrap while robots are installed. Remove robots first (50% returned as Q0).', 'warn');
+    return false;
+  }
   if (plot.construction || plot.production || plot.retail) {
     cb?.onSfx?.('error');
     cb?.onToast?.('Cancel or finish active construction, production, or retail before scrapping.', 'warn');
@@ -1968,6 +2009,9 @@ export function demolishBuilding(s: GameState, plotIndex: number, cb?: SimCallba
   plot.level = 0;
   plot.hasRobots = false;
   plot.robotsInstalled = false;
+  plot.robotsCount = 0;
+  plot.robotsQuality = undefined;
+  plot.robotInstall = null;
   plot.abundance = null;
   plot.construction = null;
   plot.production = null;
@@ -2041,53 +2085,120 @@ export function moveBuilding(
   return true;
 }
 
-export function toggleRobots(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
+export function installRobots(
+  s: GameState,
+  plotIndex: number,
+  selectedQuality?: number,
+  cb?: SimCallbacks
+): boolean {
   const plot = s.plots[plotIndex];
   if (!plot || !plot.buildingType) return false;
   const def = BUILDINGS[plot.buildingType];
   if (!def?.eligibleForRobots) {
+    cb?.onSfx?.('error');
     cb?.onToast?.('Robots can only be installed on production buildings.', 'warn');
     return false;
   }
-  if (plot.robotsInstalled || plot.hasRobots) {
-    plot.robotsInstalled = true;
-    plot.hasRobots = !plot.hasRobots;
-    cb?.onSfx?.('click');
-    cb?.onToast?.(
-      plot.hasRobots
-        ? `Re-enabled installed robots on ${def.shortName} (-3% wage cost, no extra fee).`
-        : `Paused robots on ${def.shortName} (equipment remains installed).`,
-      'info'
-    );
-    return true;
-  }
-
-  // Install physical 'robots' item if owned, otherwise cash buyout
-  const robotsNeed = Math.max(1, plot.level);
-  const robotsOwned = Math.floor(getStockQty(s, 'robots', 0));
-  if (robotsOwned >= robotsNeed) {
-    consumeInventoryAnyQuality(s, 'robots', robotsNeed);
-    plot.robotsInstalled = true;
-    plot.hasRobots = true;
-    cb?.onSfx?.('build');
-    cb?.onToast?.(`Installed ${robotsNeed} warehouse Robots unit(s) on ${def.shortName} (-3% wage cost).`, 'good');
-    return true;
-  }
-
-  const cost = getRobotInstallCost(plot);
-  if (!hasEnoughCash(s, cost)) {
+  if (plot.production || plot.construction || plot.robotInstall || plot.retail) {
     cb?.onSfx?.('error');
-    cb?.onToast?.(`Need ${robotsNeed} Robots in warehouse or $${cost.toLocaleString()} cash to install.`, 'bad');
+    cb?.onToast?.('Facility must be idle (no active production, construction, or robot install) to install robots.', 'warn');
     return false;
   }
-  deductCash(s, cost);
-  s.dailyExpenses = round2(s.dailyExpenses + cost);
-  s.accounting.constructionLoss = round2(s.accounting.constructionLoss + cost);
+  if (plot.robotsInstalled || plot.hasRobots) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Robots are already installed on ${def.shortName}.`, 'warn');
+    return false;
+  }
+
+  const qty = getRequiredRobotsCount(plot.buildingType, plot.level);
+  const minQ = getMinRobotQuality(plot.level);
+  let chosenQ: number | undefined;
+
+  if (typeof selectedQuality === 'number' && Number.isFinite(selectedQuality)) {
+    const q = Math.floor(selectedQuality);
+    if (q < minQ) {
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Lv.${plot.level} ${def.shortName} requires at least Q${minQ} Robots (cannot install Q${q}).`, 'bad');
+      return false;
+    }
+    const lot = s.inventory.find((l) => l.itemId === 'robots' && l.quality === q && !l.isBlocked);
+    if (!lot || Math.floor(lot.qty) < qty) {
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Need ${qty}x Q${q} Robots in warehouse (have ${Math.floor(lot?.qty ?? 0)}x Q${q}).`, 'bad');
+      return false;
+    }
+    chosenQ = q;
+  } else {
+    const candidates = s.inventory
+      .filter((l) => l.itemId === 'robots' && !l.isBlocked && l.quality >= minQ && Math.floor(l.qty) >= qty)
+      .sort((a, b) => a.quality - b.quality);
+    if (candidates.length === 0) {
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Need ${qty}x Q${minQ}+ Robots in a single quality stack in warehouse.`, 'bad');
+      return false;
+    }
+    chosenQ = candidates[0].quality;
+  }
+
+  const consumed = consumeInventoryExact(s, 'robots', chosenQ, qty);
+  if (!consumed.ok) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`Need ${qty}x Q${chosenQ} Robots in warehouse.`, 'bad');
+    return false;
+  }
+
+  const totalMs = getRobotInstallDurationMs(plot.buildingType, plot.level);
+  const endsAt = s.totalHours * 3_600_000 + totalMs;
   plot.robotsInstalled = true;
-  plot.hasRobots = true;
+  plot.hasRobots = false;
+  plot.robotsCount = qty;
+  plot.robotsQuality = chosenQ;
+  plot.robotInstall = { endsAt, totalMs, count: qty, quality: chosenQ };
+
+  const durHrs = round2(totalMs / 3_600_000);
   cb?.onSfx?.('build');
-  cb?.onToast?.(`Installed automation robots on ${def.shortName} (-3% wage cost).`, 'good');
+  cb?.onToast?.(`Installing ${qty}x Q${chosenQ} Robots on ${def.shortName} (${durHrs}h downtime, then -3% wage).`, 'info');
   return true;
+}
+
+export function removeRobots(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
+  const plot = s.plots[plotIndex];
+  if (!plot || !plot.buildingType) return false;
+  if (!plot.robotsInstalled && !plot.hasRobots && !plot.robotInstall) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('No robots installed on this facility.', 'warn');
+    return false;
+  }
+  if (plot.production || plot.construction) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.('Cancel or finish active production/construction before removing robots.', 'warn');
+    return false;
+  }
+  const installedCount =
+    typeof plot.robotsCount === 'number' && plot.robotsCount > 0
+      ? plot.robotsCount
+      : plot.robotInstall?.count ?? getRequiredRobotsCount(plot.buildingType, plot.level);
+  const refund = Math.floor(installedCount * 0.5);
+  if (refund > 0) {
+    addInventory(s, 'robots', 0, refund, RESOURCES.robots?.basePrice ?? BASE_ROBOT_COST);
+  }
+  plot.hasRobots = false;
+  plot.robotsInstalled = false;
+  plot.robotsCount = 0;
+  plot.robotsQuality = undefined;
+  plot.robotInstall = null;
+  cb?.onSfx?.('click');
+  cb?.onToast?.(`Removed robots. Returned ${refund}x Q0 Robots to warehouse.`, 'info');
+  return true;
+}
+
+export function toggleRobots(s: GameState, plotIndex: number, cb?: SimCallbacks): boolean {
+  const plot = s.plots[plotIndex];
+  if (!plot || !plot.buildingType) return false;
+  if (plot.robotsInstalled || plot.hasRobots || plot.robotInstall) {
+    return removeRobots(s, plotIndex, cb);
+  }
+  return installRobots(s, plotIndex, undefined, cb);
 }
 
 export function getPlotQueuedHours(s: GameState, plot: PlotState): number {
@@ -2117,7 +2228,7 @@ export function startProduction(
   targetUnitsOverride?: number
 ): boolean {
   const plot = s.plots[plotIndex];
-  if (!plot || !plot.buildingType || plot.construction) return false;
+  if (!plot || !plot.buildingType || plot.construction || plot.robotInstall) return false;
   const def = BUILDINGS[plot.buildingType];
   const recipe = def?.recipes.find((r) => r.id === recipeId);
   if (!recipe) return false;
@@ -3679,12 +3790,25 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
     s.day += 1;
   }
 
-  // 1. Construction & Upgrade Jobs
+  // 1. Construction, Upgrade & Robot Install Jobs
   for (const plot of s.plots) {
-    if (!plot.buildingType || !plot.construction) continue;
-    plot.construction.hoursElapsed += dtHours;
-    if (plot.construction.hoursElapsed >= plot.construction.hoursTotal) {
-      completeConstruction(s, plot, cb);
+    if (!plot.buildingType) continue;
+    if (plot.construction) {
+      plot.construction.hoursElapsed += dtHours;
+      if (plot.construction.hoursElapsed >= plot.construction.hoursTotal) {
+        completeConstruction(s, plot, cb);
+      }
+    }
+    if (plot.robotInstall && s.totalHours * 3_600_000 >= plot.robotInstall.endsAt) {
+      const inst = plot.robotInstall;
+      plot.robotInstall = null;
+      plot.robotsInstalled = true;
+      plot.hasRobots = true;
+      plot.robotsCount = inst.count;
+      plot.robotsQuality = inst.quality;
+      const def = BUILDINGS[plot.buildingType];
+      cb?.onSfx?.('build');
+      cb?.onToast?.(`Robots active on ${def?.shortName ?? plot.buildingType} (${inst.count}x Q${inst.quality}, -3% wage).`, 'good');
     }
   }
 
@@ -4783,6 +4907,9 @@ function settleExpiredAuctionsAndGovOrders(s: GameState, cb?: SimCallbacks): voi
             plot.level = 0;
             plot.hasRobots = false;
             plot.robotsInstalled = false;
+            plot.robotsCount = 0;
+            plot.robotsQuality = undefined;
+            plot.robotInstall = null;
             plot.abundance = null;
             plot.construction = null;
             plot.production = null;
@@ -5387,6 +5514,9 @@ function createInitialAiPlots(partner: (typeof PARTNERS)[number]): PlotState[] {
       level: Math.max(1, bp.level),
       hasRobots: bp.level >= 4 && Boolean(def.eligibleForRobots),
       robotsInstalled: bp.level >= 4 && Boolean(def.eligibleForRobots),
+      robotsCount: bp.level >= 4 && Boolean(def.eligibleForRobots) ? getRequiredRobotsCount(bp.buildingType, Math.max(1, bp.level)) : 0,
+      robotsQuality: bp.level >= 4 && Boolean(def.eligibleForRobots) ? getMinRobotQuality(Math.max(1, bp.level)) : undefined,
+      robotInstall: null,
       abundance: typeof bp.abundancePct === 'number' ? Math.max(0.1, Math.min(1, bp.abundancePct / 100)) : def.hasAbundance ? 0.8 : null,
       construction: null,
       production: null,
@@ -5771,6 +5901,14 @@ export function tickAiCompaniesProgress(s: GameState, dtHours: number, cb?: SimC
           }
           cb?.onAiTrigger?.(company.id, wasUpgrade ? 'UPGRADE_FINISHED' : 'BUILDING_FINISHED', { plotIndex: plot.index });
         }
+      }
+      if (plot.robotInstall && s.totalHours * 3_600_000 >= plot.robotInstall.endsAt) {
+        const inst = plot.robotInstall;
+        plot.robotInstall = null;
+        plot.robotsInstalled = true;
+        plot.hasRobots = true;
+        plot.robotsCount = inst.count;
+        plot.robotsQuality = inst.quality;
       }
       if (plot.production) {
         const ord = plot.production;
@@ -6656,6 +6794,7 @@ export function reorderPlot(s: GameState, fromIndex: number, toIndex: number, cb
   if (fromIndex >= s.unlockedSlots || toIndex >= s.unlockedSlots) return false;
   const swapKeys: Array<keyof PlotState> = [
     'buildingType', 'customName', 'level', 'abundance', 'hasRobots', 'robotsInstalled',
+    'robotsCount', 'robotsQuality', 'robotInstall',
     'seasonalLockedLevel', 'construction', 'production', 'productionQueue', 'retail',
     'salesOffice', 'restaurant', 'recreation',
   ];
@@ -6707,6 +6846,9 @@ export function placeFromRepositionQueue(s: GameState, queueId: string, plotInde
   plot.abundance = item.abundance;
   plot.hasRobots = false;
   plot.robotsInstalled = false;
+  plot.robotsCount = 0;
+  plot.robotsQuality = undefined;
+  plot.robotInstall = null;
   plot.construction = null;
   plot.production = null;
   plot.retail = null;
