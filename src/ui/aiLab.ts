@@ -10,8 +10,7 @@ import {
 import {
   captureCompanyMemorySnapshot,
   computeAiMessageEffect,
-  GEMMA4_COMPACT_SYSTEM_PROMPT,
-  GENERAL_GAME_MECHANICS_PROMPT,
+  UNIFIED_PLANNER_SYSTEM_PROMPT,
 } from '../ai/controller';
 import {
   buildDmRouterInput,
@@ -31,8 +30,7 @@ import {
   AI_TOOL_CATEGORIES,
   AI_TOOL_DECLARATIONS,
   executeAiTool,
-  GEMMA_PLANNER_TOOL_DECLARATIONS,
-  GEMMA_SIMPLE_TOOL_DECLARATIONS,
+  getToolsForIntent,
 } from '../ai/tools';
 import type {
   AiCompanyState,
@@ -41,7 +39,7 @@ import type {
   DecisionAnswer,
   DecisionQuestion,
 } from '../ai/types';
-import { RESOURCES } from '../data/catalog';
+import { BUILDINGS, RESOURCES } from '../data/catalog';
 import { getSpotPrice } from '../sim/engine';
 import type { AiMessageEffect, EconomyPhase, GameState } from '../types';
 
@@ -133,6 +131,8 @@ export interface AiLabRunRecord {
     input: number;
     tools: number;
     total: number;
+    wrap?: number;
+    snapshot?: number;
     followupInput?: number;
   };
   libraryLookup?: {
@@ -417,38 +417,117 @@ function esc(raw: unknown): string {
 }
 
 const SNAPSHOT_SECTION_LABELS: Record<string, string> = {
-  legend: 'Gemma 4 Compact Key Legend',
-  co: 'Company Identity, Cash & Trust (Simple Gemma)',
-  eco: 'Economy Phase & Day (Simple Gemma)',
-  ops: 'Plot Operations Summary (Idle, Busy & Running Jobs)',
-  inv: 'Current Inventory Stock (Compact)',
-  px: 'Key Spot Prices (Compact)',
-  ctrIn: 'Incoming Pending Contracts (Compact)',
-  global: 'Global Economy & Season',
-  company: 'Company Identity, Cash, Debt & Memory',
-  planningSummary: 'Planning Summary (Idle/Empty Plots & Top Recipes)',
-  activeForecast8h: 'Active 8h Forecast (Exact Running Jobs & Profit Ground Truth)',
-  fcst8: 'Active 8h Forecast (Compact)',
-  buildingCatalog: 'Owned Building Catalog (Full Costs, Inputs & Conditional Profit)',
-  bldg: 'Owned Building Catalog (Compact)',
-  idleRunQuotes: 'Deduplicated 2h/4h/6h Pre-Production Quotes (Keyed Once per Idle Type & Level)',
-  idleQ: 'Deduplicated 2h/4h/6h Quotes (Compact)',
-  buildingLibraryAvailable: 'On-Demand Specialty Building Library Index',
-  libIds: 'On-Demand Specialty Building Library IDs',
-  plots: 'Physical Plots (Links to idleRunQuotes via quoteKey When Idle)',
-  inventory: 'Current Inventory Stock',
-  prices: 'Spot Prices (Relevant Neighborhood)',
-  marketOpportunities: 'Market Opportunities',
-  evaluatedContracts: 'Evaluated Incoming Contracts (Win-Win / Fair / Loss)',
-  outgoingContracts: 'Outgoing Contracts Sent by This Company',
-  ctrOut: 'Outgoing Contracts (Compact)',
-  ecosystemPeers: 'Ecosystem Peers (Player & Rival Companies)',
-  peers: 'Ecosystem Peers (Compact)',
-  recentDms: 'Recent Player DMs',
-  olderDmMemory: 'Earlier DM Memory (Before Recent Window)',
-  recentPeerDms: 'Recent Peer DMs',
-  strategicContext: 'Active Strategic Plan & Unlocks',
+  cash: 'Cash Balance ($)',
+  cv: 'Company Value ($)',
+  bv: 'Building Value ($)',
+  debt: 'Active Bond Debt ($)',
+  ao: 'Effective Admin Overhead (%)',
+  maxQ: 'Max Queue Hours Allowed',
+  phase: 'Economy Phase, Speed Mult & Fri 15:00 UTC Countdown',
+  phaseMult: 'Economy Phase Speed Multiplier',
+  ev: 'Active Market Disruption Events',
+  standingOrders: 'Active Standing B2B Orders Summary',
+  inv: 'Inventory Tuples ["id,q,qty,avg", ...]',
+  plots: 'Plot Tuples + Queued 2h Slots (qSlots)',
+  qk: 'Deduplicated Idle Run Quotes (h2/h4/h6)',
+  fc: 'Active Forecast Tuples ["i,item,q,qty,hrsLeft,estProfit", ...]',
+  fcSum: 'Active 8h Forecast Summary (Revenue, Profit, Finishing Outputs)',
+  ctr: 'Incoming Contract Tuples ["id,dir,item,q,qty,price,exchNet,verdict", ...]',
+  ctrOut: 'Outgoing Pending Contracts',
+  dms: 'Recent Player DMs',
+  mem: 'Earlier DM Memory Summary',
+  qPlan: 'Active 24h Daily Queue Summary',
+  lib: 'Unowned Building IDs (On-Demand Lookup)',
+  cat: 'Owned Building Catalog (Tuples)',
+  px: 'Relevant Spot Prices (Rounded)',
+  mod: 'Active Item Speed Modifiers',
+  opp: 'Top Market Opportunities',
+  peers: 'Ecosystem Peers',
+  peerDms: 'Recent Peer DMs',
+  strat: 'Active Strategic Plan & Unlocks',
+  global: 'Global Economy & Season (Legacy)',
+  company: 'Company Identity, Cash, Debt & Memory (Legacy)',
+  planningSummary: 'Planning Summary (Legacy)',
+  activeForecast8h: 'Active 8h Forecast (Legacy)',
+  buildingCatalog: 'Owned Building Catalog (Legacy)',
+  idleRunQuotes: 'Idle Run Quotes (Legacy)',
+  buildingLibraryAvailable: 'Building Library Index (Legacy)',
+  inventory: 'Current Inventory Stock (Legacy)',
+  prices: 'Spot Prices (Legacy)',
+  marketOpportunities: 'Market Opportunities (Legacy)',
+  evaluatedContracts: 'Evaluated Incoming Contracts (Legacy)',
+  outgoingContracts: 'Outgoing Contracts (Legacy)',
+  ecosystemPeers: 'Ecosystem Peers (Legacy)',
+  recentDms: 'Recent Player DMs (Legacy)',
+  olderDmMemory: 'Earlier DM Memory (Legacy)',
+  recentPeerDms: 'Recent Peer DMs (Legacy)',
+  strategicContext: 'Active Strategic Plan (Legacy)',
 };
+
+function renderDailyQueueTimelineHtml(company: AiCompanyState | null): string {
+  if (!company) return '';
+  const prodPlots = company.plots.filter((p) => p.buildingType && (BUILDINGS[p.buildingType]?.recipes.length ?? 0) > 0);
+  if (prodPlots.length === 0) return '';
+  const rows = prodPlots
+    .map((p) => {
+      const def = BUILDINGS[p.buildingType!];
+      const blocks: Array<{ label: string; hrs: number; color: string; title: string }> = [];
+      if (p.production) {
+        const rem = Math.max(0.1, (p.production.batchesTotal - p.production.batchesDone) * p.production.hoursPerBatch - p.production.hoursElapsed);
+        const isOv = p.production.source === 'dm_override';
+        blocks.push({
+          label: `${p.production.outputId} Q${p.production.quality} (${rem.toFixed(1)}h)`,
+          hrs: rem,
+          color: isOv ? '#d97706' : '#16a34a',
+          title: `${isOv ? 'DM Override · ' : ''}Running: ${p.production.outputId} Q${p.production.quality} (${rem.toFixed(1)}h left)`,
+        });
+      }
+      for (const q of p.productionQueue ?? []) {
+        const hrs = Math.max(0.1, q.batchesTotal * q.hoursPerBatch);
+        const isOv = q.source === 'dm_override';
+        const isTent = q.status === 'tentative';
+        const color = isOv ? '#d97706' : isTent ? '#64748b' : '#2563eb';
+        const tag = isOv ? 'DM Override' : isTent ? 'Tentative' : 'Committed';
+        blocks.push({
+          label: `${q.outputId} ${hrs.toFixed(0)}h`,
+          hrs,
+          color,
+          title: `${tag}: ${q.outputId} Q${q.quality} (${hrs.toFixed(1)}h, upfront $${Math.round(q.upfrontWagesPaid ?? 0)})`,
+        });
+      }
+      const totalHrs = blocks.reduce((a, b) => a + b.hrs, 0);
+      const barHtml =
+        blocks.length > 0
+          ? blocks
+              .map((b) => {
+                const pct = Math.max(4, Math.min(100, (b.hrs / 24) * 100));
+                return `<div title="${esc(b.title)}" style="width:${pct.toFixed(1)}%;background:${b.color};color:#fff;font-size:10px;font-weight:700;padding:3px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-right:1px solid rgba(255,255,255,0.28);box-sizing:border-box;">${esc(b.label)}</div>`;
+              })
+              .join('')
+          : `<div style="padding:3px 8px;font-size:11px;color:var(--text-2);">Idle — no 2h blocks queued</div>`;
+      return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;">
+        <div style="width:130px;flex-shrink:0;font-size:12px;">
+          <strong>P${p.index} ${esc(def?.name ?? p.buildingType ?? '')}</strong>
+          <span class="muted mono" style="font-size:10.5px;"> Lv${p.level} · ${totalHrs.toFixed(1)}/24h</span>
+        </div>
+        <div style="flex:1;display:flex;align-items:stretch;min-height:22px;background:var(--well-bg);border:1px solid var(--border);border-radius:4px;overflow:hidden;">${barHtml}</div>
+      </div>`;
+    })
+    .join('');
+
+  return `<div class="panel">
+    <div class="panel-header" style="flex-wrap:wrap;gap:6px;">
+      <div class="panel-title">24h Daily Queue Timeline — ${esc(company.name)}</div>
+      <div style="display:flex;gap:10px;font-size:11px;align-items:center;flex-wrap:wrap;">
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#16a34a;border-radius:2px;display:inline-block;"></span>Running</span>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#2563eb;border-radius:2px;display:inline-block;"></span>Committed</span>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#64748b;border-radius:2px;display:inline-block;"></span>Tentative 2h</span>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#d97706;border-radius:2px;display:inline-block;"></span>DM Override</span>
+      </div>
+    </div>
+    <div style="padding:10px 14px;display:flex;flex-direction:column;gap:4px;">${rows}</div>
+  </div>`;
+}
 
 function renderAllToolsTableHtml(): string {
   const byCategory = new Map<string, Array<(typeof AI_TOOL_DECLARATIONS)[number]>>();
@@ -810,28 +889,31 @@ export function buildLabPromptPreview(s: GameState, lab: AiLabState): LabPromptP
     };
   }
 
+  const hasEmptyPlots = simCompany.plots.some((p) => !p.buildingType);
   const isDm = lab.mode === 'dm' || lab.condition === 'PLAYER_DM_RECEIVED';
   if (isDm) {
     const routerInput = buildDmRouterInput(simState, simCompany, lab.dmMessage);
     const routerQs = buildDmRouterQuestions();
 
     const simpleSnap = buildGemmaSimpleSnapshot(simState, simCompany);
-    const simpleUser = `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nReply honestly in 1-3 sentences via send_dm(targetCompanyId="player", message=...).\nSnapshot: ${JSON.stringify(simpleSnap)}`;
+    const simpleUser = `EV:DM\nDM:"${lab.dmMessage}"\nDATA:${JSON.stringify(simpleSnap)}`;
+    const simpleTools = getToolsForIntent('simple_dm');
     const simpleTotalTok =
       estimateTokens(GEMMA_SIMPLE_SYSTEM_PROMPT) +
       estimateTokens(simpleUser) +
-      (lab.includeTools ? estimateTokens(GEMMA_SIMPLE_TOOL_DECLARATIONS) : 0);
+      (lab.includeTools ? estimateTokens(simpleTools) : 0);
 
-    const complexSnap = buildCompactAiSnapshot(simState, simCompany);
-    const complexUser = `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(complexSnap)}`;
+    const complexSnap = buildCompactAiSnapshotForGemma4(simState, simCompany);
+    const complexUser = `EV:DM_REPLAN\nDM:"${lab.dmMessage}"\nDATA:${JSON.stringify(complexSnap)}`;
+    const complexTools = getToolsForIntent('complex_dm');
     const complexTotalTok =
-      estimateTokens(GENERAL_GAME_MECHANICS_PROMPT) +
+      estimateTokens(UNIFIED_PLANNER_SYSTEM_PROMPT) +
       estimateTokens(complexUser) +
-      (lab.includeTools ? estimateTokens(AI_TOOL_DECLARATIONS) : 0);
+      (lab.includeTools ? estimateTokens(complexTools) : 0);
 
     const showSimple = lab.dmRouteMode === 'force_simple_gemma' || (lab.dmRouteMode === 'auto' && isGemma4Model(effectiveModel));
     return {
-      systemPrompt: showSimple ? GEMMA_SIMPLE_SYSTEM_PROMPT : GENERAL_GAME_MECHANICS_PROMPT,
+      systemPrompt: showSimple ? GEMMA_SIMPLE_SYSTEM_PROMPT : UNIFIED_PLANNER_SYSTEM_PROMPT,
       userPrompt: showSimple ? simpleUser : complexUser,
       routerPreview: {
         input: routerInput,
@@ -840,22 +922,20 @@ export function buildLabPromptPreview(s: GameState, lab: AiLabState): LabPromptP
         complexCompareTokens: complexTotalTok,
       },
       isSimpleGemmaPreview: showSimple,
-      activeTools: showSimple ? GEMMA_SIMPLE_TOOL_DECLARATIONS : AI_TOOL_DECLARATIONS,
+      activeTools: showSimple ? simpleTools : complexTools,
     };
   }
 
   const useGemma4 = isGemma4Model(effectiveModel);
-  const snapshot = useGemma4
-    ? buildCompactAiSnapshotForGemma4(simState, simCompany)
-    : buildCompactAiSnapshot(simState, simCompany);
-  const systemPrompt = useGemma4 ? GEMMA4_COMPACT_SYSTEM_PROMPT : GENERAL_GAME_MECHANICS_PROMPT;
-  const userPrompt = `Events: ${eventName}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches)${useGemma4 ? '' : ', call lookup_building_library ONLY if constructing an unowned building'}, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
+  const snapshot = buildCompactAiSnapshotForGemma4(simState, simCompany);
+  const systemPrompt = UNIFIED_PLANNER_SYSTEM_PROMPT;
+  const userPrompt = `EV:${eventName}\nDATA:${JSON.stringify(snapshot)}`;
 
   return {
     systemPrompt,
     userPrompt,
     isGemma4CompactPreview: useGemma4,
-    activeTools: useGemma4 ? GEMMA_PLANNER_TOOL_DECLARATIONS : AI_TOOL_DECLARATIONS,
+    activeTools: useGemma4 ? getToolsForIntent('pass2') : getToolsForIntent('plan_review', { hasEmptyPlots }),
   };
 }
 
@@ -1079,23 +1159,22 @@ async function runSingleCondition(
   const effectiveModel = lab.preferFallback ? targetFallbackModel : targetPlannerModel;
   const useGemma4 = !isSimpleGemma && isGemma4Model(effectiveModel);
 
+  const hasEmptyPlots = simCompany.plots.some((p) => !p.buildingType);
   const snapshot = isSimpleGemma
     ? buildGemmaSimpleSnapshot(simState, simCompany)
-    : useGemma4
-    ? buildCompactAiSnapshotForGemma4(simState, simCompany)
-    : buildCompactAiSnapshot(simState, simCompany);
+    : buildCompactAiSnapshotForGemma4(simState, simCompany);
 
   const defaultSystem = isSimpleGemma
     ? GEMMA_SIMPLE_SYSTEM_PROMPT
-    : useGemma4
-    ? GEMMA4_COMPACT_SYSTEM_PROMPT
-    : GENERAL_GAME_MECHANICS_PROMPT;
+    : UNIFIED_PLANNER_SYSTEM_PROMPT;
 
-  const defaultUser = isDm
+  const snapStr = JSON.stringify(snapshot);
+  const wrapHeader = isDm
     ? isSimpleGemma
-      ? `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nReply honestly in 1-3 sentences via send_dm(targetCompanyId="player", message=...).\nSnapshot: ${JSON.stringify(snapshot)}`
-      : `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(snapshot)}`
-    : `Events: ${eventName}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches)${useGemma4 ? '' : ', call lookup_building_library ONLY if constructing an unowned building'}, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
+      ? `EV:DM\nDM:"${lab.dmMessage}"\nDATA:`
+      : `EV:DM_REPLAN\nDM:"${lab.dmMessage}"\nDATA:`
+    : `EV:${eventName}\nDATA:`;
+  const defaultUser = `${wrapHeader}${snapStr}`;
 
   const systemInstruction = opts.useCustomPrompt && lab.customSystemPrompt.trim()
     ? lab.customSystemPrompt.trim()
@@ -1105,10 +1184,12 @@ async function runSingleCondition(
     : defaultUser;
 
   const activeToolDecls = isSimpleGemma
-    ? GEMMA_SIMPLE_TOOL_DECLARATIONS
+    ? getToolsForIntent('simple_dm')
+    : isDm
+    ? getToolsForIntent('complex_dm')
     : useGemma4
-    ? GEMMA_PLANNER_TOOL_DECLARATIONS
-    : AI_TOOL_DECLARATIONS;
+    ? getToolsForIntent('pass2')
+    : getToolsForIntent('plan_review', { hasEmptyPlots });
   const toolsPayload = lab.includeTools ? activeToolDecls : undefined;
   const stepThinkingLevel = isSimpleGemma ? 'minimal' : lab.thinkingLevel;
 
@@ -1124,6 +1205,8 @@ async function runSingleCondition(
   if (toolsPayload) reqPayload.tools = toolsPayload;
 
   const sysTok = estimateTokens(systemInstruction);
+  const wrapTok = estimateTokens(wrapHeader);
+  const snapTok = estimateTokens(snapStr);
   const inputTok = estimateTokens(userInput);
   const toolsTok = toolsPayload ? estimateTokens(toolsPayload) : 0;
 
@@ -1216,16 +1299,15 @@ async function runSingleCondition(
         pass1Executed: pass1Summaries,
         lookupResult: { buildings: lookupBuildings, notFound: lookupNotFound },
       };
-      const followupPrompt =
-        `Pass 2 (finish plan — do NOT repeat pass1Executed actions and do NOT call lookup_building_library again).\n` +
-        `Use lookupResult to construct any chosen unowned building(s), fill remaining idle plots for 2–6h, or update_long_term_plan.\n` +
-        `Context: ${JSON.stringify(followupContext)}`;
+      const pass2Sys = 'Pass 2: finish the 1-turn plan using lookupResult. Do not repeat pass1Executed.';
+      const pass2Tools = lab.includeTools ? getToolsForIntent('pass2') : undefined;
+      const followupPrompt = `DATA:${JSON.stringify(followupContext)}`;
       followupInputTok = estimateTokens(followupPrompt);
       const pass2T0 = performance.now();
       const res2 = await callPlannerBrain({
         input: followupPrompt,
-        system_instruction: systemInstruction,
-        tools: toolsPayload,
+        system_instruction: pass2Sys,
+        tools: pass2Tools,
         thinking_level: stepThinkingLevel,
         planner_model: targetPlannerModel,
         fallback_model: targetFallbackModel,
@@ -1236,7 +1318,7 @@ async function runSingleCondition(
         pass: requestBreakdown.length + 1,
         endpoint: '/api/ai/plan',
         model: res2.modelUsed ?? effectiveModel,
-        inputTokens: sysTok + followupInputTok + toolsTok,
+        inputTokens: estimateTokens(pass2Sys) + followupInputTok + (pass2Tools ? estimateTokens(pass2Tools) : 0),
         durationMs: pass2DurationMs,
         purpose: `Building Library Follow-up (${Object.keys(lookupBuildings).length} dossier(s))`,
       });
@@ -1333,6 +1415,8 @@ async function runSingleCondition(
       input: inputTok,
       tools: toolsTok,
       total: step2Tok,
+      wrap: wrapTok,
+      snapshot: snapTok,
       followupInput: followupInputTok > 0 ? followupInputTok : undefined,
     },
     libraryLookup:
@@ -1744,7 +1828,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         <!-- 1. EXACT PROMPT SENT -->
         <div class="wiki-section" style="margin-top:0;">
           <div class="wiki-section-title">
-            <span>1. Exact Prompt Sent to AI${selectedRun.tokens ? ` <span class="mono tiny muted" style="font-weight:500;">(~${selectedRun.tokens.total.toLocaleString()} tokens: sys ${selectedRun.tokens.system.toLocaleString()} · input ${selectedRun.tokens.input.toLocaleString()}${selectedRun.tokens.tools > 0 ? ` · tools ${selectedRun.tokens.tools.toLocaleString()}` : ''}${selectedRun.tokens.followupInput ? ` · pass2 ${selectedRun.tokens.followupInput.toLocaleString()}` : ''})</span>` : ''}</span>
+            <span>1. Exact Prompt Sent to AI${selectedRun.tokens ? ` <span class="mono tiny muted" style="font-weight:500;">(~${selectedRun.tokens.total.toLocaleString()} tok: sys ${selectedRun.tokens.system.toLocaleString()}${selectedRun.tokens.tools > 0 ? ` · tools ${selectedRun.tokens.tools.toLocaleString()}` : ''}${selectedRun.tokens.wrap !== undefined ? ` · wrap ${selectedRun.tokens.wrap.toLocaleString()} · snap ${(selectedRun.tokens.snapshot ?? 0).toLocaleString()}` : ` · input ${selectedRun.tokens.input.toLocaleString()}`}${selectedRun.tokens.followupInput ? ` · pass2 ${selectedRun.tokens.followupInput.toLocaleString()}` : ''})</span>` : ''}</span>
             <button class="btn btn-xs" data-action="ailab-toggle-tools">${lab.showToolsJson ? 'Hide' : 'Show'} Tools JSON (${selectedRunToolCount})</button>
           </div>
           ${
@@ -1933,6 +2017,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         </div>
       </div>
       ${lab.showAllToolsTable ? renderAllToolsTableHtml() : ''}
+      ${renderDailyQueueTimelineHtml(s.aiCompanies?.[lab.partnerId] ?? null)}
 
       <!-- Main Split Layout -->
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 340px), 1fr));gap:12px;align-items:start;">

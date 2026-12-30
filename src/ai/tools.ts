@@ -21,16 +21,21 @@ import {
   getRequiredResearchItem,
 } from '../data/catalog';
 import {
+  AI_MAX_QUEUE_HOURS,
+  AI_MAX_QUEUE_SLOTS,
   fulfillContractSale,
+  getAiEffectiveHourlyWage,
+  getAiPlotQueuedHours,
   getConstructionBreakdown,
   getMaxQueueHours,
   getQualityOrderBook,
   getSpotPrice,
   getTransportCost,
   incrementOfflineAiActionCount,
+  promoteNextAiQueuedProduction,
   rollGaussianAbundance,
 } from '../sim/engine';
-import type { ExecutiveRole, GameState, InventoryLot, ResourceId } from '../types';
+import type { ExecutiveRole, GameState, InventoryLot, ProductionOrder, ReservedProductionInput, ResourceId } from '../types';
 import { computeOwnedInputUsageMap, lookupBuildingLibraryEntries } from './buildingLibrary';
 import type {
   AiCompanyState,
@@ -117,111 +122,122 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'construct_building',
-    description: 'Construct a new building on an empty plot using valid cash/materials rules.',
+    description: 'Build on empty plot.',
     parameters: {
       type: 'object',
-      properties: {
-        plotIndex: { type: 'number' },
-        buildingType: { type: 'string' },
-        buyMissing: { type: 'boolean' },
-      },
+      properties: { plotIndex: { type: 'number' }, buildingType: { type: 'string' }, buyMissing: { type: 'boolean' } },
       required: ['plotIndex', 'buildingType'],
     },
   },
   {
     type: 'function',
     name: 'upgrade_building',
-    description: 'Upgrade an idle building to the next level.',
+    description: 'Upgrade idle plot +1 lv.',
     parameters: {
       type: 'object',
-      properties: {
-        plotIndex: { type: 'number' },
-        buyMissing: { type: 'boolean' },
-      },
+      properties: { plotIndex: { type: 'number' }, buyMissing: { type: 'boolean' } },
       required: ['plotIndex'],
     },
   },
   {
     type: 'function',
     name: 'install_robots',
-    description: 'Install automation robots on an eligible production building (-3% wages).',
-    parameters: {
-      type: 'object',
-      properties: { plotIndex: { type: 'number' } },
-      required: ['plotIndex'],
-    },
+    description: 'Install robots (-3% wage).',
+    parameters: { type: 'object', properties: { plotIndex: { type: 'number' } }, required: ['plotIndex'] },
   },
   {
     type: 'function',
     name: 'toggle_robots',
-    description: 'Enable or disable already-installed automation robots on a production building.',
+    description: 'Toggle plot robots.',
     parameters: {
       type: 'object',
-      properties: {
-        plotIndex: { type: 'number' },
-        enabled: { type: 'boolean' },
-      },
+      properties: { plotIndex: { type: 'number' }, enabled: { type: 'boolean' } },
       required: ['plotIndex', 'enabled'],
     },
   },
   {
     type: 'function',
     name: 'scrap_building',
-    description: 'Demolish an idle building to recover Q0 construction materials.',
-    parameters: {
-      type: 'object',
-      properties: { plotIndex: { type: 'number' } },
-      required: ['plotIndex'],
-    },
+    description: 'Scrap idle plot.',
+    parameters: { type: 'object', properties: { plotIndex: { type: 'number' } }, required: ['plotIndex'] },
   },
   {
     type: 'function',
     name: 'lookup_building_library',
-    description: 'Look up FULL detailed specifications (all recipes, qtyFor2hLv1/4h/6h, wages, build materials, robot cost, retailCatalog) for up to 8 unowned specialty buildings listed in buildingLibraryAvailable. Call ONLY when considering constructing or planning an unowned building type.',
+    description: 'Fetch specs for <=8 unowned lib IDs.',
     parameters: {
       type: 'object',
-      properties: {
-        buildingTypes: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Array of buildingType IDs from buildingLibraryAvailable.buildingTypes (max 8 per call).',
-        },
-      },
+      properties: { buildingTypes: { type: 'array', items: { type: 'string' } } },
       required: ['buildingTypes'],
     },
   },
   {
     type: 'function',
     name: 'start_production',
-    description: 'Start a production order on an IDLE building (plot MUST NOT be producing, retailing, or constructing — cancel first if busy). PREFERRED: pass targetHours (2 to 6, capped to maxQueueHours) to auto-size qty realistically for this plot level. Check exact costs in idleRunQuotes[plot.quoteKey][recipeId].cost2h/cost4h/cost6h FIRST; pass dryRun=true for a quote without spending cash.',
+    description: 'Start run on idle plot (2-6h).',
     parameters: {
       type: 'object',
       properties: {
         plotIndex: { type: 'number' },
         recipeId: { type: 'string' },
-        targetHours: { type: 'number', description: 'Target duration in real hours (2 to 6 recommended, capped to maxQueueHours).' },
-        qty: { type: 'number', description: 'Optional explicit output quantity if targetHours is not provided.' },
+        targetHours: { type: 'number' },
+        qty: { type: 'number' },
         quality: { type: 'number' },
         buyMissing: { type: 'boolean' },
-        dryRun: { type: 'boolean', description: 'If true, returns exact cost/yield quote without modifying state (allowed even on busy plots).' },
+        dryRun: { type: 'boolean' },
       },
       required: ['plotIndex', 'recipeId'],
     },
   },
   {
     type: 'function',
-    name: 'cancel_production',
-    description: 'Cancel active production on a building with 50% partial wage refund.',
+    name: 'set_daily_queue',
+    description: 'Queue <=24h (<=12x2h); 0-1 commit, 2+ tentative.',
     parameters: {
       type: 'object',
-      properties: { plotIndex: { type: 'number' } },
-      required: ['plotIndex'],
+      properties: {
+        horizonHours: { type: 'number' },
+        strategyNote: { type: 'string' },
+        schedules: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              plotIndex: { type: 'number' },
+              mode: { type: 'string' },
+              blocks: { type: 'array', items: { type: 'object' } },
+            },
+          },
+        },
+      },
+      required: ['schedules'],
     },
   },
   {
     type: 'function',
+    name: 'replace_queued_operations',
+    description: 'Swap queued slots from fromQueueIndex.',
+    parameters: {
+      type: 'object',
+      properties: {
+        plotIndex: { type: 'number' },
+        fromQueueIndex: { type: 'number' },
+        source: { type: 'string' },
+        newBlocks: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['plotIndex', 'fromQueueIndex', 'newBlocks'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'cancel_production',
+    description: 'Cancel run (50% refund).',
+    parameters: { type: 'object', properties: { plotIndex: { type: 'number' } }, required: ['plotIndex'] },
+  },
+  {
+    type: 'function',
     name: 'start_retail',
-    description: 'Stock an IDLE eligible retail storefront plot with inventory to sell (must NOT be producing, retailing, or constructing). Set buyMissing=true to purchase missing stock at Exchange spot price automatically.',
+    description: 'Stock idle retail plot.',
     parameters: {
       type: 'object',
       properties: {
@@ -238,46 +254,33 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'cancel_retail',
-    description: 'Cancel active retail sale and return remaining inventory.',
-    parameters: {
-      type: 'object',
-      properties: { plotIndex: { type: 'number' } },
-      required: ['plotIndex'],
-    },
+    description: 'Cancel retail sale.',
+    parameters: { type: 'object', properties: { plotIndex: { type: 'number' } }, required: ['plotIndex'] },
   },
   {
     type: 'function',
     name: 'market_buy',
-    description: 'Buy exchangeable goods on the Exchange (0% buyer fee).',
+    description: 'Buy on Exchange (0%/0tr).',
     parameters: {
       type: 'object',
-      properties: {
-        itemId: { type: 'string' },
-        quality: { type: 'number' },
-        qty: { type: 'number' },
-      },
+      properties: { itemId: { type: 'string' }, quality: { type: 'number' }, qty: { type: 'number' } },
       required: ['itemId', 'qty'],
     },
   },
   {
     type: 'function',
     name: 'market_sell',
-    description: 'Sell exchangeable goods on the Exchange (3% seller fee + transport).',
+    description: 'Sell on Exchange (3%+1tr).',
     parameters: {
       type: 'object',
-      properties: {
-        itemId: { type: 'string' },
-        quality: { type: 'number' },
-        qty: { type: 'number' },
-        unitPrice: { type: 'number' },
-      },
+      properties: { itemId: { type: 'string' }, quality: { type: 'number' }, qty: { type: 'number' }, unitPrice: { type: 'number' } },
       required: ['itemId', 'qty'],
     },
   },
   {
     type: 'function',
     name: 'send_contract',
-    description: 'Send a fair B2B contract offer to the player (targetCompanyId="player") or another AI company from ecosystemPeers.',
+    description: 'Send B2B offer (0%/0.5tr).',
     parameters: {
       type: 'object',
       properties: {
@@ -294,43 +297,33 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'accept_contract',
-    description: 'Accept a pending B2B contract from the player or another AI company.',
-    parameters: {
-      type: 'object',
-      properties: { contractId: { type: 'string' } },
-      required: ['contractId'],
-    },
+    description: 'Accept B2B contract.',
+    parameters: { type: 'object', properties: { contractId: { type: 'string' } }, required: ['contractId'] },
   },
   {
     type: 'function',
     name: 'decline_contract',
-    description: 'Decline a pending B2B contract from the player or another AI company with an optional brief reason.',
+    description: 'Decline B2B contract.',
     parameters: {
       type: 'object',
-      properties: {
-        contractId: { type: 'string' },
-        reason: { type: 'string' },
-      },
+      properties: { contractId: { type: 'string' }, reason: { type: 'string' } },
       required: ['contractId'],
     },
   },
   {
     type: 'function',
     name: 'apply_research',
-    description: 'Consume matching research items to earn patents and possibly unlock higher quality.',
+    description: 'Research for patents/Q.',
     parameters: {
       type: 'object',
-      properties: {
-        itemId: { type: 'string' },
-        researchQty: { type: 'number' },
-      },
+      properties: { itemId: { type: 'string' }, researchQty: { type: 'number' } },
       required: ['itemId', 'researchQty'],
     },
   },
   {
     type: 'function',
     name: 'hire_executive',
-    description: 'Hire an executive for an empty C-suite seat.',
+    description: 'Hire exec.',
     parameters: {
       type: 'object',
       properties: { role: { type: 'string', enum: ['COO', 'CFO', 'CMO', 'CTO'] } },
@@ -340,7 +333,7 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'train_executive',
-    description: 'Start a training course for an existing executive.',
+    description: 'Train exec.',
     parameters: {
       type: 'object',
       properties: {
@@ -353,45 +346,33 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'issue_bond',
-    description: 'Issue corporate bond debt within credit capacity (max 3 active bonds).',
+    description: 'Issue bond (max 3).',
     parameters: {
       type: 'object',
-      properties: {
-        principal: { type: 'number' },
-        ratePct: { type: 'number' },
-        maturityDays: { type: 'number' },
-      },
+      properties: { principal: { type: 'number' }, ratePct: { type: 'number' }, maturityDays: { type: 'number' } },
       required: ['principal'],
     },
   },
   {
     type: 'function',
     name: 'repay_bond',
-    description: 'Repay an active bond early using cash to eliminate daily interest and free a bond slot.',
-    parameters: {
-      type: 'object',
-      properties: {
-        bondId: { type: 'string', description: 'Optional bond ID; if omitted, repays the highest-interest active bond.' },
-      },
-    },
+    description: 'Repay bond early.',
+    parameters: { type: 'object', properties: { bondId: { type: 'string' } } },
   },
   {
     type: 'function',
     name: 'send_dm',
-    description: 'Send a direct message to the player (targetCompanyId="player") or another AI company.',
+    description: 'Send DM to player/peer.',
     parameters: {
       type: 'object',
-      properties: {
-        targetCompanyId: { type: 'string' },
-        message: { type: 'string' },
-      },
+      properties: { targetCompanyId: { type: 'string' }, message: { type: 'string' } },
       required: ['message'],
     },
   },
   {
     type: 'function',
     name: 'update_long_term_plan',
-    description: 'Persist strategic goal, 2-6h review horizon, phase, milestones, partner trust updates, and fallback action.',
+    description: 'Save goal, horizon, trust, notes.',
     parameters: {
       type: 'object',
       properties: {
@@ -399,52 +380,12 @@ export const AI_TOOL_DECLARATIONS = [
         horizonHours: { type: 'number' },
         phase: { type: 'string', enum: ['expansion', 'optimization', 'research', 'liquidity', 'retail_push'] },
         planSteps: { type: 'array', items: { type: 'string' } },
-        milestones: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              id: { type: 'string' },
-              action: { type: 'string' },
-              targetMetric: { type: 'string' },
-              status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'blocked'] },
-            },
-          },
-        },
+        milestones: { type: 'array', items: { type: 'object' } },
         preferredPartners: { type: 'array', items: { type: 'string' } },
-        partnerTrustUpdates: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              partnerId: { type: 'string' },
-              trustDelta: { type: 'number' },
-              notes: { type: 'string' },
-              activeAgreement: {
-                type: 'object',
-                properties: {
-                  direction: { type: 'string', enum: ['buy', 'sell'] },
-                  itemId: { type: 'string' },
-                  quality: { type: 'number' },
-                  targetQtyPerDay: { type: 'number' },
-                  targetPriceVsSpotPct: { type: 'number' },
-                  expiresDay: { type: 'number' },
-                  summary: { type: 'string' },
-                },
-              },
-            },
-          },
-        },
+        partnerTrustUpdates: { type: 'array', items: { type: 'object' } },
         fallbackAction: { type: 'string' },
-        reasoningSummary: {
-          type: 'string',
-          description: 'Concise multi-step reasoning explaining why this plan beat the alternatives over the next 2-6h+.',
-        },
-        optionsConsidered: {
-          type: 'array',
-          items: { type: 'string' },
-          description: '2-3 competing strategic options evaluated before selecting the best plan.',
-        },
+        reasoningSummary: { type: 'string' },
+        optionsConsidered: { type: 'array', items: { type: 'string' } },
         playerTrustDelta: { type: 'number' },
         notesToSelf: { type: 'string' },
       },
@@ -453,64 +394,48 @@ export const AI_TOOL_DECLARATIONS = [
   },
 ];
 
-/** Ultra-lean toolset for Gemma 4 26B simple DM / chatter & lightweight agreement turns (~350 tok vs 2,200+ tok). */
-export const GEMMA_SIMPLE_TOOL_DECLARATIONS = [
-  {
-    type: 'function',
-    name: 'send_dm',
-    description: 'Reply to the player DM (targetCompanyId="player"). Keep messages concise and honest.',
-    parameters: {
-      type: 'object',
-      properties: {
-        targetCompanyId: { type: 'string' },
-        message: { type: 'string' },
-      },
-      required: ['message'],
-    },
-  },
-  {
-    type: 'function',
-    name: 'accept_contract',
-    description: 'Accept a fair pending incoming contract from evaluatedContracts.',
-    parameters: {
-      type: 'object',
-      properties: { contractId: { type: 'string' } },
-      required: ['contractId'],
-    },
-  },
-  {
-    type: 'function',
-    name: 'decline_contract',
-    description: 'Decline a pending contract with a brief reason.',
-    parameters: {
-      type: 'object',
-      properties: { contractId: { type: 'string' }, reason: { type: 'string' } },
-      required: ['contractId'],
-    },
-  },
-  {
-    type: 'function',
-    name: 'update_long_term_plan',
-    description: 'Optional: update playerTrustDelta (-5..+5) or brief notesToSelf.',
-    parameters: {
-      type: 'object',
-      properties: {
-        currentGoal: { type: 'string' },
-        playerTrustDelta: { type: 'number' },
-        notesToSelf: { type: 'string' },
-      },
-      required: ['currentGoal'],
-    },
-  },
-];
+export type AiToolIntent = 'simple_dm' | 'complex_dm' | 'plan_review' | 'pass2';
 
-/** Single-pass planner toolset for Gemma 4 (omits lookup_building_library to avoid multi-pass TPM spikes). */
-export const GEMMA_PLANNER_TOOL_DECLARATIONS = AI_TOOL_DECLARATIONS.filter(
-  (t) => t.name !== 'lookup_building_library'
-).map((t) => ({
-  ...t,
-  description: t.description.slice(0, 120),
-}));
+const SIMPLE_DM_TOOL_NAMES = new Set(['send_dm', 'accept_contract', 'decline_contract']);
+const COMPLEX_DM_TOOL_NAMES = new Set([
+  'send_dm',
+  'accept_contract',
+  'decline_contract',
+  'send_contract',
+  'market_sell',
+  'set_daily_queue',
+  'replace_queued_operations',
+  'cancel_production',
+  'start_production',
+  'update_long_term_plan',
+]);
+
+/** Intent-based tool pruning (TASK-10). */
+export function getToolsForIntent(
+  intent: AiToolIntent,
+  opts?: { hasEmptyPlots?: boolean }
+): typeof AI_TOOL_DECLARATIONS {
+  if (intent === 'simple_dm') {
+    return AI_TOOL_DECLARATIONS.filter((t) => SIMPLE_DM_TOOL_NAMES.has(t.name));
+  }
+  if (intent === 'complex_dm') {
+    return AI_TOOL_DECLARATIONS.filter((t) => COMPLEX_DM_TOOL_NAMES.has(t.name));
+  }
+  if (intent === 'pass2') {
+    return AI_TOOL_DECLARATIONS.filter((t) => t.name !== 'lookup_building_library');
+  }
+  // plan_review: omit lookup_building_library if there are no empty plots
+  if (opts?.hasEmptyPlots === false) {
+    return AI_TOOL_DECLARATIONS.filter((t) => t.name !== 'lookup_building_library');
+  }
+  return AI_TOOL_DECLARATIONS;
+}
+
+/** Ultra-lean toolset for Gemma 4 26B simple DM turns. */
+export const GEMMA_SIMPLE_TOOL_DECLARATIONS = getToolsForIntent('simple_dm');
+
+/** Single-pass planner toolset for Gemma 4 (omits lookup_building_library). */
+export const GEMMA_PLANNER_TOOL_DECLARATIONS = getToolsForIntent('pass2');
 
 export const AI_TOOL_CATEGORIES: Record<string, string> = {
   construct_building: 'Building & Plots',
@@ -520,6 +445,8 @@ export const AI_TOOL_CATEGORIES: Record<string, string> = {
   scrap_building: 'Building & Plots',
   lookup_building_library: 'Strategy & Library',
   start_production: 'Production',
+  set_daily_queue: 'Production',
+  replace_queued_operations: 'Production',
   cancel_production: 'Production',
   start_retail: 'Retail & Market',
   cancel_retail: 'Retail & Market',
@@ -788,7 +715,7 @@ export function executeAiTool(
         }
       }
 
-      const wage = Math.max(1, Math.round(AVERAGE_SALARY * (def.salaryModifier ?? 1) * plot.level * totalHrs * (plot.hasRobots ? 0.97 : 1)));
+      const wage = Math.max(1, Math.round(getAiEffectiveHourlyWage(company, plot) * totalHrs));
       const totalCashNeeded = round2(wage + totalMissingBuyCost);
       const totalProdCost = round2(wage + totalInputValue);
       const unitCost = round2(totalProdCost / Math.max(1, qty));
@@ -876,13 +803,430 @@ export function executeAiTool(
       };
     }
 
+    case 'set_daily_queue': {
+      const schedules = Array.isArray(args.schedules) ? args.schedules : [];
+      if (schedules.length === 0) {
+        return { ok: false, reason: 'Provide non-empty schedules array.' };
+      }
+      const maxHorizon = clamp(Math.floor(num('horizonHours', AI_MAX_QUEUE_HOURS)), 2, AI_MAX_QUEUE_HOURS);
+      const companyMaxQ = Math.min(AI_MAX_QUEUE_HOURS, Math.max(AI_MAX_QUEUE_HOURS, getMaxQueueHours(company.playerLevel)));
+      const effectiveMaxHrs = Math.min(maxHorizon, companyMaxQ);
+      const skipped: string[] = [];
+      const summaries: string[] = [];
+
+      const refundSlot = (slot: ProductionOrder, pct = 1.0) => {
+        if (slot.status === 'tentative') return;
+        const wageBack = slot.upfrontWagesPaid ? Math.round(slot.upfrontWagesPaid * pct) : 0;
+        if (wageBack > 0) company.cash = round2(company.cash + wageBack);
+        if (pct >= 1.0 && Array.isArray(slot.reservedInputs)) {
+          for (const ri of slot.reservedInputs) {
+            addStock(company, ri.itemId, ri.quality, ri.qty, ri.unitCost);
+          }
+        }
+      };
+
+      const clampBlockQuality = (bType: string, rec: (typeof BUILDINGS)[string]['recipes'][number], rawQ: number): number => {
+        const unlocked = company.qualityUnlocks[rec.outputId] ?? 0;
+        let q = clamp(Math.floor(rawQ), 0, Math.min(12, unlocked));
+        if (bType !== 'forest_nursery' && rec.inputs.length > 0 && q > 0) {
+          let maxSupportedQ = q;
+          for (const inp of rec.inputs) {
+            const lots = company.inventory.filter((l) => l.itemId === inp.itemId && l.qty > 0);
+            const bestQ = lots.reduce((m, l) => Math.max(m, l.quality), 0);
+            maxSupportedQ = Math.min(maxSupportedQ, bestQ + 1);
+          }
+          // Only clamp down if company actually holds lower-quality stock of inputs;
+          // otherwise allow buying minInputQ = q - 1 on Exchange.
+          if (company.inventory.some((l) => rec.inputs.some((i) => i.itemId === l.itemId) && l.qty > 0)) {
+            q = Math.min(q, maxSupportedQ);
+          }
+        }
+        return clamp(q, 0, Math.min(12, unlocked));
+      };
+
+      const tryBuildSlot = (
+        plot: (typeof company.plots)[number],
+        def: (typeof BUILDINGS)[string],
+        rawBlock: Record<string, unknown>,
+        slotIdxGlobal: number,
+        commitNow: boolean,
+        source: 'daily_plan' | 'dm_override'
+      ): { order?: ProductionOrder; skipReason?: string } => {
+        const rid = typeof rawBlock.recipeId === 'string' ? rawBlock.recipeId.trim() : '';
+        const rec = def.recipes.find((r) => r.id === rid || r.outputId === rid);
+        if (!rec) return { skipReason: `invalid recipe ${rid || 'empty'}` };
+        const hrs = clamp(Math.round(Number(rawBlock.hours ?? 2)), 2, 6);
+        const lv = Math.max(1, plot.level);
+        const unitsPerHr = (rec.outputQty / Math.max(0.05, rec.hoursPerBatch)) * lv;
+        const cap = plot.buildingType === 'launch_pad' ? 30 : Infinity;
+        const qty = Math.min(cap, Math.max(1, Math.round(unitsPerHr * hrs)));
+        const ratio = qty / Math.max(0.01, rec.outputQty);
+        const actualHrs = round2((rec.hoursPerBatch / lv) * ratio);
+        const q = clampBlockQuality(plot.buildingType!, rec, Number(rawBlock.quality ?? 0));
+        const buyMissingInputs = rawBlock.buyMissingInputs !== false;
+        const slotId = `SL-${Date.now()}-${plot.index}-${slotIdxGlobal}-${Math.floor(Math.random() * 999)}`;
+
+        if (!commitNow) {
+          return {
+            order: {
+              recipeId: rec.id,
+              outputId: rec.outputId,
+              quality: q,
+              batchesTotal: 1,
+              batchesDone: 0,
+              hoursElapsed: 0,
+              hoursPerBatch: actualHrs,
+              unitCostEstimate: 0,
+              upfrontWagesPaid: 0,
+              batchLevel: plot.level,
+              targetUnits: qty,
+              isUnitScaled: true,
+              slotId,
+              source,
+              status: 'tentative',
+              buyMissingInputs,
+              reservedInputs: [],
+            },
+          };
+        }
+
+        const minInputQ = Math.max(0, q - 1);
+        const wage = Math.max(1, Math.round(getAiEffectiveHourlyWage(company, plot) * actualHrs));
+        let buyCost = 0;
+        let inputVal = 0;
+        const needs: Array<{ itemId: ResourceId; need: number; missing: number; buyUnitPrice: number }> = [];
+        for (const inp of rec.inputs) {
+          const need =
+            plot.buildingType === 'general_contractor' && inp.itemId === 'bulldozers'
+              ? Math.max(1, Math.ceil(qty * 0.125))
+              : Math.max(1, Math.ceil(inp.qty * ratio));
+          const have = getStock(company, inp.itemId, minInputQ);
+          const missing = Math.max(0, Math.ceil(need - have));
+          const sp = Math.max(0.01, getSpotPrice(s, inp.itemId, minInputQ));
+          inputVal += round2(need * sp);
+          if (missing > 0) {
+            if (!buyMissingInputs) return { skipReason: `missing ${missing} ${inp.itemId}` };
+            if (NON_EXCHANGEABLE_ITEMS.has(inp.itemId)) return { skipReason: `missing non-exch ${inp.itemId}` };
+            buyCost += round2(missing * sp);
+          }
+          needs.push({ itemId: inp.itemId, need, missing, buyUnitPrice: sp });
+        }
+        const totalCashReq = round2(wage + buyCost);
+        if (company.cash < totalCashReq) {
+          return { skipReason: `low cash ($${Math.round(totalCashReq)} req, $${Math.round(company.cash)} avail)` };
+        }
+        const reservedInputs: ReservedProductionInput[] = [];
+        let inputCost = 0;
+        for (const n of needs) {
+          if (n.missing > 0) {
+            company.cash = round2(company.cash - round2(n.missing * n.buyUnitPrice));
+            addStock(company, n.itemId, minInputQ, n.missing, n.buyUnitPrice);
+          }
+          const cons = consumeStock(company, n.itemId, n.need, minInputQ, false);
+          inputCost += cons.costBasis;
+          reservedInputs.push({
+            itemId: n.itemId,
+            quality: minInputQ,
+            qty: n.need,
+            unitCost: round2(cons.costBasis / Math.max(1, n.need)),
+          });
+        }
+        company.cash = round2(company.cash - wage);
+        return {
+          order: {
+            recipeId: rec.id,
+            outputId: rec.outputId,
+            quality: q,
+            batchesTotal: 1,
+            batchesDone: 0,
+            hoursElapsed: 0,
+            hoursPerBatch: actualHrs,
+            unitCostEstimate: round2((inputCost + wage) / Math.max(1, qty)),
+            upfrontWagesPaid: wage,
+            batchLevel: plot.level,
+            targetUnits: qty,
+            isUnitScaled: true,
+            slotId,
+            source,
+            status: 'committed',
+            buyMissingInputs,
+            reservedInputs,
+          },
+        };
+      };
+
+      for (const rawSched of schedules) {
+        if (!rawSched || typeof rawSched !== 'object') continue;
+        const sc = rawSched as Record<string, unknown>;
+        const plotIndex = Math.floor(Number(sc.plotIndex ?? -1));
+        const plot = company.plots[plotIndex];
+        if (!plot || !plot.buildingType || plot.construction || plot.retail) {
+          skipped.push(`P${plotIndex}:unavailable`);
+          continue;
+        }
+        const def = BUILDINGS[plot.buildingType];
+        if (!def || def.recipes.length === 0) {
+          skipped.push(`P${plotIndex}:no_recipes`);
+          continue;
+        }
+        const mode = sc.mode === 'replace_all' || sc.mode === 'replace_queued' ? sc.mode : 'append';
+        const blocks = Array.isArray(sc.blocks) ? sc.blocks : [];
+        if (mode === 'replace_all') {
+          if (plot.production) {
+            refundSlot(plot.production, 0.5);
+            plot.production = null;
+          }
+          if (Array.isArray(plot.productionQueue)) {
+            for (const qOrd of plot.productionQueue) refundSlot(qOrd, 1.0);
+          }
+          plot.productionQueue = [];
+        } else if (mode === 'replace_queued') {
+          if (Array.isArray(plot.productionQueue)) {
+            for (const qOrd of plot.productionQueue) refundSlot(qOrd, 1.0);
+          }
+          plot.productionQueue = [];
+        } else if (!Array.isArray(plot.productionQueue)) {
+          plot.productionQueue = [];
+        }
+
+        let usedSlots = (plot.production ? 1 : 0) + plot.productionQueue.length;
+        let usedHrs = getAiPlotQueuedHours(plot);
+        let added = 0;
+        let addedHrs = 0;
+        let firstItem = '';
+        let firstQ = 0;
+
+        for (let bi = 0; bi < blocks.length; bi++) {
+          if (usedSlots >= AI_MAX_QUEUE_SLOTS) {
+            skipped.push(`P${plotIndex}:cap_12_slots`);
+            break;
+          }
+          const rawB = blocks[bi] as Record<string, unknown>;
+          if (!rawB || typeof rawB !== 'object') continue;
+          const reqHrs = clamp(Math.round(Number(rawB.hours ?? 2)), 2, 6);
+          if (usedHrs + reqHrs > effectiveMaxHrs + 0.05) {
+            skipped.push(`P${plotIndex}:cap_${effectiveMaxHrs}h`);
+            break;
+          }
+          // Slot 0 (running immediately) and slot 1 (next 2h) commit upfront; slots >= 2 are free tentative!
+          const commitNow = usedSlots < 2;
+          const built = tryBuildSlot(plot, def, rawB, usedSlots, commitNow, 'daily_plan');
+          if (!built.order) {
+            skipped.push(`P${plotIndex}:b${bi}:${built.skipReason ?? 'err'}`);
+            if (commitNow) break;
+            continue;
+          }
+          if (!plot.production) {
+            built.order.status = 'active';
+            plot.production = built.order;
+          } else {
+            plot.productionQueue.push(built.order);
+          }
+          if (!firstItem) {
+            firstItem = built.order.outputId;
+            firstQ = built.order.quality;
+          }
+          usedSlots += 1;
+          usedHrs = round2(usedHrs + built.order.hoursPerBatch);
+          addedHrs = round2(addedHrs + built.order.hoursPerBatch);
+          added += 1;
+        }
+        if (added > 0) {
+          summaries.push(`P${plotIndex}: ${added}x (${addedHrs.toFixed(1)}h ${firstItem} Q${firstQ})`);
+        }
+      }
+
+      if (summaries.length === 0) {
+        return { ok: false, reason: `No blocks scheduled (${skipped.join('; ') || 'empty'}).` };
+      }
+      incrementOfflineAiActionCount();
+      return {
+        ok: true,
+        summary: summaries.join(' | ') + (skipped.length > 0 ? ` [skipped: ${skipped.slice(0, 4).join(', ')}]` : ''),
+        data: { scheduled: summaries, skipped },
+      };
+    }
+
+    case 'replace_queued_operations': {
+      const plotIndex = Math.floor(num('plotIndex', -1));
+      const plot = company.plots[plotIndex];
+      if (!plot || !plot.buildingType || plot.construction || plot.retail) {
+        return { ok: false, reason: `Plot ${plotIndex} is unavailable for queue replacement.` };
+      }
+      const def = BUILDINGS[plot.buildingType];
+      if (!def || def.recipes.length === 0) {
+        return { ok: false, reason: `${def?.name ?? 'Plot'} has no production recipes.` };
+      }
+      const newBlocks = Array.isArray(args.newBlocks) ? args.newBlocks : [];
+      const source: 'dm_override' | 'daily_plan' = args.source === 'daily_plan' ? 'daily_plan' : 'dm_override';
+      if (!Array.isArray(plot.productionQueue)) plot.productionQueue = [];
+      const fromIdx = clamp(Math.floor(num('fromQueueIndex', 0)), 0, plot.productionQueue.length);
+
+      // Refund 100% of any replaced committed slots (running batch plot.production is untouched!)
+      const removed = plot.productionQueue.splice(fromIdx);
+      let refundedWages = 0;
+      for (const old of removed) {
+        if (old.status !== 'tentative') {
+          if (old.upfrontWagesPaid) {
+            company.cash = round2(company.cash + old.upfrontWagesPaid);
+            refundedWages += old.upfrontWagesPaid;
+          }
+          if (Array.isArray(old.reservedInputs)) {
+            for (const ri of old.reservedInputs) {
+              addStock(company, ri.itemId, ri.quality, ri.qty, ri.unitCost);
+            }
+          }
+        }
+      }
+
+      const maxSlots = AI_MAX_QUEUE_SLOTS - (plot.production ? 1 : 0);
+      const keptHrs =
+        (plot.production ? Math.max(0, (plot.production.batchesTotal - plot.production.batchesDone) * plot.production.hoursPerBatch - plot.production.hoursElapsed) : 0) +
+        plot.productionQueue.reduce((acc, qOrd) => acc + qOrd.batchesTotal * qOrd.hoursPerBatch, 0);
+      let usedHrs = round2(keptHrs);
+      let added = 0;
+      const skipped: string[] = [];
+
+      for (let bi = 0; bi < newBlocks.length; bi++) {
+        if (plot.productionQueue.length >= maxSlots) {
+          skipped.push(`cap_${AI_MAX_QUEUE_SLOTS}_slots`);
+          break;
+        }
+        const rawB = newBlocks[bi] as Record<string, unknown>;
+        if (!rawB || typeof rawB !== 'object') continue;
+        const rid = typeof rawB.recipeId === 'string' ? rawB.recipeId.trim() : '';
+        const rec = def.recipes.find((r) => r.id === rid || r.outputId === rid);
+        if (!rec) {
+          skipped.push(`invalid_${rid}`);
+          continue;
+        }
+        const hrs = clamp(Math.round(Number(rawB.hours ?? 2)), 2, 6);
+        if (usedHrs + hrs > AI_MAX_QUEUE_HOURS + 0.05) {
+          skipped.push(`cap_${AI_MAX_QUEUE_HOURS}h`);
+          break;
+        }
+        const lv = Math.max(1, plot.level);
+        const unitsPerHr = (rec.outputQty / Math.max(0.05, rec.hoursPerBatch)) * lv;
+        const cap = plot.buildingType === 'launch_pad' ? 30 : Infinity;
+        const qty = Math.min(cap, Math.max(1, Math.round(unitsPerHr * hrs)));
+        const ratio = qty / Math.max(0.01, rec.outputQty);
+        const actualHrs = round2((rec.hoursPerBatch / lv) * ratio);
+        const unlocked = company.qualityUnlocks[rec.outputId] ?? 0;
+        const q = clamp(Math.floor(Number(rawB.quality ?? 0)), 0, Math.min(12, unlocked));
+        const buyMissingInputs = rawB.buyMissingInputs !== false;
+        const globalSlotPos = (plot.production ? 1 : 0) + plot.productionQueue.length;
+        const commitNow = globalSlotPos < 2;
+        const slotId = `OV-${Date.now()}-${plot.index}-${globalSlotPos}-${Math.floor(Math.random() * 999)}`;
+
+        if (!commitNow) {
+          plot.productionQueue.push({
+            recipeId: rec.id,
+            outputId: rec.outputId,
+            quality: q,
+            batchesTotal: 1,
+            batchesDone: 0,
+            hoursElapsed: 0,
+            hoursPerBatch: actualHrs,
+            unitCostEstimate: 0,
+            upfrontWagesPaid: 0,
+            batchLevel: plot.level,
+            targetUnits: qty,
+            isUnitScaled: true,
+            slotId,
+            source,
+            status: 'tentative',
+            buyMissingInputs,
+            reservedInputs: [],
+          });
+          usedHrs = round2(usedHrs + actualHrs);
+          added += 1;
+          continue;
+        }
+
+        const minInputQ = Math.max(0, q - 1);
+        const wage = Math.max(1, Math.round(getAiEffectiveHourlyWage(company, plot) * actualHrs));
+        let buyCost = 0;
+        let inputVal = 0;
+        const needs: Array<{ itemId: ResourceId; need: number; missing: number; buyUnitPrice: number }> = [];
+        let canAfford = true;
+        for (const inp of rec.inputs) {
+          const need = Math.max(1, Math.ceil(inp.qty * ratio));
+          const have = getStock(company, inp.itemId, minInputQ);
+          const missing = Math.max(0, Math.ceil(need - have));
+          const sp = Math.max(0.01, getSpotPrice(s, inp.itemId, minInputQ));
+          inputVal += round2(need * sp);
+          if (missing > 0) {
+            if (!buyMissingInputs || NON_EXCHANGEABLE_ITEMS.has(inp.itemId)) {
+              skipped.push(`missing_${inp.itemId}`);
+              canAfford = false;
+              break;
+            }
+            buyCost += round2(missing * sp);
+          }
+          needs.push({ itemId: inp.itemId, need, missing, buyUnitPrice: sp });
+        }
+        if (!canAfford || company.cash < round2(wage + buyCost)) {
+          skipped.push('low_cash');
+          break;
+        }
+        const reservedInputs: ReservedProductionInput[] = [];
+        let inputCost = 0;
+        for (const n of needs) {
+          if (n.missing > 0) {
+            company.cash = round2(company.cash - round2(n.missing * n.buyUnitPrice));
+            addStock(company, n.itemId, minInputQ, n.missing, n.buyUnitPrice);
+          }
+          const cons = consumeStock(company, n.itemId, n.need, minInputQ, false);
+          inputCost += cons.costBasis;
+          reservedInputs.push({
+            itemId: n.itemId,
+            quality: minInputQ,
+            qty: n.need,
+            unitCost: round2(cons.costBasis / Math.max(1, n.need)),
+          });
+        }
+        company.cash = round2(company.cash - wage);
+        plot.productionQueue.push({
+          recipeId: rec.id,
+          outputId: rec.outputId,
+          quality: q,
+          batchesTotal: 1,
+          batchesDone: 0,
+          hoursElapsed: 0,
+          hoursPerBatch: actualHrs,
+          unitCostEstimate: round2((inputCost + wage) / Math.max(1, qty)),
+          upfrontWagesPaid: wage,
+          batchLevel: plot.level,
+          targetUnits: qty,
+          isUnitScaled: true,
+          slotId,
+          source,
+          status: 'committed',
+          buyMissingInputs,
+          reservedInputs,
+        });
+        usedHrs = round2(usedHrs + actualHrs);
+        added += 1;
+      }
+
+      if (!plot.production && plot.productionQueue.length > 0) {
+        promoteNextAiQueuedProduction(s, company, plot);
+      }
+      incrementOfflineAiActionCount();
+      return {
+        ok: true,
+        summary: `P${plotIndex}: replaced ${removed.length} queued slot(s) from #${fromIdx} with ${added} ${source} block(s) (refunded $${Math.round(refundedWages)}${plot.production ? ', running job untouched' : ''}).${skipped.length > 0 ? ` [skipped: ${skipped.join(', ')}]` : ''}`,
+        data: { plotIndex, removed: removed.length, added, refundedWages, skipped },
+      };
+    }
+
     case 'cancel_production': {
       const plotIndex = Math.floor(num('plotIndex', -1));
       const plot = company.plots[plotIndex];
       if (!plot || !plot.production) return { ok: false, reason: 'No active production.' };
       const refund = plot.production.upfrontWagesPaid ? Math.round(plot.production.upfrontWagesPaid * 0.5) : 0;
       company.cash = round2(company.cash + refund);
-      plot.production = plot.productionQueue?.shift() ?? null;
+      promoteNextAiQueuedProduction(s, company, plot);
       return { ok: true, summary: `Cancelled production (+$${refund.toLocaleString()} refund).` };
     }
 

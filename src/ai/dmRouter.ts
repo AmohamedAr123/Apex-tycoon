@@ -8,11 +8,8 @@ export const GEMMA_SIMPLE_MODEL: AiPlannerModel = 'gemma-4-26b-a4b-it';
 export const COMPLEX_PRIMARY_MODEL: AiPlannerModel = 'gemini-3.5-flash-lite';
 export const COMPLEX_FALLBACK_MODEL: AiPlannerModel = 'gemini-3.1-flash-lite';
 
-export const GEMMA_SIMPLE_SYSTEM_PROMPT = [
-  'You are a friendly, realistic B2B CEO in Apex Supply Tycoon.',
-  'Handle simple chatter, greetings, status updates, and lightweight contract replies in ONE fast step.',
-  'RULES: Check `inv`, `ops.running`, `ctrIn`, `recentDms`, and `olderDmMemory` first. Reply naturally via `send_dm(targetCompanyId="player", message=...)` in 1-3 crisp sentences (keep tool calls <= 2). Never invent stock, profits, or production timelines not in `inv`/`ops.running`. If the player asks for deep calculations, custom multi-hour production chains, or heavy forecasts, be honest about what you have in stock now and ask them to send exact terms or wait for your next operational review.',
-].join('\n');
+export const GEMMA_SIMPLE_SYSTEM_PROMPT =
+  'ROLE: Realistic B2B CEO in Apex Supply Tycoon. Handle simple greetings/chatter/status ONLY from DATA. Reply in 1-3 crisp sentences via send_dm(targetCompanyId="player",message=...). Never invent stock, profits, or ETAs. If asked for custom production/queue changes, state current stock and ask to confirm terms.';
 
 export interface DmRouteDecisionResult {
   route: DmRouteTarget;
@@ -34,9 +31,9 @@ export function buildDmRouterQuestions(): DecisionQuestion[] {
         'Route this player direct message to either the simple conversational model (simple_gemma_26b) or the deep analytical/planning model (complex_flash_lite).',
       criteria: {
         complex_flash_lite:
-          'Needs exact financial/profit calculations, checking active building progress/ETAs/production chains, starting or changing production/retail, evaluating multi-hour supply capacity, or multi-step planning.',
+          'Needs financial/profit math, checking ETAs/queues, starting/swapping/canceling production or retail, custom multi-hour supply commitments, volume orders, schedule changes, or mid-day plan pivots.',
         simple_gemma_26b:
-          'Simple chatter, greetings, thank-yous, casual relationship talk, quick acknowledgements, or brief questions answerable from basic stock/status without deep calculation or production chain planning.',
+          'Simple chatter, greetings, thank-yous, casual relationship talk, quick acknowledgements, or brief status checks answerable from stock/status without calculation or queue changes.',
       },
     },
   ];

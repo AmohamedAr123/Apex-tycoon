@@ -5582,6 +5582,176 @@ export function setAiDailyBudget(_s: GameState, _budget: number): void {
   // Deprecated — daily AI call cap removed; rely on real server HTTP 429 quota fallback.
 }
 
+export const AI_MAX_QUEUE_SLOTS = 12;
+export const AI_MAX_QUEUE_HOURS = 24;
+
+export function getAiAoPct(company: AiCompanyState): number {
+  let levels = 0;
+  for (const p of company.plots) {
+    if (p.buildingType) levels += Math.max(1, p.level);
+  }
+  const base = round2(((Math.max(1, levels) - 1) / 170) * 100);
+  const execBoost = 1 + Math.min(
+    0.4,
+    company.plots.reduce((acc, p) => {
+      if (!p.buildingType) return acc;
+      const b = BUILDINGS[p.buildingType]?.execBonusPerLevel ?? 0;
+      return acc + b * p.level;
+    }, 0)
+  );
+  let rawMgmt = 0;
+  for (const role of ['COO', 'CFO', 'CMO', 'CTO'] as ExecutiveRole[]) {
+    const ex = company.executives?.[role];
+    if (!ex || ex.onStrike) continue;
+    const sk = ex.skills ?? defaultExecSkills(role, ex.skill);
+    rawMgmt += sk.management * (role === 'COO' ? 1.0 : 0.25) * execBoost;
+  }
+  const effMgmt = Math.min(95, applyDiminishingReturns(rawMgmt));
+  return round2(base * (1 - effMgmt / 100));
+}
+
+export function getAiEffectiveHourlyWage(company: AiCompanyState, plot: PlotState): number {
+  if (!plot.buildingType) return 0;
+  const def = BUILDINGS[plot.buildingType];
+  if (!def) return 0;
+  const salaryMod = def.salaryModifier ?? ((def.wagePerHr ?? 0) / AVERAGE_SALARY);
+  const restaurantAdj = plot.buildingType === 'restaurant' ? 1.18 : 1.0;
+  const baseHourly = AVERAGE_SALARY * salaryMod * restaurantAdj;
+  const aoPct = getAiAoPct(company);
+  const robotMult = plot.hasRobots ? 0.97 : 1.0;
+  return round2(baseHourly * Math.max(1, plot.level) * (1 + aoPct / 100) * robotMult);
+}
+
+export function getAiPlotQueuedHours(plot: PlotState): number {
+  let hrs = 0;
+  if (plot.production) {
+    const ord = plot.production;
+    hrs += Math.max(0, (ord.batchesTotal - ord.batchesDone) * ord.hoursPerBatch - ord.hoursElapsed);
+  }
+  if (Array.isArray(plot.productionQueue)) {
+    for (const q of plot.productionQueue) {
+      hrs += Math.max(0, q.batchesTotal * q.hoursPerBatch);
+    }
+  }
+  return round2(hrs);
+}
+
+export function getAiMinRemainingQueueHours(company: AiCompanyState): number {
+  let hasActiveOrQueued = false;
+  let totalRemaining = 0;
+  let activePlotCount = 0;
+  for (const p of company.plots) {
+    if (!p.buildingType || p.construction || p.retail) continue;
+    const def = BUILDINGS[p.buildingType];
+    if (!def || def.recipes.length === 0) continue;
+    activePlotCount += 1;
+    const hrs = getAiPlotQueuedHours(p);
+    if (hrs > 0) hasActiveOrQueued = true;
+    totalRemaining += hrs;
+  }
+  if (activePlotCount === 0) return 0;
+  if (!hasActiveOrQueued) return 0;
+  return round2(totalRemaining / activePlotCount);
+}
+
+export function promoteNextAiQueuedProduction(
+  s: GameState,
+  company: AiCompanyState,
+  plot: PlotState,
+  cb?: SimCallbacks
+): { started: boolean; blocked: boolean; reason?: string } {
+  const queue = plot.productionQueue;
+  if (!Array.isArray(queue) || queue.length === 0) {
+    plot.production = null;
+    return { started: false, blocked: false };
+  }
+  const next = queue.shift()!;
+  if (next.status !== 'tentative') {
+    next.status = 'active';
+    plot.production = next;
+    return { started: true, blocked: false };
+  }
+
+  // Tentative slot: re-verify inputs & wages at boundary before promoting to active.
+  if (!plot.buildingType) {
+    plot.production = null;
+    return { started: false, blocked: true, reason: 'no_building' };
+  }
+  const def = BUILDINGS[plot.buildingType];
+  const rec = def?.recipes.find((r) => r.id === next.recipeId);
+  if (!rec) {
+    plot.production = null;
+    cb?.onAiTrigger?.(company.id, 'PLAN_BLOCKED', { plotIndex: plot.index });
+    return { started: false, blocked: true, reason: 'invalid_recipe' };
+  }
+
+  const slotHours = Math.max(0.1, next.batchesTotal * next.hoursPerBatch);
+  const totalUnits = Math.max(1, Math.round(next.targetUnits ?? rec.outputQty * next.batchesTotal));
+  const scale = totalUnits / Math.max(1, rec.outputQty);
+  const upfrontWages = round2(getAiEffectiveHourlyWage(company, plot) * slotHours);
+  const minInputQ = Math.max(0, next.quality - 1);
+  const allowBuy = next.buyMissingInputs !== false;
+
+  // Simulate input consumption & missing spot buys first.
+  const consumes: Array<{ itemId: ResourceId; quality: number; qty: number; avgCost: number }> = [];
+  const buys: Array<{ itemId: ResourceId; quality: number; qty: number; unitPrice: number }> = [];
+  let buyCost = 0;
+  let inputCost = 0;
+
+  for (const inp of rec.inputs) {
+    const needTotal = Math.max(1, Math.ceil(inp.qty * scale));
+    let remaining = needTotal;
+    const qualifying = company.inventory
+      .filter((l) => l.itemId === inp.itemId && l.quality >= minInputQ && l.qty > 0)
+      .sort((a, b) => a.quality - b.quality);
+    for (const lot of qualifying) {
+      if (remaining <= 0) break;
+      const take = Math.min(remaining, lot.qty);
+      consumes.push({ itemId: inp.itemId, quality: lot.quality, qty: take, avgCost: lot.avgCost });
+      inputCost += take * lot.avgCost;
+      remaining -= take;
+    }
+    if (remaining > 0) {
+      if (!allowBuy) {
+        plot.production = null;
+        cb?.onAiTrigger?.(company.id, 'PLAN_BLOCKED', { plotIndex: plot.index });
+        return { started: false, blocked: true, reason: `missing_${inp.itemId}` };
+      }
+      const unitPrice = Math.max(0.01, getSpotPrice(s, inp.itemId, minInputQ));
+      buyCost += remaining * unitPrice;
+      inputCost += remaining * unitPrice;
+      buys.push({ itemId: inp.itemId, quality: minInputQ, qty: remaining, unitPrice });
+    }
+  }
+
+  const totalCashNeeded = round2(upfrontWages + buyCost);
+  if (company.cash < totalCashNeeded) {
+    plot.production = null;
+    cb?.onAiTrigger?.(company.id, 'PLAN_BLOCKED', { plotIndex: plot.index });
+    return { started: false, blocked: true, reason: `low_cash_${totalCashNeeded}` };
+  }
+
+  // Commit consumption & cash deduction
+  const reserved: Array<{ itemId: ResourceId; quality: number; qty: number; unitCost: number }> = [];
+  for (const c of consumes) {
+    const lot = company.inventory.find((l) => l.itemId === c.itemId && l.quality === c.quality);
+    if (!lot) continue;
+    lot.qty -= c.qty;
+    reserved.push({ itemId: c.itemId, quality: c.quality, qty: c.qty, unitCost: c.avgCost });
+  }
+  company.inventory = company.inventory.filter((l) => l.qty > 0);
+  for (const b of buys) {
+    reserved.push({ itemId: b.itemId, quality: b.quality, qty: b.qty, unitCost: b.unitPrice });
+  }
+  company.cash = round2(company.cash - totalCashNeeded);
+  next.upfrontWagesPaid = upfrontWages;
+  next.reservedInputs = reserved;
+  next.unitCostEstimate = round2((inputCost + upfrontWages) / Math.max(1, totalUnits));
+  next.status = 'active';
+  plot.production = next;
+  return { started: true, blocked: false };
+}
+
 export function tickAiCompaniesProgress(s: GameState, dtHours: number, cb?: SimCallbacks): void {
   if (!s.aiCompanies) return;
   for (const company of Object.values(s.aiCompanies)) {
@@ -5619,11 +5789,13 @@ export function tickAiCompaniesProgress(s: GameState, dtHours: number, cb?: SimC
             company.inventory.push({ itemId: ord.outputId, quality: ord.quality, qty, avgCost: ord.unitCostEstimate });
           }
           if (ord.batchesDone >= ord.batchesTotal) {
-            plot.production = plot.productionQueue?.shift() ?? null;
+            promoteNextAiQueuedProduction(s, company, plot, cb);
             cb?.onAiTrigger?.(company.id, 'PRODUCTION_FINISHED', { plotIndex: plot.index });
             break;
           }
         }
+      } else if (Array.isArray(plot.productionQueue) && plot.productionQueue.length > 0 && !plot.construction && !plot.retail) {
+        promoteNextAiQueuedProduction(s, company, plot, cb);
       }
       if (plot.retail) {
         const r = plot.retail;

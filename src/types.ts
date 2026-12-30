@@ -103,6 +103,13 @@ export interface ConstructionJob {
   scrapValueLoss?: number;
 }
 
+export interface ReservedProductionInput {
+  itemId: ResourceId;
+  quality: number;
+  qty: number;
+  unitCost: number;
+}
+
 export interface ProductionOrder {
   recipeId: string;
   outputId: ResourceId;
@@ -116,6 +123,11 @@ export interface ProductionOrder {
   batchLevel?: number;
   targetUnits?: number;
   isUnitScaled?: boolean;
+  slotId?: string;
+  source?: 'daily_plan' | 'dm_override';
+  status?: 'active' | 'committed' | 'tentative';
+  buyMissingInputs?: boolean;
+  reservedInputs?: ReservedProductionInput[];
 }
 
 export interface RetailOrder {

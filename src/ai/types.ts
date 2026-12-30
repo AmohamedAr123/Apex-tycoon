@@ -32,6 +32,27 @@ export type AiPlannerModel =
 
 export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
+export interface AiTokenBreakdownMeta {
+  sysTok: number;
+  toolTok: number;
+  wrapTok: number;
+  snapTok: number;
+  totalEstTok: number;
+}
+
+export interface QueuedProductionSlot {
+  slotId: string;
+  recipeId: string;
+  outputId: ResourceId;
+  quality: number;
+  hours: number;
+  targetUnits?: number;
+  source: 'daily_plan' | 'dm_override';
+  status?: 'active' | 'committed' | 'tentative';
+  buyMissingInputs?: boolean;
+  upfrontWagesPaid: number;
+}
+
 export interface AiDecisionLogEntry {
   id: string;
   day: number;
@@ -49,6 +70,7 @@ export interface AiDecisionLogEntry {
   action: string;
   rationale: string;
   ok: boolean;
+  meta?: AiTokenBreakdownMeta;
 }
 
 export interface AiPartnerAgreement {

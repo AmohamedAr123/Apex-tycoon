@@ -1,4 +1,4 @@
-import { BUILDING_ARTWORK_URL, TIER_ARTWORK_URL, TIER_SPRITE_TYPES } from '../config';
+import { TIER_ARTWORK_URL, TIER_SPRITE_TYPES, getBuildingArtworkUrl } from '../config';
 import { BUILDINGS, RESOURCES, createDefaultGameSettings } from '../data/catalog';
 import { getBuildingVisualTier, getMilestoneStatues } from '../sim/engine';
 import type { BuildingDef, BuildingType, GameState, PlotState } from '../types';
@@ -35,7 +35,7 @@ function getBuildingSprite(type: BuildingType): HTMLImageElement {
   const cached = spriteCache[type];
   if (cached) return cached;
   const img = new Image();
-  img.src = `${BUILDING_ARTWORK_URL}/${type}.png`;
+  img.src = getBuildingArtworkUrl(type, 1);
   spriteCache[type] = img;
   return img;
 }
@@ -47,7 +47,7 @@ function getTierSprite(type: BuildingType, tier: number): HTMLImageElement | nul
   const cached = spriteCache[key];
   if (cached) return cached;
   const img = new Image();
-  img.src = `${TIER_ARTWORK_URL}/${type}_t${clamped}.png`;
+  img.src = getBuildingArtworkUrl(type, clamped);
   spriteCache[key] = img;
   return img;
 }
@@ -68,16 +68,11 @@ export function preloadCampusAssets(): void {
   for (const type of CORE_PRELOAD_BUILDINGS) {
     getBuildingSprite(type);
   }
-  for (const type of TIER_SPRITE_TYPES) {
-    for (let t = 1; t <= 6; t++) {
-      getTierSprite(type, t);
-    }
-  }
   for (const asset of CONSTRUCTION_ASSETS) {
     getConstructionAsset(asset);
   }
   const tree = new Image();
-  tree.src = `${BUILDING_ARTWORK_URL}/tree_cluster.png`;
+  tree.src = getBuildingArtworkUrl('tree_cluster', 4);
   spriteCache.tree_cluster = tree;
 }
 
@@ -854,13 +849,82 @@ export function createCampusMapController(
       tierImg && tierImg.complete && tierImg.naturalWidth > 0 && resolvedImg === tierImg
     );
 
+    // Precompute aspect-ratio-fitted sprite rect (trimming uniform 10px transparent margin)
+    const imgNatW = resolvedImg?.naturalWidth || 1;
+    const imgNatH = resolvedImg?.naturalHeight || 1;
+    const spritePad = resolvedImg && imgNatW >= 120 && imgNatH >= 120 ? 10 : 0;
+    const srcW = Math.max(1, imgNatW - spritePad * 2);
+    const srcH = Math.max(1, imgNatH - spritePad * 2);
+    const fittedW = resolvedImg ? Math.round(diamondW * 1.005) : drawW;
+    const fittedH = resolvedImg ? Math.round(fittedW * (srcH / srcW)) : drawH;
+    const fittedX = resolvedImg ? Math.round(bottomCorner.x - fittedW * 0.5) : drawX;
+    const fittedY = resolvedImg ? Math.round(bottomCorner.y - fittedH + liftY) : drawY;
+
+    // F-001: Diegetic Tier Trim drawn UNDER the building sprite so it frames the pad cleanly
+    if (st.gfx.buildingTierTextures && tier >= 2 && !plot.construction) {
+      c.save();
+      drawIsoDiamond(c, px - 0.025, py - 0.025, 1.05, 1.05);
+      c.strokeStyle = tierColor;
+      c.globalAlpha = tier === 6 ? 0.9 : 0.35 + Math.min(0.45, tier * 0.08);
+      c.lineWidth = tier === 6 ? 2.4 : Math.min(2.0, 1 + tier * 0.18);
+      c.stroke();
+      c.restore();
+    }
+
+    // F-003: Abundance outline drawn UNDER the building sprite (rich >=95% / depleted <40%)
+    if (st.gfx.abundanceOverlays && typeof plot.abundance === 'number') {
+      if (plot.abundance >= 0.95) {
+        c.save();
+        drawIsoDiamond(c, px - 0.035, py - 0.035, 1.07, 1.07);
+        c.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+        c.lineWidth = 2.4;
+        c.stroke();
+        c.restore();
+      } else if (plot.abundance < 0.4) {
+        c.save();
+        drawIsoDiamond(c, px - 0.035, py - 0.035, 1.07, 1.07);
+        c.strokeStyle = 'rgba(217, 119, 6, 0.82)';
+        c.setLineDash([4, 3]);
+        c.lineWidth = 2.0;
+        c.stroke();
+        c.restore();
+      }
+    }
+
     const drawTargetBuilding = (alpha = 1, yOffset = 0) => {
       c.save();
       c.globalAlpha *= alpha;
       if (resolvedImg) {
+        // Clip front ground edges strictly to the isometric plot diamond so irregular
+        // sand/dirt/gravel aprons never spill over onto roads or adjacent plots,
+        // while keeping roofs, silos, towers, and canopies above the pad unclipped.
+        const padEps = 0.008;
+        const clipW = toScreen(px - padEps, py + 1 + padEps);
+        const clipS = toScreen(px + 1 + padEps, py + 1 + padEps);
+        const clipE = toScreen(px + 1 + padEps, py - padEps);
+        const skyY = Math.min(drawY, fittedY + yOffset) - 32;
+        c.beginPath();
+        c.moveTo(clipW.x, skyY);
+        c.lineTo(clipE.x, skyY);
+        c.lineTo(clipE.x, clipE.y + liftY + yOffset);
+        c.lineTo(clipS.x, clipS.y + liftY + yOffset);
+        c.lineTo(clipW.x, clipW.y + liftY + yOffset);
+        c.closePath();
+        c.clip();
+
         c.imageSmoothingEnabled = true;
         c.imageSmoothingQuality = 'high';
-        c.drawImage(resolvedImg, drawX, drawY + yOffset, drawW, drawH);
+        c.drawImage(
+          resolvedImg,
+          spritePad,
+          spritePad,
+          srcW,
+          srcH,
+          fittedX,
+          fittedY + yOffset,
+          fittedW,
+          fittedH
+        );
       } else {
         drawArchitecturalPlaceholder(c, def, px, py, liftY + yOffset, isActive);
       }
@@ -1287,42 +1351,27 @@ export function createCampusMapController(
       drawBuildingEffects(c, btype, drawX, drawY, drawW, drawH);
     }
 
-    // F-003: Abundance rich (>=95%) crystalline ore / depleted (<40%) rust overlay
-    if (st.gfx.abundanceOverlays && typeof plot.abundance === 'number') {
-      if (plot.abundance >= 0.95) {
-        c.save();
-        drawIsoDiamond(c, px - 0.02, py - 0.02, 1.04, 1.04);
-        c.strokeStyle = 'rgba(16, 185, 129, 0.85)';
-        c.lineWidth = 2.6;
-        c.stroke();
-        // Rich teal crystal shard cluster at side corner
-        const kp = toScreen(px + 0.08, py + 0.68);
-        c.fillStyle = '#38bdf8';
-        c.strokeStyle = '#0f172a';
-        c.lineWidth = 0.9;
-        c.beginPath();
-        c.moveTo(kp.x, kp.y - 10 + liftY);
-        c.lineTo(kp.x + 5, kp.y + liftY);
-        c.lineTo(kp.x - 4, kp.y + liftY);
-        c.closePath();
-        c.fill(); c.stroke();
-        c.fillStyle = '#67e8f9';
-        c.beginPath();
-        c.moveTo(kp.x + 6, kp.y - 7 + liftY);
-        c.lineTo(kp.x + 10, kp.y + 1 + liftY);
-        c.lineTo(kp.x + 2, kp.y + 1 + liftY);
-        c.closePath();
-        c.fill(); c.stroke();
-        c.restore();
-      } else if (plot.abundance < 0.4) {
-        c.save();
-        drawIsoDiamond(c, px - 0.02, py - 0.02, 1.04, 1.04);
-        c.strokeStyle = 'rgba(217, 119, 6, 0.82)';
-        c.setLineDash([4, 3]);
-        c.lineWidth = 2.1;
-        c.stroke();
-        c.restore();
-      }
+    // F-003: Rich abundance crystal shard corner accent (diamond border already drawn underneath sprite)
+    if (st.gfx.abundanceOverlays && typeof plot.abundance === 'number' && plot.abundance >= 0.95) {
+      c.save();
+      const kp = toScreen(px + 0.08, py + 0.68);
+      c.fillStyle = '#38bdf8';
+      c.strokeStyle = '#0f172a';
+      c.lineWidth = 0.9;
+      c.beginPath();
+      c.moveTo(kp.x, kp.y - 10 + liftY);
+      c.lineTo(kp.x + 5, kp.y + liftY);
+      c.lineTo(kp.x - 4, kp.y + liftY);
+      c.closePath();
+      c.fill(); c.stroke();
+      c.fillStyle = '#67e8f9';
+      c.beginPath();
+      c.moveTo(kp.x + 6, kp.y - 7 + liftY);
+      c.lineTo(kp.x + 10, kp.y + 1 + liftY);
+      c.lineTo(kp.x + 2, kp.y + 1 + liftY);
+      c.closePath();
+      c.fill(); c.stroke();
+      c.restore();
     }
 
     // Panel 5: Tier transition golden starburst & dust cloud VFX
@@ -1361,23 +1410,19 @@ export function createCampusMapController(
       c.restore();
     }
 
-    // F-001: Diegetic Tier Trim & Level Pips across tiers [1, 2, 3, 6, 10, 15]
-    if (st.gfx.buildingTierTextures && tier >= 2 && !cj) {
+    // F-001: Tier level pips sit flush on the front-left curb edge (border itself is drawn underneath sprite)
+    if (st.gfx.buildingTierTextures && tier >= 3 && !cj) {
       c.save();
-      drawIsoDiamond(c, px + 0.01, py + 0.01, 0.98, 0.98);
-      c.strokeStyle = tierColor;
-      c.globalAlpha = tier === 6 ? 0.85 : 0.28 + Math.min(0.45, tier * 0.08);
-      c.lineWidth = tier === 6 ? 2.6 : Math.min(2.2, 1 + tier * 0.2);
-      c.stroke();
-      if (tier >= 3) {
-        const pipCount = Math.min(4, tier - 2);
-        c.fillStyle = tierColor;
-        for (let k = 0; k < pipCount; k++) {
-          const pp = toScreen(px + 0.14 + k * 0.12, py + 0.91);
-          c.beginPath();
-          c.arc(pp.x, pp.y + liftY, tier === 6 ? 2.5 : 2, 0, Math.PI * 2);
-          c.fill();
-        }
+      const pipCount = Math.min(4, tier - 2);
+      c.fillStyle = tierColor;
+      c.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      c.lineWidth = 1;
+      for (let k = 0; k < pipCount; k++) {
+        const pp = toScreen(px + 0.14 + k * 0.12, py + 1.025);
+        c.beginPath();
+        c.arc(pp.x, pp.y + liftY, tier === 6 ? 2.8 : 2.3, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
       }
       c.restore();
     }
@@ -1447,7 +1492,7 @@ export function createCampusMapController(
     // Diegetic Construction / Production / Retail / Idle Status Pill
     if (plot.construction || plot.production || plot.retail) {
       const topCenter = toScreen(px + 0.5, py + 0.5);
-      const pillY = Math.round(drawY + drawH * 0.22 + liftY);
+      const pillY = Math.round(Math.min(drawY + drawH * 0.22 + liftY, fittedY + 6));
       let pct = 0;
       let label = '';
       let barColor1 = '#337ab7';
@@ -1519,7 +1564,7 @@ export function createCampusMapController(
     } else if (def.recipes.length > 0 || def.isRetail) {
       // Subtle idle indicator badge
       const topCenter = toScreen(px + 0.5, py + 0.5);
-      const pillY = Math.round(drawY + drawH * 0.24 + liftY);
+      const pillY = Math.round(Math.min(drawY + drawH * 0.24 + liftY, fittedY + 6));
       c.save();
       roundRect(c, topCenter.x - 16, pillY - 8, 32, 16, 4);
       c.fillStyle = 'rgba(8, 8, 8, 0.68)';
@@ -1719,11 +1764,27 @@ export function createCampusMapController(
     const img = spriteCache.tree_cluster;
     if (!img || !img.complete || img.naturalWidth === 0) return;
     const pos = toScreen(gx, gy);
-    const size = Math.round(transform.u * 1.12 * scale);
+    const natW = img.naturalWidth || 1;
+    const natH = img.naturalHeight || 1;
+    const pad = natW >= 120 && natH >= 120 ? 10 : 0;
+    const sw = Math.max(1, natW - pad * 2);
+    const sh = Math.max(1, natH - pad * 2);
+    const treeW = Math.round(transform.u * 1.12 * scale);
+    const treeH = Math.round(treeW * (sh / sw));
     c.save();
     c.imageSmoothingEnabled = true;
     c.imageSmoothingQuality = 'medium';
-    c.drawImage(img, Math.round(pos.x - size * 0.5), Math.round(pos.y - size * 0.82), size, size);
+    c.drawImage(
+      img,
+      pad,
+      pad,
+      sw,
+      sh,
+      Math.round(pos.x - treeW * 0.5),
+      Math.round(pos.y - treeH * 0.85),
+      treeW,
+      treeH
+    );
     c.restore();
   }
 
