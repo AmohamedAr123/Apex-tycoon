@@ -174,7 +174,7 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'start_production',
-    description: 'Start run on idle plot (2-6h).',
+    description: 'Start run on idle plot (1-4h).',
     parameters: {
       type: 'object',
       properties: {
@@ -192,7 +192,7 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'set_daily_queue',
-    description: 'Queue <=24h (<=12x2h); 0-1 commit, 2+ tentative.',
+    description: 'Fill <=24h per plot using varied 1-4h blocks (max 4h, not identical repeats); slots 0-1 commit, 2+ free tentative.',
     parameters: {
       type: 'object',
       properties: {
@@ -204,9 +204,22 @@ export const AI_TOOL_DECLARATIONS = [
             type: 'object',
             properties: {
               plotIndex: { type: 'number' },
-              mode: { type: 'string' },
-              blocks: { type: 'array', items: { type: 'object' } },
+              mode: { type: 'string', enum: ['append', 'replace_queued', 'replace_all'] },
+              blocks: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    recipeId: { type: 'string' },
+                    quality: { type: 'number' },
+                    hours: { type: 'number' },
+                    buyMissingInputs: { type: 'boolean' },
+                  },
+                  required: ['recipeId'],
+                },
+              },
             },
+            required: ['plotIndex', 'blocks'],
           },
         },
       },
@@ -216,14 +229,26 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'replace_queued_operations',
-    description: 'Swap queued slots from fromQueueIndex.',
+    description: 'Swap queued slots from fromQueueIndex (leaves running job intact).',
     parameters: {
       type: 'object',
       properties: {
         plotIndex: { type: 'number' },
         fromQueueIndex: { type: 'number' },
-        source: { type: 'string' },
-        newBlocks: { type: 'array', items: { type: 'object' } },
+        source: { type: 'string', enum: ['dm_override', 'daily_plan'] },
+        newBlocks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              recipeId: { type: 'string' },
+              quality: { type: 'number' },
+              hours: { type: 'number' },
+              buyMissingInputs: { type: 'boolean' },
+            },
+            required: ['recipeId'],
+          },
+        },
       },
       required: ['plotIndex', 'fromQueueIndex', 'newBlocks'],
     },
@@ -372,7 +397,7 @@ export const AI_TOOL_DECLARATIONS = [
   {
     type: 'function',
     name: 'update_long_term_plan',
-    description: 'Save goal, horizon, trust, notes.',
+    description: 'Save 2-3 compared 24h options, chosen winner rationale, milestones, trust.',
     parameters: {
       type: 'object',
       properties: {
@@ -380,16 +405,36 @@ export const AI_TOOL_DECLARATIONS = [
         horizonHours: { type: 'number' },
         phase: { type: 'string', enum: ['expansion', 'optimization', 'research', 'liquidity', 'retail_push'] },
         planSteps: { type: 'array', items: { type: 'string' } },
-        milestones: { type: 'array', items: { type: 'object' } },
+        milestones: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              dueHours: { type: 'number' },
+              status: { type: 'string', enum: ['pending', 'active', 'done', 'blocked'] },
+            },
+          },
+        },
         preferredPartners: { type: 'array', items: { type: 'string' } },
-        partnerTrustUpdates: { type: 'array', items: { type: 'object' } },
+        partnerTrustUpdates: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              partnerId: { type: 'string' },
+              delta: { type: 'number' },
+              notes: { type: 'string' },
+            },
+          },
+        },
         fallbackAction: { type: 'string' },
         reasoningSummary: { type: 'string' },
         optionsConsidered: { type: 'array', items: { type: 'string' } },
         playerTrustDelta: { type: 'number' },
         notesToSelf: { type: 'string' },
       },
-      required: ['currentGoal'],
+      required: ['currentGoal', 'optionsConsidered', 'reasoningSummary'],
     },
   },
 ];
@@ -527,16 +572,17 @@ export function executeAiTool(
       plot.level = 1;
       // CMP-052: Reuse Gaussian abundance generator
       plot.abundance = def.hasAbundance ? rollGaussianAbundance() : null;
+      const buildHrs = Math.max(0.5, def.buildTimeHrs ?? 2);
       plot.construction = {
         kind: 'building',
         targetLevel: 1,
-        hoursTotal: Math.max(0.5, def.buildTimeHrs ?? 2),
+        hoursTotal: buildHrs,
         hoursElapsed: 0,
         costUsd: cost,
         refValueLoss: 0,
       };
       incrementOfflineAiActionCount();
-      return { ok: true, summary: `Started building ${def.name} on plot #${plotIndex + 1}.` };
+      return { ok: true, summary: `Started building ${def.name} on plot #${plotIndex + 1} (${buildHrs.toFixed(1)}h build, ${Math.max(0, 24 - buildHrs).toFixed(1)}h left in 24h plan).` };
     }
 
     case 'upgrade_building': {
@@ -555,16 +601,17 @@ export function executeAiTool(
       const cost = Math.round(bd.marketCostUsd);
       if (company.cash < cost) return { ok: false, reason: `Need $${cost.toLocaleString()} cash to upgrade to Lv.${nextLv}.` };
       company.cash = round2(company.cash - cost);
+      const upgHrs = Math.max(0.5, (def.buildTimeHrs ?? 2) * mult);
       plot.construction = {
         kind: 'upgrading',
         targetLevel: nextLv,
-        hoursTotal: Math.max(0.5, (def.buildTimeHrs ?? 2) * mult),
+        hoursTotal: upgHrs,
         hoursElapsed: 0,
         costUsd: cost,
         refValueLoss: bd.incomeStatementLoss,
       };
       incrementOfflineAiActionCount();
-      return { ok: true, summary: `Started upgrading ${def.name} to Lv.${nextLv}.` };
+      return { ok: true, summary: `Started upgrading ${def.name} to Lv.${nextLv} (${upgHrs.toFixed(1)}h upgrade, ${Math.max(0, 24 - upgHrs).toFixed(1)}h left in 24h plan).` };
     }
 
     case 'install_robots': {
@@ -855,8 +902,8 @@ export function executeAiTool(
         const rid = typeof rawBlock.recipeId === 'string' ? rawBlock.recipeId.trim() : '';
         const rec = def.recipes.find((r) => r.id === rid || r.outputId === rid);
         if (!rec) return { skipReason: `invalid recipe ${rid || 'empty'}` };
-        const hrs = clamp(Math.round(Number(rawBlock.hours ?? 2)), 2, 6);
-        const lv = Math.max(1, plot.level);
+        const hrs = clamp(Math.round(Number(rawBlock.hours ?? 2)), 1, 4);
+        const lv = Math.max(1, plot.construction ? plot.construction.targetLevel : plot.level);
         const unitsPerHr = (rec.outputQty / Math.max(0.05, rec.hoursPerBatch)) * lv;
         const cap = plot.buildingType === 'launch_pad' ? 30 : Infinity;
         const qty = Math.min(cap, Math.max(1, Math.round(unitsPerHr * hrs)));
@@ -878,7 +925,7 @@ export function executeAiTool(
               hoursPerBatch: actualHrs,
               unitCostEstimate: 0,
               upfrontWagesPaid: 0,
-              batchLevel: plot.level,
+              batchLevel: lv,
               targetUnits: qty,
               isUnitScaled: true,
               slotId,
@@ -960,10 +1007,11 @@ export function executeAiTool(
         const sc = rawSched as Record<string, unknown>;
         const plotIndex = Math.floor(Number(sc.plotIndex ?? -1));
         const plot = company.plots[plotIndex];
-        if (!plot || !plot.buildingType || plot.construction || plot.retail) {
+        if (!plot || !plot.buildingType || plot.retail) {
           skipped.push(`P${plotIndex}:unavailable`);
           continue;
         }
+        const isConstructing = Boolean(plot.construction);
         const def = BUILDINGS[plot.buildingType];
         if (!def || def.recipes.length === 0) {
           skipped.push(`P${plotIndex}:no_recipes`);
@@ -998,25 +1046,31 @@ export function executeAiTool(
 
         for (let bi = 0; bi < blocks.length; bi++) {
           if (usedSlots >= AI_MAX_QUEUE_SLOTS) {
-            skipped.push(`P${plotIndex}:cap_12_slots`);
+            skipped.push(`P${plotIndex}:cap_${AI_MAX_QUEUE_SLOTS}_slots`);
             break;
           }
           const rawB = blocks[bi] as Record<string, unknown>;
           if (!rawB || typeof rawB !== 'object') continue;
-          const reqHrs = clamp(Math.round(Number(rawB.hours ?? 2)), 2, 6);
-          if (usedHrs + reqHrs > effectiveMaxHrs + 0.05) {
+          const remSpace = effectiveMaxHrs - usedHrs;
+          if (remSpace < 0.75) {
             skipped.push(`P${plotIndex}:cap_${effectiveMaxHrs}h`);
             break;
           }
-          // Slot 0 (running immediately) and slot 1 (next 2h) commit upfront; slots >= 2 are free tentative!
-          const commitNow = usedSlots < 2;
-          const built = tryBuildSlot(plot, def, rawB, usedSlots, commitNow, 'daily_plan');
+          const reqHrs = Math.min(clamp(Math.round(Number(rawB.hours ?? 2)), 1, 4), Math.max(1, Math.round(remSpace)));
+          if (usedHrs + reqHrs > effectiveMaxHrs + 0.55) {
+            skipped.push(`P${plotIndex}:cap_${effectiveMaxHrs}h`);
+            break;
+          }
+          // Constructing/upgrading plots ALWAYS queue tentative ($0 upfront) post-construction slots!
+          // Ready plots commit slots 0-1 upfront; slots >= 2 are free tentative.
+          const commitNow = !isConstructing && usedSlots < 2;
+          const built = tryBuildSlot(plot, def, { ...rawB, hours: reqHrs }, usedSlots, commitNow, 'daily_plan');
           if (!built.order) {
             skipped.push(`P${plotIndex}:b${bi}:${built.skipReason ?? 'err'}`);
             if (commitNow) break;
             continue;
           }
-          if (!plot.production) {
+          if (!isConstructing && !plot.production) {
             built.order.status = 'active';
             plot.production = built.order;
           } else {
@@ -1032,7 +1086,10 @@ export function executeAiTool(
           added += 1;
         }
         if (added > 0) {
-          summaries.push(`P${plotIndex}: ${added}x (${addedHrs.toFixed(1)}h ${firstItem} Q${firstQ})`);
+          const constNote = isConstructing && plot.construction
+            ? ` post-${plot.construction.kind === 'upgrading' ? `upgLv${plot.construction.targetLevel}` : 'build'}(${Math.max(0, plot.construction.hoursTotal - plot.construction.hoursElapsed).toFixed(1)}h)`
+            : '';
+          summaries.push(`P${plotIndex}${constNote}: ${added}x (${addedHrs.toFixed(1)}h ${firstItem} Q${firstQ})`);
         }
       }
 
@@ -1100,7 +1157,7 @@ export function executeAiTool(
           skipped.push(`invalid_${rid}`);
           continue;
         }
-        const hrs = clamp(Math.round(Number(rawB.hours ?? 2)), 2, 6);
+        const hrs = clamp(Math.round(Number(rawB.hours ?? 2)), 1, 4);
         if (usedHrs + hrs > AI_MAX_QUEUE_HOURS + 0.05) {
           skipped.push(`cap_${AI_MAX_QUEUE_HOURS}h`);
           break;

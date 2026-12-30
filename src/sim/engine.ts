@@ -5321,7 +5321,7 @@ export function createDefaultAiSettings(): AiSettings {
     plannerModel: 'gemini-3.5-flash-lite',
     fallbackModel: 'gemini-3.1-flash-lite',
     thinkingLevel: 'medium',
-    dmThinkingLevel: 'minimal',
+    dmThinkingLevel: 'medium',
     useFastTriage: true,
   };
 }
@@ -5582,7 +5582,7 @@ export function setAiDailyBudget(_s: GameState, _budget: number): void {
   // Deprecated — daily AI call cap removed; rely on real server HTTP 429 quota fallback.
 }
 
-export const AI_MAX_QUEUE_SLOTS = 12;
+export const AI_MAX_QUEUE_SLOTS = 16;
 export const AI_MAX_QUEUE_HOURS = 24;
 
 export function getAiAoPct(company: AiCompanyState): number {
@@ -5624,6 +5624,9 @@ export function getAiEffectiveHourlyWage(company: AiCompanyState, plot: PlotStat
 
 export function getAiPlotQueuedHours(plot: PlotState): number {
   let hrs = 0;
+  if (plot.construction) {
+    hrs += Math.max(0, plot.construction.hoursTotal - plot.construction.hoursElapsed);
+  }
   if (plot.production) {
     const ord = plot.production;
     hrs += Math.max(0, (ord.batchesTotal - ord.batchesDone) * ord.hoursPerBatch - ord.hoursElapsed);
@@ -5763,6 +5766,9 @@ export function tickAiCompaniesProgress(s: GameState, dtHours: number, cb?: SimC
           const wasUpgrade = plot.construction.kind === 'upgrading';
           plot.level = plot.construction.targetLevel;
           plot.construction = null;
+          if (Array.isArray(plot.productionQueue) && plot.productionQueue.length > 0 && !plot.production && !plot.retail) {
+            promoteNextAiQueuedProduction(s, company, plot, cb);
+          }
           cb?.onAiTrigger?.(company.id, wasUpgrade ? 'UPGRADE_FINISHED' : 'BUILDING_FINISHED', { plotIndex: plot.index });
         }
       }

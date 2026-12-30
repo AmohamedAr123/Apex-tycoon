@@ -3294,7 +3294,7 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
     case 'profile':
       return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${s.aiSettings?.enabled ? 1 : 0}:${s.aiSettings?.useFastTriage !== false ? 1 : 0}:${s.aiSettings?.plannerModel ?? ''}:${s.aiSettings?.fallbackModel ?? ''}:${s.aiSettings?.thinkingLevel ?? ''}:${s.aiSettings?.dmThinkingLevel ?? ''}:${s.aiSettings?.callsToday ?? 0}:${draft.aiServerConfigured ? 1 : 0}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.enabled ? 1 : 0}:${c.lastStatus ?? ''}`).join(',')}:${Math.floor(getCompanyValue(s) / 500)}`;
     case 'chat':
-      return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}`).join(',')}`;
+      return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}:${c.lastInsight?.timestampMs ?? 0}`).join(',')}`;
     case 'simulator':
       return `sim:${JSON.stringify(draft.simulator ?? {})}:${(s.simSavedScenarios ?? []).length}:${s.playerLevel}:${Math.floor(s.cash / 100)}`;
     case 'settings':

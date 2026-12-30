@@ -176,6 +176,7 @@ export interface AiCompanyState {
   lastStatus?: AiRuntimeStatus;
   lastError?: string;
   lastInteractionId?: string;
+  lastInsight?: import('../types').AiMessageInsight;
 }
 
 export interface AiSettings {

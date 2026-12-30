@@ -1975,6 +1975,10 @@ document.addEventListener('click', (e) => {
     case 'send-dm': {
       const pid = target.dataset.partner ?? draft.selectedPartnerId ?? '';
       if (pid && sendPartnerDm(state, pid, draft.dmDraft, simCallbacks)) {
+        const aiC = state.aiCompanies?.[pid];
+        if (aiC && state.aiSettings?.enabled && aiC.enabled && draft.aiServerConfigured) {
+          aiC.lastStatus = 'thinking';
+        }
         draft.dmDraft = '';
         persistActiveSave();
       }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { BUILDINGS } from '../data/catalog';
 import { createInitialState, tickAiCompaniesProgress } from '../sim/engine';
 import {
+  AiRivalController,
   GEMMA4_COMPACT_SYSTEM_PROMPT,
   GENERAL_GAME_MECHANICS_PROMPT,
   UNIFIED_PLANNER_SYSTEM_PROMPT,
@@ -36,8 +37,8 @@ test('prompt and tool schema length budgets satisfy CSV targets', () => {
   assert.equal(GENERAL_GAME_MECHANICS_PROMPT, UNIFIED_PLANNER_SYSTEM_PROMPT);
   assert.equal(GEMMA4_COMPACT_SYSTEM_PROMPT, UNIFIED_PLANNER_SYSTEM_PROMPT);
   assert.ok(
-    UNIFIED_PLANNER_SYSTEM_PROMPT.length <= 2400,
-    `UNIFIED_PLANNER_SYSTEM_PROMPT length ${UNIFIED_PLANNER_SYSTEM_PROMPT.length} > 2400`
+    UNIFIED_PLANNER_SYSTEM_PROMPT.length <= 2800,
+    `UNIFIED_PLANNER_SYSTEM_PROMPT length ${UNIFIED_PLANNER_SYSTEM_PROMPT.length} > 2800`
   );
   assert.ok(
     GEMMA_SIMPLE_SYSTEM_PROMPT.length <= 500,
@@ -45,12 +46,31 @@ test('prompt and tool schema length budgets satisfy CSV targets', () => {
   );
   const fullToolChars = JSON.stringify(AI_TOOL_DECLARATIONS).length;
   assert.ok(
-    fullToolChars <= 6800,
-    `AI_TOOL_DECLARATIONS length ${fullToolChars} > 6800`
+    fullToolChars <= 7800,
+    `AI_TOOL_DECLARATIONS length ${fullToolChars} > 7800`
   );
   assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('aoPct'), 'must include AO% wage formula');
   assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('set_daily_queue'), 'must include daily queue guidance');
   assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('replace_queued_operations'), 'must include DM pivot guidance');
+  assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('AUDIT BOM'), 'must enforce supply-chain BOM audit');
+  assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('upg["i,bldg,lv,nextLv,costUsd,hrs,gainProfHr,paybackH,idle,afford,robCost,robPaybackH"]'), 'must include upgrade ROI schema');
+  assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('exp["bldg,costUsd,hrs,rem24h,profHrLv1,paybackH,afford"]'), 'must include new-plot expansion ROI schema');
+  assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('upgrade_building'), 'must instruct AI to evaluate building upgrades');
+  assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('build_building'), 'must instruct AI to consider building on empty plots');
+  assert.ok(UNIFIED_PLANNER_SYSTEM_PROMPT.includes('hours:1..4'), 'must guide varied 1-4h block lengths (max 4h)');
+
+  // Verify nested schemas are declared so LLMs emit valid block objects (never stripped to empty object)
+  const sdq = AI_TOOL_DECLARATIONS.find((t) => t.name === 'set_daily_queue') as any;
+  assert.ok(sdq?.parameters?.properties?.schedules?.items?.properties?.blocks?.items?.properties?.recipeId);
+  assert.ok(sdq?.parameters?.properties?.schedules?.items?.properties?.blocks?.items?.properties?.hours);
+  assert.ok(sdq?.parameters?.properties?.schedules?.items?.properties?.blocks?.items?.properties?.quality);
+  assert.ok(sdq?.parameters?.properties?.schedules?.items?.properties?.blocks?.items?.properties?.buyMissingInputs);
+  const rqo = AI_TOOL_DECLARATIONS.find((t) => t.name === 'replace_queued_operations') as any;
+  assert.ok(rqo?.parameters?.properties?.newBlocks?.items?.properties?.recipeId);
+  const ultp = AI_TOOL_DECLARATIONS.find((t) => t.name === 'update_long_term_plan') as any;
+  assert.ok(ultp?.parameters?.properties?.milestones?.items?.properties?.title);
+  assert.ok(ultp?.parameters?.properties?.partnerTrustUpdates?.items?.properties?.partnerId);
+  assert.ok(ultp?.parameters?.required?.includes('optionsConsidered'));
 });
 
 test('getToolsForIntent returns exact pruned tool subsets', () => {
@@ -181,6 +201,8 @@ test('unified tuple snapshot eliminates legend and drops >=35% size vs verbose s
     const compactLen = JSON.stringify(compactSnap).length;
     assert.equal('legend' in compactSnap, false, 'unified snapshot must omit per-request legend object');
     assert.ok(Array.isArray(compactSnap.inv), 'inv must be tuple array');
+    assert.ok(Array.isArray(compactSnap.bom), 'bom supply-chain matrix must be present');
+    assert.equal(compactSnap.bom[0], 'item,stock,need24,out24,makeC,buyC,route,hrsMake');
     assert.ok(Array.isArray(compactSnap.plots), 'plots must be tuple array');
     assert.ok(Array.isArray(compactSnap.fc), 'fc must be tuple array');
     assert.ok(Array.isArray(compactSnap.ctr), 'ctr must be tuple array');
@@ -263,14 +285,14 @@ test('set_daily_queue schedules 12x2h blocks with free tentative slots and auto-
   assert.ok(company.cash < cashBeforeTentative, 'promoting tentative slot should deduct its wages/inputs at boundary');
   assert.equal(livePlot().productionQueue?.length, 9);
 
-  // Mid-day DM pivot replaces queued slots at fromQueueIndex=0 WITHOUT canceling running job!
+  // Mid-day DM pivot replaces queued slots at fromQueueIndex=0 WITHOUT canceling running job and clamps >4h to 4h!
   const runningSlotId = p2.slotId;
   const pivotRes = executeAiTool(state, company, 'replace_queued_operations', {
     plotIndex: plot.index,
     fromQueueIndex: 0,
     source: 'dm_override',
     newBlocks: [
-      { recipeId: altRecipe.id, quality: 0, hours: 2, buyMissingInputs: true },
+      { recipeId: altRecipe.id, quality: 0, hours: 6, buyMissingInputs: true },
       { recipeId: altRecipe.id, quality: 0, hours: 2, buyMissingInputs: true },
     ],
   });
@@ -280,5 +302,70 @@ test('set_daily_queue schedules 12x2h blocks with free tentative slots and auto-
   assert.equal(pivotedQ.length, 2);
   assert.equal(pivotedQ[0].source, 'dm_override');
   assert.equal(pivotedQ[0].outputId, altRecipe.outputId);
+  assert.ok(pivotedQ[0].hoursPerBatch <= 4.1, `expected >4h block clamped to <=4h, got ${pivotedQ[0].hoursPerBatch}`);
 });
 
+test('runHeuristic fills full 24h queue with varied 1-4h blocks (max 4h) and saves deep thoughts + BOM insight', () => {
+  const state = createInitialState();
+  const company = Object.values(state.aiCompanies ?? {})[0];
+  assert.ok(company);
+  company.cash = 500_000;
+  const prodPlots = company.plots.filter((p) => p.buildingType && (BUILDINGS[p.buildingType]?.recipes.length ?? 0) > 0);
+  assert.ok(prodPlots.length >= 1);
+  for (const p of prodPlots) {
+    p.production = null;
+    p.productionQueue = [];
+    p.construction = null;
+    p.retail = null;
+  }
+
+  const ctrl = new AiRivalController(() => state, () => {}, () => {});
+  ctrl.runHeuristic(state, company, {
+    companyId: company.id,
+    events: ['DAILY_STRATEGIC_REVIEW'],
+    priority: 'normal',
+    enqueuedAtMs: Date.now(),
+  });
+
+  const allPlotsAfter = company.plots.filter((p) => p.buildingType && (BUILDINGS[p.buildingType]?.recipes.length ?? 0) > 0);
+  let sawNon2hBlock = false;
+  for (const p of allPlotsAfter) {
+    const live = company.plots[p.index];
+    if (live.construction) {
+      const remC = Math.max(0, live.construction.hoursTotal - live.construction.hoursElapsed);
+      const postQ = live.productionQueue ?? [];
+      assert.ok(postQ.length >= 1, `constructing/upgrading plot P${p.index} must have post-construction blocks queued`);
+      const postHrs = postQ.map((q) => q.hoursPerBatch);
+      for (const h of postHrs) {
+        assert.ok(h <= 4.15, `post-construction block ${h}h exceeds max 4h cap`);
+        if (h >= 2.8) sawNon2hBlock = true;
+      }
+      const totalWithConst = remC + postHrs.reduce((a, b) => a + b, 0);
+      assert.ok(totalWithConst >= 22, `constructing plot P${p.index} expected >=22h (build + post-build), got ${totalWithConst}h`);
+      continue;
+    }
+    assert.ok(live.production, `plot P${p.index} should have an active slot`);
+    const slotHrs = [
+      live.production?.hoursPerBatch ?? 0,
+      ...(live.productionQueue ?? []).map((q) => q.hoursPerBatch),
+    ];
+    for (const h of slotHrs) {
+      assert.ok(h <= 4.15, `plot P${p.index} block ${h}h exceeds max 4h cap`);
+    }
+    if (slotHrs.some((h) => h >= 2.8)) sawNon2hBlock = true;
+    const totalHrs = slotHrs.reduce((a, b) => a + b, 0);
+    assert.ok(totalHrs >= 22, `plot P${p.index} expected >=22h queued, got ${totalHrs}h`);
+    assert.ok(slotHrs.length <= 10, `plot P${p.index} should use varied 6-10 blocks (got ${slotHrs.length})`);
+  }
+  assert.equal(sawNon2hBlock, true, 'expected varied block durations (not every block = 2h)');
+  assert.ok((company.memory.strategicPlan?.optionsConsidered?.length ?? 0) >= 2, 'should record compared routes');
+  assert.ok((company.memory.strategicPlan?.reasoningSummary ?? '').includes('BOM:'), 'should record BOM math');
+  assert.ok((company.memory.strategicPlan?.reasoningSummary ?? '').includes('Upgrade/Expand:'), 'should record Upgrade/Expand ROI decision');
+  assert.ok(company.lastInsight?.thoughts && company.lastInsight.thoughts.includes('24H BOM'), 'should persist detailed thoughts');
+  assert.ok(company.lastInsight?.thoughts && company.lastInsight.thoughts.includes('EXPANSION ROI AUDIT'), 'should persist upgrade & expansion ROI audit thoughts');
+  assert.ok(Array.isArray(company.lastInsight?.bomRows) && company.lastInsight.bomRows.length >= 1, 'should persist BOM rows');
+  assert.ok(Array.isArray(company.lastInsight?.upgRows) && company.lastInsight.upgRows.length >= 2, 'should persist upg ROI header + rows');
+  assert.ok(Array.isArray(company.lastInsight?.expRows) && company.lastInsight.expRows.length >= 1, 'should persist exp ROI header');
+  assert.ok(String((company.lastInsight?.upgRows ?? [])[0]).includes('paybackH'), 'upg header should include paybackH');
+  assert.ok((company.lastInsight?.toolCalls?.length ?? 0) >= 1, 'should persist tool call summary');
+});

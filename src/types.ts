@@ -743,6 +743,20 @@ export interface AiMessageEffect {
   actionsTaken: string[];
 }
 
+export interface AiMessageInsight {
+  modelUsed?: string;
+  thinkingLevel?: string;
+  event?: string;
+  timestampMs: number;
+  thoughts?: string;
+  bomRows?: unknown[];
+  upgRows?: unknown[];
+  expRows?: unknown[];
+  optionsConsidered?: string[];
+  reasoningSummary?: string;
+  toolCalls?: Array<{ name: string; ok: boolean; summary: string }>;
+}
+
 export interface PartnerMessage {
   id: string;
   partnerId: string;
@@ -753,6 +767,7 @@ export interface PartnerMessage {
   channel?: 'general' | 'trade' | 'help' | 'dms';
   authorName?: string;
   effects?: AiMessageEffect;
+  insight?: AiMessageInsight;
 }
 
 export interface PlayerChatMessage {

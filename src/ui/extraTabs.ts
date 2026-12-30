@@ -16,6 +16,7 @@ import {
   getNetWorth,
 } from '../sim/engine';
 import type { GameState } from '../types';
+import { renderAiInsightHtml, renderAiLoadingCardHtml, renderDailyQueueTimelineHtml } from './aiLab';
 import type { UiDraft } from './render';
 
 function esc(v: string): string {
@@ -735,7 +736,15 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                         <button class="btn tiny" data-action="view-company" data-partner="${esc(activePartner.id)}">View Campus &amp; Buildings</button>
                       </div>
                     </div>
-                    <div style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;margin-top:8px;">
+                    ${(() => {
+                      const aiC = s.aiCompanies?.[activePartner.id] ?? null;
+                      if (!aiC) return '';
+                      return `<div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+                        ${renderDailyQueueTimelineHtml(aiC)}
+                        ${renderAiInsightHtml(aiC.lastInsight, 'Latest Deep Thoughts & 24h BOM Calculations', false)}
+                      </div>`;
+                    })()}
+                    <div style="display:flex;flex-direction:column;gap:6px;max-height:420px;overflow-y:auto;margin-top:8px;">
                       ${(s.partnerMessages ?? [])
                         .filter((m) => m.partnerId === activePartner.id)
                         .map((m) => {
@@ -757,18 +766,37 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                                 </div>`;
                               })()
                             : '';
+                          const insightHtml =
+                            m.sender === 'partner' && m.insight
+                              ? `<div style="margin-top:6px;">${renderAiInsightHtml(m.insight, 'Deep Thoughts & Calculations (this reply)', false)}</div>`
+                              : '';
                           return `
                         <div style="padding:7px;border-radius:6px;border:1px solid var(--border);background:${m.sender === 'player' ? 'rgba(59,130,246,0.1)' : 'var(--well-bg)'};">
                           <div class="tiny muted"><b>${m.sender === 'player' ? esc(s.companyName) : esc(activePartner.name)}</b> · D${m.day}</div>
-                          <div style="font-size:12px;">${esc(m.text)}</div>
+                          <div style="font-size:12px;white-space:pre-wrap;">${esc(m.text)}</div>
                           ${effHtml}
+                          ${insightHtml}
                         </div>`;
                         })
                         .join('') || `<div class="tiny muted">No messages with ${esc(activePartner.name)} yet.</div>`}
+                      ${(() => {
+                        const aiC = s.aiCompanies?.[activePartner.id];
+                        if (aiC?.lastStatus !== 'thinking') return '';
+                        const mdl = s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite';
+                        const lvl = s.aiSettings?.thinkingLevel ?? 'medium';
+                        return `<div style="margin-top:4px;">${renderAiLoadingCardHtml(
+                          `${activePartner.name} is thinking`,
+                          `Using ${mdl} (${lvl} thinking) to run full BOM, upgrade ROI, and 24h queue checks...`,
+                          ['Reading Your DM', 'Auditing 24h BOM', 'Evaluating Upgrades & Robots', 'Updating 1–4h Queue']
+                        )}</div>`;
+                      })()}
                     </div>
                     <div style="display:flex;gap:6px;margin-top:8px;">
-                      <input type="text" placeholder="Message ${esc(activePartner.name)}..." value="${esc(draft.dmDraft ?? '')}" data-draft-input="dmDraft" style="flex:1;padding:6px 8px;font-size:12px;" />
-                      <button class="btn primary tiny" data-action="send-dm" data-partner="${esc(activePartner.id)}">Send DM</button>
+                      ${(() => {
+                        const thinking = s.aiCompanies?.[activePartner.id]?.lastStatus === 'thinking';
+                        return `<input type="text" placeholder="Message ${esc(activePartner.name)} (uses full AI BOM & planning system)..." value="${esc(draft.dmDraft ?? '')}" data-draft-input="dmDraft" style="flex:1;padding:6px 8px;font-size:12px;" ${thinking ? 'disabled' : ''} />
+                        <button class="btn primary tiny" data-action="send-dm" data-partner="${esc(activePartner.id)}" ${thinking ? 'disabled' : ''}>${thinking ? '<span class="ai-btn-spinner" style="width:10px;height:10px;border-width:1.5px;margin-right:4px;"></span>Thinking...' : 'Send DM'}</button>`;
+                      })()}
                     </div>
                   </div>
                 </div>`

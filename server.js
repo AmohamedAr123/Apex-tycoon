@@ -450,7 +450,16 @@ app.post('/api/ai/plan', async (req, res) => {
 });
 
 app.use('/assets', express.static(path.join(__dirname, 'assets')));
-app.use('/dist', express.static(path.join(__dirname, 'dist')));
+app.use(
+  '/dist',
+  express.static(path.join(__dirname, 'dist'), {
+    etag: false,
+    maxAge: 0,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'no-store, must-revalidate');
+    },
+  })
+);
 
 app.get('/', (_req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
