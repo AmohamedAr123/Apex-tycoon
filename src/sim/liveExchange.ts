@@ -35,7 +35,8 @@ export type LiveWaitingDemandReason =
   | 'no_asks'
   | 'quality_too_low'
   | 'insufficient_cash'
-  | 'self_ask_only';
+  | 'self_ask_only'
+  | 'awaiting_match';
 
 export interface LiveExchangeLogEntry {
   seq: number;
@@ -330,8 +331,8 @@ export function refreshWaitingDemandReasons(
         if (buyer && buyer.cash < minEligiblePrice) {
           wd.blockedReason = 'insufficient_cash';
         } else {
-          // Matching ask now exists and buyer has cash; clear stale block labels (e.g., quality_too_low)
-          wd.blockedReason = undefined;
+          // Matching ask now exists and buyer has cash; mark awaiting match instead of leaving stale block labels or undefined
+          wd.blockedReason = 'awaiting_match';
         }
       } else if (hasSelfAsk) {
         wd.blockedReason = 'self_ask_only';
@@ -1812,19 +1813,21 @@ export function runCompanyCancelStaleOrders(
             reason: `Forfeited 4% fee ($${ord.feePaid.toFixed(2)}) cancelling after ${age}h (<48h)`,
           });
         }
-        pushLiveLog(lex, {
-          type: 'learn_adjust',
-          simHour: lex.simHour,
-          companyId: co.id,
-          companyName: co.name,
-          itemId: ord.itemId,
-          quality: ord.quality,
-          qty: 0,
-          price: ord.unitPrice,
-          feeUsd: 0,
-          deltaUsd: 0,
-          reason: `Bias ${beforeBias >= 0 ? '+' : ''}${beforeBias.toFixed(3)} → ${mem.priceAdjustmentBias >= 0 ? '+' : ''}${mem.priceAdjustmentBias.toFixed(3)} after <48h fee loss`,
-        });
+        if (Math.abs(mem.priceAdjustmentBias - beforeBias) >= 0.015) {
+          pushLiveLog(lex, {
+            type: 'learn_adjust',
+            simHour: lex.simHour,
+            companyId: co.id,
+            companyName: co.name,
+            itemId: ord.itemId,
+            quality: ord.quality,
+            qty: 0,
+            price: ord.unitPrice,
+            feeUsd: 0,
+            deltaUsd: 0,
+            reason: `Bias ${beforeBias >= 0 ? '+' : ''}${beforeBias.toFixed(3)} → ${mem.priceAdjustmentBias >= 0 ? '+' : ''}${mem.priceAdjustmentBias.toFixed(3)} after <48h fee loss`,
+          });
+        }
       }
       syncBookToGameMarket(s, book);
     }
@@ -1920,19 +1923,21 @@ export function runCompanyLearningStep(
       mem.priceAdjustmentBias = next;
       mem.lastNote = `${before >= 0 ? '+' : ''}${before.toFixed(3)} → ${next >= 0 ? '+' : ''}${next.toFixed(3)} (${why})`;
       transitions.push(`${RESOURCES[mem.itemId]?.name ?? mem.itemId} Q${mem.quality}: ${mem.lastNote}`);
-      pushLiveLog(lex, {
-        type: 'learn_adjust',
-        simHour: lex.simHour,
-        companyId: co.id,
-        companyName: co.name,
-        itemId: mem.itemId,
-        quality: mem.quality,
-        qty: 0,
-        price: book?.spot ?? 0,
-        feeUsd: 0,
-        deltaUsd: 0,
-        reason: `#${co.id} bias ${mem.lastNote}`,
-      });
+      if (Math.abs(next - before) >= 0.015) {
+        pushLiveLog(lex, {
+          type: 'learn_adjust',
+          simHour: lex.simHour,
+          companyId: co.id,
+          companyName: co.name,
+          itemId: mem.itemId,
+          quality: mem.quality,
+          qty: 0,
+          price: book?.spot ?? 0,
+          feeUsd: 0,
+          deltaUsd: 0,
+          reason: `#${co.id} bias ${mem.lastNote}`,
+        });
+      }
     }
   }
 

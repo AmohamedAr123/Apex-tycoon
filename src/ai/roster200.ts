@@ -311,8 +311,9 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     mode: 'production',
     stages: [
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 1.0 },
-      { buildingType: 'forest_nursery', items: ['tree'], tier: 'mid', weight: 1.2 },
-      { buildingType: 'farm', items: ['wood', 'seeds'], tier: 'output', weight: 1.8 },
+      { buildingType: 'forest_nursery', items: ['tree'], tier: 'mid', weight: 1.0 },
+      { buildingType: 'farm', items: ['seeds'], tier: 'output', weight: 1.6 },
+      { buildingType: 'farm', items: ['wood'], tier: 'output', weight: 1.0 },
     ],
     prefixes: ['Cedar', 'Pine', 'Timberline', 'Sprout', 'Deepwood', 'Alder', 'Fern'],
     cores: ['Nursery', 'Timber', 'Seeds', 'Forestry', 'Botanics'],
@@ -381,7 +382,8 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 0.9 },
       { buildingType: 'farm', items: ['apples', 'oranges', 'sugarcane'], tier: 'input', weight: 1.4 },
       { buildingType: 'food_processing_plant', items: ['sugar'], tier: 'mid', weight: 0.9 },
-      { buildingType: 'beverage_factory', items: ['apple_juice', 'apple_cider', 'orange_juice', 'ginger_beer', 'ethanol'], tier: 'output', weight: 1.7 },
+      { buildingType: 'beverage_factory', items: ['ethanol'], tier: 'output', weight: 0.9 },
+      { buildingType: 'beverage_factory', items: ['apple_juice', 'apple_cider', 'orange_juice', 'ginger_beer'], tier: 'output', weight: 1.4 },
     ],
     prefixes: ['Crisp', 'Pressed', 'Frosty', 'Citrus', 'Amber', 'Orchard', 'Clear'],
     cores: ['Beverage', 'Cider', 'Juices', 'Bottling', 'Drinks'],
@@ -450,7 +452,8 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     stages: [
       { buildingType: 'power_plant', items: ['power'], tier: 'input', weight: 1.0 },
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 0.8 },
-      { buildingType: 'mine', items: ['iron_ore', 'bauxite', 'gold_ore', 'minerals'], tier: 'output', weight: 2.6 },
+      { buildingType: 'mine', items: ['gold_ore'], tier: 'output', weight: 1.5 },
+      { buildingType: 'mine', items: ['iron_ore', 'bauxite', 'minerals'], tier: 'output', weight: 1.8 },
     ],
     prefixes: ['Ironbark', 'Deepvein', 'Granite', 'Strata', 'Core', 'Pickaxe', 'Ridge'],
     cores: ['Mining', 'Minerals', 'Ore', 'Extraction', 'Resources'],
@@ -501,8 +504,8 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     prefixes: ['Voltline', 'Gridcore', 'Turbine', 'Current', 'Beacon', 'Spark', 'Megawatt'],
     cores: ['Power', 'Utilities', 'Energy', 'Grid', 'Electric'],
     suffixes: ['Corp', 'Co', 'LLC', 'Group', 'Inc'],
-    levelBias: 'mid',
-    cashMult: 0.96,
+    levelBias: 'high',
+    cashMult: 1.05,
   },
   {
     id: 'water_utility',
@@ -545,8 +548,9 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     stages: [
       { buildingType: 'power_plant', items: ['power'], tier: 'input', weight: 0.8 },
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 0.7 },
-      { buildingType: 'quarry', items: ['sand', 'clay', 'limestone'], tier: 'mid', weight: 1.4 },
-      { buildingType: 'concrete_plant', items: ['bricks', 'cement', 'reinforced_concrete'], tier: 'output', weight: 1.9 },
+      { buildingType: 'quarry', items: ['sand', 'clay', 'limestone'], tier: 'mid', weight: 1.3 },
+      { buildingType: 'concrete_plant', items: ['cement'], tier: 'output', weight: 1.5 },
+      { buildingType: 'concrete_plant', items: ['bricks', 'reinforced_concrete'], tier: 'output', weight: 1.3 },
     ],
     prefixes: ['Mortar', 'Brickyard', 'Keystone', 'Cornerstone', 'Trowel', 'Kiln'],
     cores: ['Concrete', 'Masonry', 'Materials', 'Works', 'Builders'],
@@ -597,8 +601,9 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     mode: 'production',
     stages: [
       { buildingType: 'power_plant', items: ['power'], tier: 'input', weight: 1.0 },
-      { buildingType: 'mine', items: ['iron_ore', 'bauxite', 'gold_ore'], tier: 'mid', weight: 1.6 },
-      { buildingType: 'factory', items: ['steel', 'aluminium', 'golden_bars'], tier: 'output', weight: 2.0 },
+      { buildingType: 'mine', items: ['iron_ore', 'bauxite', 'gold_ore'], tier: 'mid', weight: 1.5 },
+      { buildingType: 'factory', items: ['steel'], tier: 'output', weight: 1.6 },
+      { buildingType: 'factory', items: ['aluminium', 'golden_bars'], tier: 'output', weight: 1.1 },
     ],
     prefixes: ['Crucible', 'Smelter', 'Anvil', 'Alloy', 'Forge', 'Billet', 'Ingot'],
     cores: ['Steel', 'Metals', 'Smelting', 'Alloys', 'Industries'],
@@ -976,6 +981,10 @@ const LINES_BY_SPECIALTY = new Map<RosterSpecialty, ProductionLineDef[]>();
 for (const line of PRODUCTION_LINES) {
   const arr = LINES_BY_SPECIALTY.get(line.specialty) ?? [];
   arr.push(line);
+  // Give power_generation a 2x selection share inside Energy, Water & Logistics so grid supply matches industrial demand
+  if (line.id === 'power_generation') {
+    arr.push(line);
+  }
   LINES_BY_SPECIALTY.set(line.specialty, arr);
 }
 
@@ -2111,6 +2120,7 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
     ...BACKBONE_ITEM_IDS.filter((id) => id !== 'water' && id !== 'power'),
     'seeds',
     'gold_ore',
+    'ethanol',
     'water',
     'power',
   ];
