@@ -24,6 +24,7 @@ import {
 } from '../sim/engine';
 import type { GameState } from '../types';
 import type { UiDraft } from './render';
+import { renderRoster200Browser } from './rosterBrowser';
 
 function esc(v: string): string {
   return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -851,37 +852,47 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
           }
         </div>
         <div style="font-family:var(--font-heading);font-size:16px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;">
-          ${isDetail ? esc(selectedName ?? '') : draft.encMode === 'items' ? 'RESOURCES' : 'BUILDINGS'}
+          ${isDetail ? esc(selectedName ?? '') : draft.encMode === 'companies' ? 'COMPANIES (200)' : draft.encMode === 'items' ? 'RESOURCES' : 'BUILDINGS'}
         </div>
-        <div style="display:flex;gap:4px;">
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
           <button class="btn btn-xs ${draft.encMode === 'buildings' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="buildings">Buildings (${BUILDING_LIST.length})</button>
           <button class="btn btn-xs ${draft.encMode === 'items' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="items">Resources (${RESOURCE_LIST.filter((r) => !LEGACY_ITEM_IDS.has(r.id)).length})</button>
+          <button class="btn btn-xs ${draft.encMode === 'companies' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="companies">Companies (200)</button>
         </div>
       </div>
 
       ${
         !isDetail
-          ? `<div style="padding:10px 12px 0;">
-              <input type="text" class="search-input" style="margin-bottom:4px;font-size:14px;padding:8px 12px;" placeholder="Search encyclopedia" value="${esc(draft.encSearch)}" data-draft-input="encSearch" />
-            </div>`
+          ? draft.encMode === 'companies'
+            ? draft.rosterSelectedCompanyId
+              ? ''
+              : `<div style="padding:8px 10px 0;">
+                  <input type="text" class="search-input" style="margin-bottom:4px;font-size:13px;padding:7px 10px;" placeholder="Search name, #id, line, building, or tag..." value="${esc(draft.rosterSearch ?? '')}" data-draft-input="rosterSearch" />
+                </div>`
+            : `<div style="padding:10px 12px 0;">
+                <input type="text" class="search-input" style="margin-bottom:4px;font-size:14px;padding:8px 12px;" placeholder="Search encyclopedia" value="${esc(draft.encSearch)}" data-draft-input="encSearch" />
+              </div>`
           : ''
       }
 
-      <div class="panel-body" data-scroll-id="enc-body" style="padding:12px;overflow-y:auto;max-height:calc(100vh - 220px);">
+      <div class="panel-body" data-scroll-id="enc-body" style="padding:10px;overflow-y:auto;max-height:calc(100vh - 220px);">
         ${
           draft.encSelectedType === 'item' && draft.encSelectedId
             ? renderItemDetail(s, draft, draft.encSelectedId)
             : draft.encSelectedType === 'building' && draft.encSelectedId
               ? renderBuildingDetail(s, draft, draft.encSelectedId)
-              : draft.encMode === 'items'
-                ? renderGroupedItems()
-                : renderGroupedBuildings()
+              : draft.encMode === 'companies'
+                ? renderRoster200Browser(s, draft)
+                : draft.encMode === 'items'
+                  ? renderGroupedItems()
+                  : renderGroupedBuildings()
         }
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--border);background:var(--panel-bg);">
-        <button class="btn" style="border:none;border-radius:0;height:40px;font-weight:700;${draft.encMode === 'buildings' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="buildings">Buildings</button>
-        <button class="btn" style="border:none;border-left:1px solid var(--border);border-radius:0;height:40px;font-weight:700;${draft.encMode === 'items' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="items">Resources</button>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;border-top:1px solid var(--border);background:var(--panel-bg);">
+        <button class="btn" style="border:none;border-radius:0;height:38px;font-size:12px;font-weight:700;${draft.encMode === 'buildings' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="buildings">Buildings</button>
+        <button class="btn" style="border:none;border-left:1px solid var(--border);border-radius:0;height:38px;font-size:12px;font-weight:700;${draft.encMode === 'items' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="items">Resources</button>
+        <button class="btn" style="border:none;border-left:1px solid var(--border);border-radius:0;height:38px;font-size:12px;font-weight:700;${draft.encMode === 'companies' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="companies">Companies</button>
       </div>
     </div>
   `;

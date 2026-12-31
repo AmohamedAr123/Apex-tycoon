@@ -13,6 +13,8 @@ import {
   upsertSlotMeta,
 } from './platform';
 import { AiRivalController } from './ai/controller';
+import { applyRoster200Overrides, getRoster200 } from './ai/roster200';
+import { routeRoomMessage } from './ai/roomRouter';
 import {
   initAudioAssets,
   isMusicMuted,
@@ -1762,9 +1764,83 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'enc-mode': {
-      draft.encMode = target.dataset.mode === 'buildings' ? 'buildings' : 'items';
+      const m = target.dataset.mode;
+      draft.encMode = m === 'buildings' ? 'buildings' : m === 'companies' ? 'companies' : 'items';
       draft.encSelectedType = null;
       draft.encSelectedId = null;
+      draft.rosterSelectedCompanyId = null;
+      playSfx('click');
+      break;
+    }
+    case 'open-roster-200': {
+      draft.drawerOpen = false;
+      draft.encMode = 'companies';
+      draft.encSelectedType = null;
+      draft.encSelectedId = null;
+      draft.rosterSelectedCompanyId = null;
+      state.selectedTab = 'encyclopedia';
+      playSfx('click');
+      break;
+    }
+    case 'open-roster-profile': {
+      const cid = target.dataset.companyId ?? '';
+      if (cid) {
+        draft.drawerOpen = false;
+        draft.encMode = 'companies';
+        draft.encSelectedType = null;
+        draft.encSelectedId = null;
+        draft.rosterSelectedCompanyId = cid;
+        state.selectedTab = 'encyclopedia';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'roster-close-profile': {
+      draft.rosterSelectedCompanyId = null;
+      playSfx('click');
+      break;
+    }
+    case 'roster-profile-filter-tag': {
+      const tag = target.dataset.tag ?? '';
+      const side = target.dataset.side === 'buy' || target.dataset.side === 'sell' ? target.dataset.side : 'any';
+      draft.rosterSelectedCompanyId = null;
+      draft.rosterTagFilter = tag;
+      draft.rosterTagSide = side;
+      playSfx('click');
+      break;
+    }
+    case 'roster-tag-side': {
+      const side = target.dataset.side;
+      draft.rosterTagSide = side === 'buy' || side === 'sell' ? side : 'any';
+      playSfx('click');
+      break;
+    }
+    case 'roster-filter-tag': {
+      const tag = target.dataset.tag ?? '';
+      const side = target.dataset.side === 'buy' || target.dataset.side === 'sell' ? target.dataset.side : 'any';
+      if (draft.rosterTagFilter === tag && draft.rosterTagSide === side) {
+        draft.rosterTagFilter = '';
+        draft.rosterTagSide = 'any';
+      } else {
+        draft.rosterTagFilter = tag;
+        draft.rosterTagSide = side;
+      }
+      playSfx('click');
+      break;
+    }
+    case 'roster-toggle-card': {
+      const cid = target.dataset.companyId ?? '';
+      if (cid) {
+        draft.rosterSelectedCompanyId = cid;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'roster-clear-filters': {
+      draft.rosterSearch = '';
+      draft.rosterTagFilter = '';
+      draft.rosterTagSide = 'any';
+      draft.rosterSpecialtyFilter = 'all';
       playSfx('click');
       break;
     }
@@ -2381,10 +2457,93 @@ document.addEventListener('click', (e) => {
     }
     case 'send-chat': {
       const ch = (target.dataset.channel as 'general' | 'trade' | 'help') || 'general';
-      if (postChatMessage(state, ch, draft.chatDraft, simCallbacks)) {
+      const sentText = draft.chatDraft;
+      if (postChatMessage(state, ch, sentText, simCallbacks)) {
         draft.chatDraft = '';
+        const latestMsg = state.chatMessages[state.chatMessages.length - 1];
+        if (latestMsg && latestMsg.isPlayer) {
+          const msgId = latestMsg.id;
+          const nowMs = Date.now();
+          const recentLines = state.chatMessages
+            .filter((m) => m.channel === ch && m.id !== msgId)
+            .slice(-4)
+            .map((m) => `${m.authorName}: ${m.text}`);
+          const roster = applyRoster200Overrides(getRoster200(state.roster200Seed), state.roster200Overrides);
+
+          draft.roomRouteDiagnostics[msgId] = {
+            messageId: msgId,
+            channel: ch,
+            playerText: latestMsg.text,
+            timestampMs: nowMs,
+            status: 'pending',
+            modelUsed: 'gemini-decision-2',
+            latencyMs: 0,
+            threshold: 0.5,
+            rawJson: '',
+            inputTokensEst: 0,
+            outputTokensEst: 0,
+            totalTokensEst: 0,
+            avgTokensPerCompany: 0,
+            payloadOverBudget: false,
+            questionCount: roster.length,
+            yesCompanies: [],
+            noCompanies: [],
+            lastSpokeUpdated: false,
+          };
+          draft.roomRouteExpanded[msgId] = true;
+
+          void routeRoomMessage({
+            messageId: msgId,
+            roster,
+            ctx: {
+              channel: ch,
+              playerName: state.companyName,
+              playerLevel: state.playerLevel,
+              playerCash: state.cash,
+              message: latestMsg.text,
+              recentLines,
+              nowMs,
+            },
+          }).then((diag) => {
+            if (diag.status === 'ok' && draft.roomRouteUpdateLastSpoke && diag.yesCompanies.length > 0) {
+              const spokenAt = Date.now();
+              state.roster200Overrides = state.roster200Overrides ?? {};
+              for (const c of diag.yesCompanies) {
+                state.roster200Overrides[c.id] = {
+                  ...(state.roster200Overrides[c.id] ?? {}),
+                  lastSpokeMs: spokenAt,
+                };
+              }
+              diag.lastSpokeUpdated = true;
+              persistActiveSave();
+            }
+            draft.roomRouteDiagnostics[msgId] = diag;
+            renderAll(true);
+          });
+        }
         persistActiveSave();
       }
+      break;
+    }
+    case 'toggle-room-route': {
+      const msgId = target.dataset.msgId;
+      if (msgId) {
+        draft.roomRouteExpanded[msgId] = draft.roomRouteExpanded[msgId] === false;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'toggle-room-route-no': {
+      const msgId = target.dataset.msgId;
+      if (msgId) {
+        draft.roomRouteNoExpanded[msgId] = !draft.roomRouteNoExpanded[msgId];
+        playSfx('click');
+      }
+      break;
+    }
+    case 'toggle-room-route-lastspoke': {
+      draft.roomRouteUpdateLastSpoke = !draft.roomRouteUpdateLastSpoke;
+      playSfx('click');
       break;
     }
     case 'select-dm-partner': {
@@ -2727,6 +2886,12 @@ document.addEventListener('change', (e) => {
     case 'auctionDurationHrs':
       draft.auctionDurationHrs = Math.max(1, Math.min(72, Number(el.value) || 12));
       return;
+    case 'rosterTagFilter':
+      draft.rosterTagFilter = el.value;
+      break;
+    case 'rosterSpecialtyFilter':
+      draft.rosterSpecialtyFilter = el.value || 'all';
+      break;
   }
   renderAll(true);
 });
@@ -2811,10 +2976,10 @@ document.addEventListener('input', (e) => {
     updateMobileMarketQtyUi();
     return;
   }
-  if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft' || di === 'timeSkipInput' || di === 'marketSearch') {
+  if (di === 'prodSmartInput' || di === 'encSearch' || di === 'rosterSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft' || di === 'timeSkipInput' || di === 'marketSearch') {
     const selStart = el.selectionStart ?? el.value.length;
     draft[di] = el.value;
-    if (di === 'prodSmartInput' || di === 'encSearch' || di === 'txSearch' || di === 'marketSearch') {
+    if (di === 'prodSmartInput' || di === 'encSearch' || di === 'rosterSearch' || di === 'txSearch' || di === 'marketSearch') {
       renderAll(true);
       const restored = workspaceEl.querySelector(`input[data-draft-input="${di}"]`) as HTMLInputElement | null;
       if (restored) {

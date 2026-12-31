@@ -638,6 +638,7 @@ export function renderMobileDrawerHtml(s: GameState): string {
       ${row(icoTrophy, 'Achievements', 'data-action="drawer-hq" data-sub="achievements"', s.selectedTab === 'hq' && s.selectedHqSubTab === 'achievements')}
       ${row(icoBook, 'Library', 'data-action="drawer-nav" data-tab="library"', s.selectedTab === 'library')}
       ${row(icoCap, 'Encyclopedia', 'data-action="drawer-nav" data-tab="encyclopedia"', s.selectedTab === 'encyclopedia')}
+      ${row(icoExec, 'Companies (200)', 'data-action="open-roster-200"', false, '200')}
       ${row(icoCalc, 'Simulator', 'data-action="drawer-nav" data-tab="simulator"', s.selectedTab === 'simulator')}
       ${row(icoFlask, 'AI Testing Lab', 'data-action="drawer-nav" data-tab="ai_lab"', s.selectedTab === 'ai_lab')}
 

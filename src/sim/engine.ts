@@ -665,6 +665,7 @@ export function createInitialState(): GameState {
     aiSettings: createDefaultAiSettings(),
     aiContracts: [],
     aiPeerMessages: [],
+    roster200Seed: Math.floor(Math.random() * 2_000_000_000) + 1,
     contractTemplates: [],
     pendingOfflineSummary: null,
     execCompetingOffer: null,
@@ -869,6 +870,23 @@ export function hydrateState(raw: unknown): GameState {
       ? r.aiContracts.filter((c) => c && RESOURCES[c.itemId]).slice(0, 60)
       : [],
     aiPeerMessages: Array.isArray(r.aiPeerMessages) ? r.aiPeerMessages.slice(-120) : [],
+    roster200Seed:
+      typeof r.roster200Seed === 'number' && Number.isFinite(r.roster200Seed) && r.roster200Seed > 0
+        ? Math.floor(r.roster200Seed)
+        : 20261231,
+    roster200Overrides: (() => {
+      if (!r.roster200Overrides || typeof r.roster200Overrides !== 'object') return undefined;
+      const clean: Record<string, { trust?: number; lastSpokeMs?: number }> = {};
+      for (const [k, v] of Object.entries(r.roster200Overrides as Record<string, unknown>)) {
+        if (!v || typeof v !== 'object') continue;
+        const ov = v as Record<string, unknown>;
+        const entry: { trust?: number; lastSpokeMs?: number } = {};
+        if (typeof ov.trust === 'number' && Number.isFinite(ov.trust)) entry.trust = Math.max(-100, Math.min(100, Math.round(ov.trust)));
+        if (typeof ov.lastSpokeMs === 'number' && Number.isFinite(ov.lastSpokeMs)) entry.lastSpokeMs = ov.lastSpokeMs;
+        if (entry.trust !== undefined || entry.lastSpokeMs !== undefined) clean[k] = entry;
+      }
+      return Object.keys(clean).length > 0 ? clean : undefined;
+    })(),
     contractTemplates: Array.isArray(r.contractTemplates) ? r.contractTemplates : [],
     pendingOfflineSummary: r.pendingOfflineSummary && typeof r.pendingOfflineSummary === 'object' ? (r.pendingOfflineSummary as OfflineSummary) : null,
     execCompetingOffer: r.execCompetingOffer && typeof r.execCompetingOffer === 'object' ? (r.execCompetingOffer as GameState['execCompetingOffer']) : null,

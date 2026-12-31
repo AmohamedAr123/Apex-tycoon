@@ -194,9 +194,15 @@ export interface UiDraft {
   marketQty: number;
   rdCategory: string;
   rdSearch: string;
-  encMode: 'items' | 'buildings';
+  encMode: 'items' | 'buildings' | 'companies';
   encSearch: string;
   encCategory: string;
+  rosterSearch: string;
+  rosterTagFilter: string;
+  rosterTagSide: 'any' | 'buy' | 'sell';
+  rosterSpecialtyFilter: string;
+  rosterExpandedIds: Record<string, boolean>;
+  rosterSelectedCompanyId: string | null;
   contractPartner: string;
   contractDirection: ContractDirection;
   contractItem: ResourceId;
@@ -233,6 +239,10 @@ export interface UiDraft {
   profileBioDraft: string;
   chatDraft: string;
   dmDraft: string;
+  roomRouteDiagnostics: Record<string, import('../ai/roomRouter').RoomRouteDiagnostic>;
+  roomRouteExpanded: Record<string, boolean>;
+  roomRouteNoExpanded: Record<string, boolean>;
+  roomRouteUpdateLastSpoke: boolean;
   // v4 drafts
   auctionStartBid: number;
   auctionDurationHrs: number;
@@ -311,6 +321,12 @@ export function createInitialDraft(): UiDraft {
     encMode: 'items',
     encSearch: '',
     encCategory: 'all',
+    rosterSearch: '',
+    rosterTagFilter: '',
+    rosterTagSide: 'any',
+    rosterSpecialtyFilter: 'all',
+    rosterExpandedIds: {},
+    rosterSelectedCompanyId: null,
     contractPartner: PARTNERS[2].id,
     contractDirection: 'buy_from_player',
     contractItem: 'apples',
@@ -346,6 +362,10 @@ export function createInitialDraft(): UiDraft {
     profileBioDraft: '',
     chatDraft: '',
     dmDraft: '',
+    roomRouteDiagnostics: {},
+    roomRouteExpanded: {},
+    roomRouteNoExpanded: {},
+    roomRouteUpdateLastSpoke: false,
     auctionStartBid: 10000,
     auctionDurationHrs: 12,
     aiServerConfigured: false,
@@ -3574,15 +3594,19 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
     case 'executives':
       return `${mob}:exec:${devFlag}:${s.execCompetingOffer ? s.execCompetingOffer.role : 'none'}:${s.extraStaffSlots}:${s.apprentices.map((a) => `${a.id}:${a.skill}:${a.trainingsUsed ?? 0}`).join(',')}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'encyclopedia':
-      return `enc:${draft.encMode}:${draft.encCategory}:${draft.encSearch}:${draft.encSelectedType ?? ''}:${draft.encSelectedId ?? ''}:${draft.encHistoryIdx}:${draft.encCalcLevel}:${draft.encCalcQuality}:${draft.encCalcRobots ? 1 : 0}:${draft.encCalcSourceMode}:${draft.encCalcChannel}:${draft.encCalcSpeedBonusPct ?? 'auto'}:${draft.encCalcAoPct ?? 'auto'}:${draft.encShowPriceChart ? 1 : 0}:${s.inventory.length}:${Math.floor(s.cash / 100)}`;
+      return `enc:${draft.encMode}:${s.roster200Seed ?? 0}:${draft.rosterSelectedCompanyId ?? ''}:${draft.encCategory}:${draft.encSearch}:${draft.rosterSearch}:${draft.rosterTagFilter}:${draft.rosterTagSide}:${draft.rosterSpecialtyFilter}:${draft.encSelectedType ?? ''}:${draft.encSelectedId ?? ''}:${draft.encHistoryIdx}:${draft.encCalcLevel}:${draft.encCalcQuality}:${draft.encCalcRobots ? 1 : 0}:${draft.encCalcSourceMode}:${draft.encCalcChannel}:${draft.encCalcSpeedBonusPct ?? 'auto'}:${draft.encCalcAoPct ?? 'auto'}:${draft.encShowPriceChart ? 1 : 0}:${s.inventory.length}:${Math.floor(s.cash / 100)}`;
     case 'library':
       return `lib:${draft.librarySelectedGuide}:${(s.newspaperArchive ?? []).length}`;
     case 'auctions':
       return `${mob}:auc:${draft.mobAuctionTab}:${draft.mobAuctionFilterOpen ? 1 : 0}:${draft.mobAuctionFilterType}:${draft.mobAuctionBookmarks.join(',')}:${draft.mobAuctionBidOpenId ?? ''}:${s.playerLevel}:${Math.floor(s.totalHours * 60)}:${(s.auctions ?? []).map((a) => `${a.id}:${a.bidCount ?? 0}:${a.playerSealedBidUsd ?? 0}:${a.aiSealedBids?.length ?? 0}`).join(',')}:${Object.keys(s.similarAuctionUnlocks ?? {}).map((k) => `${k}:${(s.similarAuctionUnlocks?.[k] ?? 0) > s.totalHours ? 1 : 0}`).join(',')}:${(s.repositionQueue ?? []).length}:${(s.govOrders ?? []).map((g) => `${g.id}:${g.status}:${g.playerCommitted ? 1 : 0}`).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'profile':
       return `prof:${s.companyName}:${s.companyBio}:${s.companyLogoIcon}:${s.companyLogoColor}:${(s.companyTags ?? []).join(',')}:${s.inventory.filter((l) => l.displayOnProfile).length}:${(s.certificates ?? []).length}:${(s.collectibles ?? []).length}:${s.aiSettings?.enabled ? 1 : 0}:${s.aiSettings?.useFastTriage !== false ? 1 : 0}:${s.aiSettings?.plannerModel ?? ''}:${s.aiSettings?.fallbackModel ?? ''}:${s.aiSettings?.thinkingLevel ?? ''}:${s.aiSettings?.dmThinkingLevel ?? ''}:${s.aiSettings?.callsToday ?? 0}:${draft.aiServerConfigured ? 1 : 0}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.enabled ? 1 : 0}:${c.lastStatus ?? ''}`).join(',')}:${Math.floor(getCompanyValue(s) / 500)}`;
-    case 'chat':
-      return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}:${c.lastInsight?.timestampMs ?? 0}`).join(',')}`;
+    case 'chat': {
+      const rrSig = Object.entries(draft.roomRouteDiagnostics ?? {})
+        .map(([id, d]) => `${id}:${d.status}:${d.yesCompanies.length}:${d.lastSpokeUpdated ? 1 : 0}:${draft.roomRouteExpanded[id] !== false ? 1 : 0}:${draft.roomRouteNoExpanded[id] ? 1 : 0}`)
+        .join(',');
+      return `chat:${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}:${s.newsFeed.length}:${(s.chatMessages ?? []).length}:${(s.partnerMessages ?? []).length}:${s.notificationsRead}:${draft.roomRouteUpdateLastSpoke ? 1 : 0}:${rrSig}:${Object.values(s.aiCompanies ?? {}).map((c) => `${c.id}:${c.lastStatus ?? ''}:${c.lastInsight?.timestampMs ?? 0}`).join(',')}`;
+    }
     case 'simulator':
       return `sim:${JSON.stringify(draft.simulator ?? {})}:${(s.simSavedScenarios ?? []).length}:${s.playerLevel}:${Math.floor(s.cash / 100)}`;
     case 'settings':

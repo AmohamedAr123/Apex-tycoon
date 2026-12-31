@@ -978,6 +978,8 @@ export interface GameState {
   aiSettings?: import('./ai/types').AiSettings;
   aiContracts?: import('./ai/types').AiPeerContract[];
   aiPeerMessages?: import('./ai/types').AiPeerMessage[];
+  roster200Seed?: number;
+  roster200Overrides?: Record<string, import('./ai/roster200').Roster200Override>;
   aiLabSave?: unknown;
   contractTemplates?: ContractTemplate[];
   pendingOfflineSummary?: OfflineSummary | null;

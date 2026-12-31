@@ -15,6 +15,7 @@ import {
   getLotQty,
   getNetWorth,
 } from '../sim/engine';
+import type { RoomRouteDiagnostic } from '../ai/roomRouter';
 import type { GameState } from '../types';
 import { renderAiInsightHtml, renderAiLoadingCardHtml, renderDailyQueueTimelineHtml } from './aiLab';
 import type { UiDraft } from './render';
@@ -649,25 +650,135 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
   const partnerId = draft.selectedPartnerId || PARTNERS[0].id;
   const activePartner = PARTNERS.find((p) => p.id === partnerId) ?? PARTNERS[0];
 
+  const renderRoomRouteCard = (diag: RoomRouteDiagnostic): string => {
+    const isExpanded = draft.roomRouteExpanded[diag.messageId] !== false;
+    const isNoExpanded = Boolean(draft.roomRouteNoExpanded[diag.messageId]);
+    const avgOver = diag.avgTokensPerCompany > 50;
+    const totalOver = diag.inputTokensEst > 10_000;
+    const statusBadge =
+      diag.status === 'pending'
+        ? `<span class="tag warn">Routing 200...</span>`
+        : diag.status === 'error'
+        ? `<span class="tag bad">Error</span>`
+        : `<span class="tag good">YES ${diag.yesCompanies.length}/${diag.yesCompanies.length + diag.noCompanies.length}</span>`;
+
+    return `
+      <div class="rr-card" data-rr-msg="${esc(diag.messageId)}">
+        <button type="button" class="rr-head" data-action="toggle-room-route" data-msg-id="${esc(diag.messageId)}">
+          <span class="rr-title">Stage-1 Router · ${esc(diag.modelUsed)}</span>
+          <span class="rr-head-right">
+            ${statusBadge}
+            <span class="rr-chev">${isExpanded ? '▾' : '▸'}</span>
+          </span>
+        </button>
+        ${
+          !isExpanded
+            ? ''
+            : `
+          <div class="rr-body">
+            <div class="rr-metrics">
+              <span>Latency: <b class="mono">${diag.latencyMs}ms</b></span>
+              <span class="${totalOver ? 'rr-warn' : ''}">Payload: <b class="mono">${diag.inputTokensEst.toLocaleString()} tok</b>${totalOver ? ' (&gt;10k!)' : ''}</span>
+              <span class="${avgOver ? 'rr-warn' : ''}">Avg: <b class="mono">${diag.avgTokensPerCompany}/co</b>${avgOver ? ' (&gt;50!)' : ''}</span>
+              <span>Qs: <b class="mono">${diag.questionCount}</b></span>
+              <span>Output: <b class="mono">${diag.outputTokensEst} tok</b></span>
+              <span>Threshold: <b class="mono">${diag.threshold.toFixed(2)}</b></span>
+            </div>
+            ${
+              diag.status === 'pending'
+                ? `<div class="rr-note">Evaluating all 200 companies via Gemini Decision 2 (single batched call)...</div>`
+                : diag.status === 'error'
+                ? `<div class="rr-error">${esc(diag.error ?? 'Router request failed')}</div>`
+                : `
+                  <div class="rr-json-line">
+                    <span class="muted">Sparse JSON:</span>
+                    <code class="mono">${esc(diag.rawJson)}</code>
+                  </div>
+                  <div class="rr-section-label">YES Companies (${diag.yesCompanies.length})</div>
+                  ${
+                    diag.yesCompanies.length === 0
+                      ? `<div class="rr-note">No company crossed P(yes) ≥ ${diag.threshold.toFixed(2)}.</div>`
+                      : `<div class="rr-yes-list">
+                          ${diag.yesCompanies
+                            .map(
+                              (c) => `
+                            <div class="rr-yes-row">
+                              <div class="rr-yes-top">
+                                <button type="button" class="wiki-link" style="font-weight:700;font-size:10.5px;padding:0;text-align:left;" data-action="open-roster-profile" data-company-id="${esc(c.id)}">#${esc(c.id)} ${esc(c.name)}</button>
+                                <span class="mono rr-prob">${typeof c.probability === 'number' ? `${Math.round(c.probability * 100)}%` : 'YES'}</span>
+                              </div>
+                              <div class="rr-yes-meta">
+                                ${esc(c.specialty)} · Lv ${c.level} · $${Math.round(c.cash).toLocaleString()} · <i>${esc(c.trait)}</i>
+                              </div>
+                              <div class="rr-yes-tags">
+                                <span><b>Buys:</b> ${esc(c.buyingTags.length > 0 ? c.buyingTags.join(', ') : '-')}</span>
+                                <span><b>Sells:</b> ${esc(c.sellingTags.length > 0 ? c.sellingTags.join(', ') : '-')}</span>
+                              </div>
+                            </div>`
+                            )
+                            .join('')}
+                        </div>`
+                  }
+                  <button type="button" class="rr-no-toggle" data-action="toggle-room-route-no" data-msg-id="${esc(diag.messageId)}">
+                    ${isNoExpanded ? '▾' : '▸'} NO Companies (${diag.noCompanies.length})
+                  </button>
+                  ${
+                    !isNoExpanded
+                      ? ''
+                      : `<div class="rr-no-list">
+                          ${diag.noCompanies
+                            .map(
+                              (c) =>
+                                `<span class="rr-no-chip" title="${esc(c.specialty)}">#${esc(c.id)} ${esc(c.name)}${typeof c.probability === 'number' ? ` (${Math.round(c.probability * 100)}%)` : ''}</span>`
+                            )
+                            .join('')}
+                        </div>`
+                  }
+                  <div class="rr-foot">
+                    <span class="muted">Stage-2 reply generation disabled (experimental gate only).</span>
+                    <span class="muted">${diag.lastSpokeUpdated ? 'lastSpokeMs updated' : 'Dry-run: lastSpokeMs unchanged'}</span>
+                  </div>
+                `
+            }
+          </div>
+        `
+        }
+      </div>
+    `;
+  };
+
   const renderChannelMessages = (channel: 'general' | 'trade' | 'help') => {
     const msgs = (s.chatMessages ?? []).filter((m) => m.channel === channel);
     return `
-      <div style="display:flex;flex-direction:column;gap:8px;max-height:310px;overflow-y:auto;padding:4px;">
+      <div class="rr-toolbar">
+        <span class="tiny muted">Experimental: 200-company Gemini Decision 2 Stage-1 router</span>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          <button type="button" class="btn tiny" data-action="open-roster-200">Browse 200</button>
+          <button type="button" class="btn tiny ${draft.roomRouteUpdateLastSpoke ? 'warn' : ''}" data-action="toggle-room-route-lastspoke">
+            ${draft.roomRouteUpdateLastSpoke ? 'Update lastSpokeMs: ON' : 'Dry-run (keep lastSpokeMs)'}
+          </button>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto;padding:4px;">
         ${msgs
-          .map(
-            (m) => `
-          <div style="padding:8px;border:1px solid var(--border);border-radius:6px;background:${m.isPlayer ? 'rgba(59,130,246,0.1)' : 'var(--well-bg)'};">
-            <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px;">
-              <b>${esc(m.authorName)}</b>
-              <span class="mono muted">D${m.day} ${String(m.hour).padStart(2, '0')}:00</span>
+          .map((m) => {
+            const diag = m.isPlayer ? draft.roomRouteDiagnostics?.[m.id] : undefined;
+            return `
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <div style="padding:8px;border:1px solid var(--border);border-radius:6px;background:${m.isPlayer ? 'rgba(59,130,246,0.1)' : 'var(--well-bg)'};">
+              <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px;">
+                <b>${esc(m.authorName)}</b>
+                <span class="mono muted">D${m.day} ${String(m.hour).padStart(2, '0')}:00</span>
+              </div>
+              <div style="font-size:12px;">${esc(m.text)}${
+                m.itemTag
+                  ? ` <button class="wiki-link tiny" data-action="enc-open-item" data-item="${esc(m.itemTag)}">[${esc(RESOURCES[m.itemTag]?.name ?? m.itemTag)} Wiki]</button>`
+                  : ''
+              }</div>
             </div>
-            <div style="font-size:12px;">${esc(m.text)}${
-              m.itemTag
-                ? ` <button class="wiki-link tiny" data-action="enc-open-item" data-item="${esc(m.itemTag)}">[${esc(RESOURCES[m.itemTag]?.name ?? m.itemTag)} Wiki]</button>`
-                : ''
-            }</div>
-          </div>`
-          )
+            ${diag ? renderRoomRouteCard(diag) : ''}
+          </div>`;
+          })
           .join('')}
       </div>
       <div style="display:flex;gap:6px;margin-top:8px;">
