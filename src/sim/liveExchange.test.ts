@@ -31,6 +31,7 @@ import {
   getLiveExchangeState,
   LIVE_COMPANY_EVENT_LOG_MAX,
   LIVE_EXCHANGE_LOG_MAX,
+  refreshWaitingDemandReasons,
   resetLiveExchangeState,
   runAll200CompaniesNow,
   runCompanyCancelStaleOrders,
@@ -695,17 +696,24 @@ test('9. Unpriced buyer (itemId, minQuality, qty) fills lowest-priced eligible a
   assert.equal(q4Book.asks.find((a) => a.id === 'LX-HIQ-PRICIER')?.qty, 497, 'Next cheapest ask ($12) must fill whole affordable units (3) then stop');
   assert.equal(q2Book.bids.length, 0, 'Must leave ZERO priced bid orders on the book');
   assert.equal(q4Book.bids.length, 0, 'Must leave ZERO priced bid orders on higher-Q books');
-  assert.equal(q2Book.hourDemand, targetNeed, 'Must add target.needQty to hourDemand up front');
+  assert.equal(q4Book.hourDemand, 3, 'Filled higher-Q portion (3u on Q4) must attribute directly to q4Book.hourDemand');
+  assert.equal(q2Book.hourDemand, targetNeed - 3, 'q2Book.hourDemand gets Q2 fill (20) + unfilled waiting delta (targetNeed - 23)');
   assert.ok(q2Book.waitingDemand.some((d) => d.ownerId === buyer.id && d.qty === targetNeed - 23), 'Unfilled demand must be tracked in waitingDemand');
 
-  // Empty-book demand check: when all asks are empty, hourDemand still increases and zero bids are created
+  // Empty-book repeat check: incremental waitingDemand delta adds only +23 (does not double-count already-recorded waitingDemand)
   q2Book.asks = [];
   q4Book.asks = [];
   q2Book.hourDemand = 0;
   buyer.cash = 1000;
   for (let q = 0; q <= 12; q++) delete buyer.stock[`${flow.itemId}:Q${q}`];
   runCompanyTryBuyDeficit(s, buyer.id);
-  assert.equal(q2Book.hourDemand, targetNeed, 'Empty ask book must still record hourDemand for price discovery');
+  assert.equal(q2Book.hourDemand, 23, 'Repeat check with existing waitingDemand must add only incremental delta (+23), not double-count');
+
+  // Fresh empty-book demand check when waitingDemand is empty records full targetNeed
+  q2Book.waitingDemand = [];
+  q2Book.hourDemand = 0;
+  runCompanyTryBuyDeficit(s, buyer.id);
+  assert.equal(q2Book.hourDemand, targetNeed, 'Fresh empty ask book must record full targetNeed to hourDemand');
   assert.equal(q2Book.bids.length, 0, 'Empty ask book must still leave zero priced bids');
 
   // Restore original flows
@@ -1367,6 +1375,235 @@ test('19. h110 simulation keeps real events in liveExchangeLog, sinks active, bo
   // No healthy producer cash death spiral
   const brokeCount = lex.companies.filter((c) => c.cash < 50).length;
   assert.equal(brokeCount, 0, `Expected 0 companies under $50 after 110h, got ${brokeCount}`);
+
+  // Zero price_tick entries in main liveExchangeLog and zero nonsensical "Demand excess (D 0 > S 0" strings
+  assert.equal(
+    exp.eventLog.filter((e) => e.type === 'price_tick').length,
+    0,
+    'liveExchangeLog must never contain price_tick entries'
+  );
+  const nonsensical = exp.priceTickLog.filter(
+    (e) => e.reason.includes('Demand excess (D 0 > S 0') || e.reason.includes('Supply excess (S 0 > D 0')
+  );
+  assert.equal(nonsensical.length, 0, `Found nonsensical zero-flow excess reason: ${nonsensical[0]?.reason}`);
+});
+
+test('20. Q4+ buyer filled from Q8 attributes demand to Q8 (not Q4) and avoids double-counting waitingDemand', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const buyer = lex.companies[0];
+  const seller = lex.companies[1];
+
+  for (const b of Object.values(lex.books)) {
+    if (b.itemId === 'steel') {
+      b.asks = [];
+      b.waitingDemand = [];
+      b.hourDemand = 0;
+    }
+  }
+  for (let q = 0; q <= 12; q++) delete buyer.stock[`steel:Q${q}`];
+
+  const q4Book = getCombinedOrderBookWithPlayer(s, 'steel', 4).book;
+  const q8Book = getCombinedOrderBookWithPlayer(s, 'steel', 8).book;
+  q4Book.hourDemand = 0;
+  q8Book.hourDemand = 0;
+
+  buyer.itemFlows = [
+    {
+      itemId: 'steel',
+      name: 'Steel',
+      quality: 4,
+      producedPerDay: 0,
+      consumedPerDay: 24, // 1/hr * restockThresholdHours
+      netPerDay: -24,
+      coveragePct: 0,
+      status: 'deficit',
+      acceptsHigherQuality: true,
+    },
+  ];
+  const targetNeed = Math.round((24 / 24) * buyer.personality.restockThresholdHours);
+  const fillCap = Math.min(5, targetNeed - 2);
+  q8Book.asks.push({
+    id: 'LX-Q8-FILL',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'steel',
+    quality: 8,
+    qty: fillCap,
+    unitPrice: 5,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 1,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+
+  buyer.cash = 50000;
+  runCompanyTryBuyDeficit(s, buyer.id);
+  assert.equal(q8Book.hourDemand, fillCap, 'Filled qty from Q8 ask must be attributed to Q8 hourDemand');
+  assert.equal(
+    q4Book.hourDemand,
+    targetNeed - fillCap,
+    'Requested Q4 book must receive only the unfilled waiting remainder, never the filled Q8 qty'
+  );
+
+  // Repeat check without new asks or fills: must NOT double-count existing waitingDemand
+  q4Book.hourDemand = 0;
+  q8Book.hourDemand = 0;
+  runCompanyTryBuyDeficit(s, buyer.id);
+  assert.equal(q4Book.hourDemand, 0, 'Repeat check with unchanged waitingDemand must add 0 to hourDemand');
+  assert.equal(q8Book.hourDemand, 0);
+});
+
+test('21. runPriceDiscoveryTick clamps hourly move to ±5%, reduces quality inversions, and avoids "D 0 > S 0" strings', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const q1 = getCombinedOrderBookWithPlayer(s, 'steel', 1).book;
+  const q5 = getCombinedOrderBookWithPlayer(s, 'steel', 5).book;
+
+  // Force an inverted pair with extreme rolling imbalance and zero current-hour flow
+  q1.spot = q1.basePrice * 2.0;
+  q1.prevSpot = q1.spot;
+  q1.hourSupply = 0;
+  q1.hourDemand = 0;
+  q1.rollingDemand24h = 50000;
+  q1.rollingSupply24h = 0;
+  q1.asks = [
+    {
+      id: 'LX-INV-Q1',
+      side: 'ask',
+      ownerId: lex.companies[0].id,
+      ownerName: lex.companies[0].name,
+      itemId: 'steel',
+      quality: 1,
+      qty: 10,
+      unitPrice: q1.spot,
+      feePaid: 1,
+      createdSimHour: lex.simHour,
+      createdSeq: 1,
+      feeRefundableAtSimHour: lex.simHour + 48,
+      expiresAtSimHour: lex.simHour + 168,
+    },
+  ];
+
+  q5.spot = q5.basePrice * 0.6;
+  q5.prevSpot = q5.spot;
+  q5.hourSupply = 0;
+  q5.hourDemand = 0;
+  q5.asks = [
+    {
+      id: 'LX-INV-Q5',
+      side: 'ask',
+      ownerId: lex.companies[1].id,
+      ownerName: lex.companies[1].name,
+      itemId: 'steel',
+      quality: 5,
+      qty: 10,
+      unitPrice: q5.spot,
+      feePaid: 1,
+      createdSimHour: lex.simHour,
+      createdSeq: 2,
+      feeRefundableAtSimHour: lex.simHour + 48,
+      expiresAtSimHour: lex.simHour + 168,
+    },
+  ];
+
+  const ratioBefore = q1.spot / Math.max(0.01, q5.spot);
+  runPriceDiscoveryTick(s, { logQuiet: true });
+
+  assert.ok(Math.abs(q1.lastHourlyDeltaPct) <= 5.05, `Hourly move must stay within ±5% (got ${q1.lastHourlyDeltaPct}%)`);
+  assert.ok(Math.abs(q5.lastHourlyDeltaPct) <= 5.05, `Hourly move must stay within ±5% (got ${q5.lastHourlyDeltaPct}%)`);
+  const ratioAfter = q1.spot / Math.max(0.01, q5.spot);
+  assert.ok(ratioAfter < ratioBefore, `Quality monotonicity pass must narrow inversion (${ratioBefore.toFixed(3)} -> ${ratioAfter.toFixed(3)})`);
+
+  const badLog = lex.priceTickLog.find(
+    (e) => e.reason.includes('Demand excess (D 0 > S 0') || e.reason.includes('Supply excess (S 0 > D 0')
+  );
+  assert.equal(badLog, undefined, 'priceTickLog must never emit Demand/Supply excess with S 0 vs D 0');
+});
+
+test('22. Posting an eligible ask clears stale quality_too_low waitingDemand and routes price_tick out of liveExchangeLog', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const buyer = lex.companies[2];
+  const seller = lex.companies[3];
+
+  for (const b of Object.values(lex.books)) {
+    if (b.itemId === 'power') {
+      b.asks = [];
+      b.waitingDemand = [];
+    }
+  }
+  const q1Book = getCombinedOrderBookWithPlayer(s, 'power', 1).book;
+  const q5Book = getCombinedOrderBookWithPlayer(s, 'power', 5).book;
+
+  // Create a lower-Q ask and record stale quality_too_low waitingDemand on Q5
+  q1Book.asks.push({
+    id: 'LX-LOWQ-1',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'power',
+    quality: 1,
+    qty: 500,
+    unitPrice: 0.25,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 1,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+  q5Book.waitingDemand.push({
+    itemId: 'power',
+    minQuality: 5,
+    qty: 120,
+    acceptsHigherQuality: true,
+    ownerId: buyer.id,
+    ownerName: buyer.name,
+    createdSimHour: lex.simHour,
+    blockedReason: 'quality_too_low',
+  });
+
+  // Seller posts an eligible Q5 power ask via runCompanyTrySellSurplus
+  seller.cash = Math.max(seller.startingCash, seller.dailyOperatingCost) + 100_000;
+  seller.stock['power:Q5'] = 500;
+  seller.itemFlows = [
+    {
+      itemId: 'power',
+      name: 'Power',
+      quality: 5,
+      producedPerDay: 240,
+      consumedPerDay: 0,
+      netPerDay: 240,
+      coveragePct: 100,
+      status: 'surplus',
+      acceptsHigherQuality: true,
+    },
+  ];
+  const res = runCompanyTrySellSurplus(s, seller.id);
+  assert.equal(res.ok, true, res.summary);
+  assert.equal(
+    q5Book.waitingDemand[0]?.blockedReason,
+    undefined,
+    'Eligible Q5 ask post must clear stale quality_too_low blockedReason when buyer has cash'
+  );
+
+  // Even a major >=2% price tick must NEVER be added to liveExchangeLog
+  const mainCountBefore = lex.liveExchangeLog.length;
+  q5Book.spot = q5Book.basePrice * 0.6;
+  q5Book.prevSpot = q5Book.spot;
+  q5Book.hourDemand = 50000;
+  q5Book.hourSupply = 0;
+  runPriceDiscoveryTick(s, { logQuiet: true });
+  const mainPriceTicks = lex.liveExchangeLog.slice(mainCountBefore).filter((e) => e.type === 'price_tick');
+  assert.equal(mainPriceTicks.length, 0, 'price_tick must never be pushed to liveExchangeLog even on major moves');
+  assert.ok(lex.priceTickLog.some((e) => e.type === 'price_tick'), 'price_tick must still go to priceTickLog');
+
+  // Verify refreshWaitingDemandReasons sets insufficient_cash if buyer loses cash
+  buyer.cash = 0.01;
+  refreshWaitingDemandReasons(lex, 'power');
+  assert.equal(q5Book.waitingDemand[0]?.blockedReason, 'insufficient_cash');
 });
 
 
