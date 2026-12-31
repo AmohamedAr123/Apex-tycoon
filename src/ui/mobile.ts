@@ -1,4 +1,5 @@
-import { getBuildingArtworkUrl, getItemArtworkUrl, getUiIconUrl } from '../config';
+import { getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
+import { uiIconImg } from '../icons';
 import {
   BUILDING_LIST,
   BUILDINGS,
@@ -474,10 +475,6 @@ export function updateMobileInspectorBarsInPlace(inspEl: HTMLElement, s: GameSta
   }
 }
 
-function boxStackIconSvg(size = 15): string {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="7" y="3" width="10" height="8" rx="1"/><rect x="2" y="12" width="9" height="8" rx="1"/><rect x="13" y="12" width="9" height="8" rx="1"/><line x1="12" y1="3" x2="12" y2="6"/><line x1="6.5" y1="12" x2="6.5" y2="15"/><line x1="17.5" y1="12" x2="17.5" y2="15"/></svg>`;
-}
-
 function matrixIconSvg(): string {
   // Green pixel realm/status icon matching Screenshots 1–7 top-right corner
   return `<svg width="30" height="30" viewBox="0 0 5 5" aria-hidden="true">
@@ -495,11 +492,6 @@ function matrixIconSvg(): string {
     <rect x="2.06" y="4.12" width="0.88" height="0.88" fill="#67c71e"/>
     <rect x="4.12" y="4.12" width="0.88" height="0.88" fill="#67c71e"/>
   </svg>`;
-}
-
-export function uiIcon(name: string, cls = '', alt = ''): string {
-  const safeCls = cls ? `mob-ui-ico ${cls}` : 'mob-ui-ico';
-  return `<img class="${safeCls}" src="${getUiIconUrl(name)}" alt="${esc(alt)}" aria-hidden="${alt ? 'false' : 'true'}" draggable="false" />`;
 }
 
 export function paPortraitSvg(size = 46): string {
@@ -542,7 +534,7 @@ export function renderMobileTopbarHtml(s: GameState): string {
       <div class="mob-tb-row mob-tb-tutorial">
         <div class="mob-tb-left">
           <button class="mob-tb-hamburger" data-action="toggle-drawer" aria-label="Menu">
-            ${uiIcon('menu_hamburger', 'mob-ui-ico-inv mob-ui-ico-lg', 'Menu')}
+            ${uiIconImg('menu_hamburger', 22, 'ui-icon-inv mob-ui-ico-lg', 'Menu')}
           </button>
         </div>
         <div class="mob-tb-right">
@@ -566,7 +558,7 @@ export function renderMobileTopbarHtml(s: GameState): string {
     <div class="mob-tb-row">
       <div class="mob-tb-left">
         <button class="mob-tb-hamburger" data-action="toggle-drawer" aria-label="Menu">
-          ${uiIcon('menu_hamburger', 'mob-ui-ico-inv mob-ui-ico-lg', 'Menu')}
+          ${uiIconImg('menu_hamburger', 22, 'ui-icon-inv mob-ui-ico-lg', 'Menu')}
         </button>
         <button class="mob-tb-avatar" data-action="drawer-nav" data-tab="profile" aria-label="Company Profile" title="${esc(s.companyName)}">
           <span>${initials}</span>
@@ -574,10 +566,10 @@ export function renderMobileTopbarHtml(s: GameState): string {
       </div>
       <div class="mob-tb-right">
         <button class="mob-tb-pill-icon" data-action="jump-hq" data-sub="achievements" aria-label="Achievements" title="Achievements">
-          ${uiIcon('trophy_outline', 'mob-ui-ico-inv mob-ui-ico-tb')}
+          ${uiIconImg('trophy_outline', 15, 'ui-icon-inv mob-ui-ico-tb')}
         </button>
         <button class="mob-tb-pill-icon ${unreadNews === 0 ? 'muted' : ''}" data-action="select-tab" data-tab="chat" aria-label="Notifications" title="Notifications">
-          ${uiIcon('bell_notification', 'mob-ui-ico-inv mob-ui-ico-bell')}
+          ${uiIconImg('bell_notification', 16, 'ui-icon-inv mob-ui-ico-bell')}
           <span id="tb-unread">${unreadNews}</span>
         </button>
         <div class="mob-tb-fin">
@@ -586,7 +578,7 @@ export function renderMobileTopbarHtml(s: GameState): string {
           </button>
           <div class="mob-tb-subrow">
             <button class="mob-tb-boosts" data-action="toggle-dev-mode" title="Sim Boosts (tap to toggle Dev)">
-              ${uiIcon('star_outline', 'mob-ui-ico-boost-star')}
+              ${uiIconImg('star_outline', 11, 'mob-ui-ico-boost-star')}
               <span id="tb-boosts">${boostLabel}</span>
             </button>
             <button class="mob-tb-level" data-action="mob-open-levels-guide" title="Company Level & XP">
@@ -654,7 +646,7 @@ export function renderMobileNavbarHtml(s: GameState): string {
       (t) => `
       <button class="mob-nav-tab ${t.active ? 'active' : ''}" data-action="${t.action}" data-tab="${t.tab}">
         <span class="mob-nav-ico-wrap">
-          ${uiIcon(t.icon, 'mob-ui-ico-nav')}
+          ${uiIconImg(t.icon, 22, 'ui-icon-inv mob-ui-ico-nav')}
           ${t.badge && t.badge > 0 ? `<span class="mob-nav-badge">${t.badge > 99 ? '99+' : t.badge}</span>` : ''}
         </span>
         <span>${t.label}</span>
@@ -668,7 +660,7 @@ export function renderMobileDrawerHtml(s: GameState): string {
   const tutActive = isMobileTutorialActive(s);
   const row = (iconName: string, label: string, attrs: string, active = false, meta = '') => `
     <button class="mob-drawer-item ${active ? 'active' : ''}" ${attrs}>
-      ${uiIcon(iconName, 'mob-ui-ico-drawer')}
+      ${uiIconImg(iconName, 19, `ui-icon-inv mob-ui-ico-drawer${active ? ' is-active' : ''}`)}
       <span>${label}</span>
       ${meta ? `<span class="mob-drawer-meta">${meta}</span>` : ''}
     </button>
@@ -789,7 +781,7 @@ function renderMobileProductGrid(s: GameState, plot: PlotState): string {
         <button class="mob-prod-tile ${isOwned ? 'owned' : ''}" data-action="mob-select-recipe" data-recipe="${rec.id}">
           <div class="mob-prod-tile-top">
             <div class="mob-prod-meta">
-              ${isOwned ? `<span class="mob-prod-owned">${uiIcon('nav_warehouse', 'mob-ui-ico-xs')} ${fmtCompactQty(owned)}</span>` : ''}
+              ${isOwned ? `<span class="mob-prod-owned">${uiIconImg('nav_warehouse', 13, 'mob-ui-ico-xs')} ${fmtCompactQty(owned)}</span>` : ''}
               <span class="mob-prod-batch">+ ${fmtCompactQty(isOwned && owned > 50 ? Math.min(100_000, Math.round(ratePerHr * 112)) : previewVal)}</span>
             </div>
             <img class="mob-prod-art" src="${getItemArtworkUrl(rec.outputId)}" alt="${out.name}" loading="lazy" />
@@ -843,11 +835,11 @@ function renderMobileProductConfigurator(
   return `
     <div class="mob-glass-card" style="padding-bottom:14px;">
       <div class="mob-cfg-head">
-        <button class="mob-cfg-back" data-action="mob-recipe-back" aria-label="Back to products">${uiIcon('util_chevron_left', 'mob-ui-ico-sm')}</button>
+        <button class="mob-cfg-back" data-action="mob-recipe-back" aria-label="Back to products">${uiIconImg('util_chevron_left', 15, 'mob-ui-ico-sm')}</button>
         <div class="mob-cfg-title">${out.name}</div>
         <div class="mob-cfg-icons">
-          ${uiIcon('util_pin', 'mob-ui-ico-sm mob-ui-ico-muted')}
-          <button class="mob-cfg-help-btn" data-action="enc-open-item" data-item="${rec.outputId}" aria-label="Encyclopedia">${uiIcon('util_help_circle', 'mob-ui-ico-sm')}</button>
+          ${uiIconImg('util_pin', 15, 'mob-ui-ico-sm mob-ui-ico-muted')}
+          <button class="mob-cfg-help-btn" data-action="enc-open-item" data-item="${rec.outputId}" aria-label="Encyclopedia">${uiIconImg('util_help_circle', 15, 'mob-ui-ico-sm')}</button>
         </div>
       </div>
 
@@ -879,11 +871,11 @@ function renderMobileProductConfigurator(
         <div class="mob-time-row">
           <button class="mob-time-btn" data-action="mob-by-time" data-qty="${qty1h}" data-label="1h">1hr</button>
           <button class="mob-time-edit" data-action="mob-by-time" data-qty="${qty1h}" data-label="1h" aria-label="Set 1hr">
-            ${uiIcon('bld_rename_edit', 'mob-ui-ico-xs')}
+            ${uiIconImg('bld_rename_edit', 13, 'mob-ui-ico-xs')}
           </button>
           <button class="mob-time-btn" data-action="mob-by-time" data-qty="${qty2h}" data-label="2h">2hr</button>
           <button class="mob-time-edit" data-action="mob-by-time" data-qty="${qty2h}" data-label="2h" aria-label="Set 2hr">
-            ${uiIcon('bld_rename_edit', 'mob-ui-ico-xs')}
+            ${uiIconImg('bld_rename_edit', 13, 'mob-ui-ico-xs')}
           </button>
           <button class="mob-time-btn" data-action="mob-by-time" data-qty="${qtyMax}" data-label="max">MAX</button>
         </div>
@@ -892,7 +884,7 @@ function renderMobileProductConfigurator(
       <div class="mob-cfg-band">
         <div class="mob-qty-head">
           <span>QUANTITY OR TIME</span>
-          <span class="mob-q-help" title="Type a quantity like 30 or a time like 30m, 2hr, 1h30m, 01:30, or max">?</span>
+          <span class="mob-q-help-ico" title="Type a quantity like 30 or a time like 30m, 2hr, 1h30m, 01:30, or max">${uiIconImg('util_help_circle', 13, 'mob-ui-ico-muted')}</span>
         </div>
         <div class="mob-qty-row">
           <button class="mob-qty-step" data-action="mob-qty-step" data-delta="${-Math.max(1, Math.round(rec.outputQty * Math.max(1, plot.level)))}" aria-label="Decrease quantity">⌄</button>
@@ -987,14 +979,14 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
   const downgradeDisabled = plot.level <= 1 || isBusy || Boolean(plot.inAuction);
   const nextIdle = findNextIdlePlot(s, plot.index);
 
-  const icoControl = uiIcon('bld_control_radio', 'mob-ui-ico-btn');
-  const icoRobot = uiIcon('bld_robots', 'mob-ui-ico-btn');
-  const icoRename = uiIcon('bld_rename_edit', 'mob-ui-ico-btn');
-  const icoUp = uiIcon('bld_upgrade', 'mob-ui-ico-btn');
-  const icoDown = uiIcon('bld_downgrade', 'mob-ui-ico-btn');
-  const icoMove = uiIcon('bld_reposition', 'mob-ui-ico-btn');
-  const icoAuction = uiIcon('ex_gavel', 'mob-ui-ico-btn');
-  const icoScrap = uiIcon('bld_scrap_shop', 'mob-ui-ico-btn');
+  const icoControl = uiIconImg('bld_control_radio', 16, 'mob-ui-ico-btn');
+  const icoRobot = uiIconImg('bld_robots', 16, 'mob-ui-ico-btn');
+  const icoRename = uiIconImg('bld_rename_edit', 16, 'mob-ui-ico-btn');
+  const icoUp = uiIconImg('bld_upgrade', 16, 'mob-ui-ico-btn');
+  const icoDown = uiIconImg('bld_downgrade', 16, 'mob-ui-ico-btn');
+  const icoMove = uiIconImg('bld_reposition', 16, 'mob-ui-ico-btn');
+  const icoAuction = uiIconImg('ex_gavel', 16, 'mob-ui-ico-btn');
+  const icoScrap = uiIconImg('bld_scrap_shop', 16, 'mob-ui-ico-btn');
 
   const moreMenuHtml = draft.showBuildingMore
     ? `
@@ -1097,7 +1089,7 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
                     <button class="mob-prod-tile owned" data-action="mob-quick-retail" data-plot="${plot.index}" data-item="${lot.itemId}" data-quality="${lot.quality}">
                       <div class="mob-prod-tile-top">
                         <div class="mob-prod-meta">
-                          <span class="mob-prod-owned">${boxStackIconSvg(14)} ${fmtCompactQty(Math.floor(lot.qty))}</span>
+                          <span class="mob-prod-owned">${uiIconImg('nav_warehouse', 14, 'mob-ui-ico-xs')} ${fmtCompactQty(Math.floor(lot.qty))}</span>
                           ${itemSupportsQuality(lot.itemId) ? `<span class="mob-prod-batch">Q${lot.quality}</span>` : ''}
                         </div>
                         <img class="mob-prod-art" src="${getItemArtworkUrl(lot.itemId)}" alt="${RESOURCES[lot.itemId]?.name ?? lot.itemId}" loading="lazy" />
@@ -1125,20 +1117,20 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
         <div class="mob-insp-left">
           <div class="mob-sq-row">
             <button class="mob-sq-btn ${draft.showBuildingMore ? 'active' : ''}" data-action="toggle-building-more" aria-label="More actions">
-              ${uiIcon('bld_actions_dots', 'mob-ui-ico-sq')}
+              ${uiIconImg('bld_actions_dots', 20, 'mob-ui-ico-sq')}
             </button>
             <button class="mob-sq-btn" ${upgradeDisabled ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plot.index}" aria-label="Upgrade building">
-              ${uiIcon('bld_upgrade', 'mob-ui-ico-sq')}
+              ${uiIconImg('bld_upgrade', 20, 'mob-ui-ico-sq')}
             </button>
             <button class="mob-sq-btn" ${downgradeDisabled ? 'disabled' : ''} disabled aria-label="Downgrade building">
-              ${uiIcon('bld_downgrade', 'mob-ui-ico-sq')}
+              ${uiIconImg('bld_downgrade', 20, 'mob-ui-ico-sq')}
             </button>
             <button class="mob-sq-btn" ${scrapDisabled ? 'disabled' : ''} data-action="demolish" data-plot="${plot.index}" aria-label="Scrap building">
-              ${uiIcon('bld_scrap_shop', 'mob-ui-ico-sq')}
+              ${uiIconImg('bld_scrap_shop', 20, 'mob-ui-ico-sq')}
             </button>
           </div>
           <button class="mob-enc-link" data-action="enc-open-building" data-building="${def.type}">
-            ${uiIcon('util_help_circle', 'mob-ui-ico-blue-sm')}<span>Encyclopedia</span>
+            ${uiIconImg('util_help_circle', 14, 'mob-ui-ico-blue-sm')}<span>Encyclopedia</span>
           </button>
           <div class="mob-bldg-heading">
             <div class="mob-bldg-name">${displayName}</div>
@@ -1187,7 +1179,7 @@ export function renderMobileMapTabShell(s: GameState, draft: UiDraft): string {
       ${tutBannerHtml}
       <canvas id="campus-canvas" aria-label="Isometric HQ Industrial Campus"></canvas>
       <button class="mob-map-fab" data-action="mob-open-inspector" title="Inspect selected slot" aria-label="Inspect selected slot">
-        ${uiIcon('map_build_fab', 'mob-ui-ico-fab')}
+        ${uiIconImg('map_build_fab', 24, 'ui-icon-inv mob-ui-ico-fab')}
       </button>
       ${
         inspectorOpen
@@ -1269,11 +1261,11 @@ export function renderMobileConstructionModalHtml(s: GameState, m: ActiveModal):
           <span>${fmtMoney(bd.marketCostUsd)}</span>
         </div>
         <div class="mob-upg-fin-row muted refline">
-          <span>Reference cost <span class="mob-q-help">?</span></span>
+          <span>Reference cost <span class="mob-q-help-ico" title="Baseline value at standard material prices">${uiIconImg('util_help_circle', 12, 'mob-ui-ico-muted')}</span></span>
           <span class="mob-upg-ref-val">(-) ${fmtMoney(bd.targetReferenceValueUsd)}</span>
         </div>
         <div class="mob-upg-fin-row muted">
-          <span>Cost inflation (savings) <span class="mob-q-help">?</span></span>
+          <span>Cost inflation (savings) <span class="mob-q-help-ico" title="Difference between live market cost and reference cost">${uiIconImg('util_help_circle', 12, 'mob-ui-ico-muted')}</span></span>
           <span>${fmtMoney(bd.refDeltaUsd)}</span>
         </div>
 
@@ -1281,7 +1273,7 @@ export function renderMobileConstructionModalHtml(s: GameState, m: ActiveModal):
           ${
             !hasAll
               ? `<button class="mob-upg-buy-btn" ${canBuyMissing ? '' : 'disabled'} data-action="mob-buy-missing-build">
-                  ${uiIcon('ex_swap_toggle', 'mob-ui-ico-sm')}
+                  ${uiIconImg('ex_swap_toggle', 15, 'mob-ui-ico-sm')}
                   <span>BUY MISSING</span>
                 </button>`
               : ''

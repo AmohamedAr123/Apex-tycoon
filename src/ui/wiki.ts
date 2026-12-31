@@ -33,7 +33,8 @@ import {
   xpForNextLevel,
 } from '../sim/engine';
 import type { GameState } from '../types';
-import { isMobileMode, uiIcon } from './mobile';
+import { uiIconImg } from '../icons';
+import { isMobileMode } from './mobile';
 import type { UiDraft } from './render';
 import { renderRoster200Browser } from './rosterBrowser';
 
@@ -775,7 +776,7 @@ function renderBuildingDetail(s: GameState, draft: UiDraft, buildingType: string
 
 function renderEncMiscView(s: GameState, draft: UiDraft): string {
   const view = draft.encMiscView ?? 'menu';
-  const backBtn = `<button class="mob-enc-back-pill" data-action="enc-misc-back">${uiIcon('util_chevron_left', 'mob-ui-ico-xs')} BACK</button>`;
+  const backBtn = `<button class="mob-enc-back-pill" data-action="enc-misc-back">${uiIconImg('util_chevron_left', 13, 'mob-ui-ico-xs')} BACK</button>`;
 
   if (view === 'menu') {
     const rows: Array<{ id: UiDraft['encMiscView']; label: string; icon: string; badge?: string }> = [
@@ -786,21 +787,20 @@ function renderEncMiscView(s: GameState, draft: UiDraft): string {
       { id: 'events', label: 'EVENTS', icon: 'util_guide_news' },
       { id: 'seasons', label: 'SEASONS', icon: 'enc_seasons' },
       { id: 'certificates', label: 'CERTIFICATES', icon: 'enc_certificates' },
-      { id: 'collectors', label: 'COLLECTIBLES', icon: 'ex_diamond' },
       { id: 'collectors', label: 'COLLECTORS', icon: 'enc_collectors' },
       { id: 'supporters', label: 'SUPPORTERS', icon: 'enc_supporters' },
     ];
     return `
       <div class="mob-enc-misc-menu">
         <button class="mob-enc-misc-row" data-action="enc-mode" data-mode="companies">
-          ${uiIcon('hq_executives', 'mob-ui-ico-sq mob-ui-ico-muted')}
+          ${uiIconImg('hq_executives', 20, 'mob-ui-ico-sq mob-ui-ico-muted')}
           <span>COMPANIES (400)</span>
         </button>
         ${rows
           .map(
             (r) => `
           <button class="mob-enc-misc-row" data-action="enc-misc-open" data-view="${r.id}">
-            ${uiIcon(r.icon, 'mob-ui-ico-sq mob-ui-ico-muted')}
+            ${uiIconImg(r.icon, 20, 'mob-ui-ico-sq mob-ui-ico-muted')}
             <span>${r.label}</span>
           </button>`
           )
@@ -833,7 +833,7 @@ function renderEncMiscView(s: GameState, draft: UiDraft): string {
           <td class="mono"><b>${lv}</b></td>
           <td class="mono">${xpReq.toLocaleString()}</td>
           <td class="mono">${slotsAtLv}</td>
-          <td class="mob-enc-unlock-cell">${locked ? uiIcon('util_lock', 'mob-ui-ico-xs mob-ui-ico-muted') : ''} ${esc(unlockLabel)}</td>
+          <td class="mob-enc-unlock-cell">${locked ? uiIconImg('util_lock', 13, 'mob-ui-ico-xs mob-ui-ico-muted') : ''} ${esc(unlockLabel)}</td>
         </tr>
       `);
     }
@@ -1183,7 +1183,7 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
         <div class="mob-enc-header">
           ${
             isDetail
-              ? `<button class="mob-enc-hdr-back" data-action="enc-clear" aria-label="Back">${uiIcon('util_chevron_left', 'mob-ui-ico-sm')}</button>`
+              ? `<button class="mob-enc-hdr-back" data-action="enc-clear" aria-label="Back">${uiIconImg('util_chevron_left', 15, 'mob-ui-ico-sm')}</button>`
               : ''
           }
           <span class="mob-enc-hdr-title">${esc(headerTitle)}</span>
@@ -1215,9 +1215,9 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
           }
         </div>
         <div class="mob-subnav-bar mob-subnav-3">
-          <button class="mob-subnav-btn ${draft.encMode === 'items' ? 'active' : ''}" data-action="enc-mode" data-mode="items" title="Resources" aria-label="Resources">${uiIcon('enc_resources', 'mob-ui-ico-subnav')}</button>
-          <button class="mob-subnav-btn ${draft.encMode === 'buildings' ? 'active' : ''}" data-action="enc-mode" data-mode="buildings" title="Buildings" aria-label="Buildings">${uiIcon('enc_buildings', 'mob-ui-ico-subnav')}</button>
-          <button class="mob-subnav-btn ${draft.encMode === 'misc' || draft.encMode === 'companies' ? 'active' : ''}" data-action="enc-mode" data-mode="misc" title="Miscellaneous" aria-label="Miscellaneous">${uiIcon('enc_misc', 'mob-ui-ico-subnav')}</button>
+          <button class="mob-subnav-btn ${draft.encMode === 'items' ? 'active' : ''}" data-action="enc-mode" data-mode="items" title="Resources" aria-label="Resources">${uiIconImg('enc_resources', 20, 'mob-ui-ico-subnav')}</button>
+          <button class="mob-subnav-btn ${draft.encMode === 'buildings' ? 'active' : ''}" data-action="enc-mode" data-mode="buildings" title="Buildings" aria-label="Buildings">${uiIconImg('enc_buildings', 20, 'mob-ui-ico-subnav')}</button>
+          <button class="mob-subnav-btn ${draft.encMode === 'misc' || draft.encMode === 'companies' ? 'active' : ''}" data-action="enc-mode" data-mode="misc" title="Miscellaneous" aria-label="Miscellaneous">${uiIconImg('enc_misc', 20, 'mob-ui-ico-subnav')}</button>
         </div>
       </div>
     `;

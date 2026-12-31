@@ -18,7 +18,8 @@ import {
 import type { RoomRouteDiagnostic } from '../ai/roomRouter';
 import type { GameState } from '../types';
 import { renderAiInsightHtml, renderAiLoadingCardHtml, renderDailyQueueTimelineHtml } from './aiLab';
-import { isMobileMode, uiIcon } from './mobile';
+import { uiIconImg } from '../icons';
+import { isMobileMode } from './mobile';
 import type { UiDraft } from './render';
 
 function esc(v: string): string {
@@ -179,10 +180,10 @@ export function renderHqAchievementsSubTab(s: GameState, draft?: UiDraft): strin
                 <div class="mob-ach-right">
                   ${
                     prog.unlocked
-                      ? `<div class="mob-ach-done-ico">${uiIcon('util_check_circle', 'mob-ui-ico-ach-ok', 'Completed')}</div>`
+                      ? `<div class="mob-ach-done-ico">${uiIconImg('util_check_circle', 24, 'mob-ui-ico-ach-ok', 'Completed')}</div>`
                       : `<div class="mob-ach-reward-stack">
                            ${billSvg}
-                           <div class="mob-ach-reward-amt">${uiIcon('star_outline', 'mob-ui-ico-ach-star')} ${def.boostReward}</div>
+                           <div class="mob-ach-reward-amt">${uiIconImg('star_outline', 12, 'mob-ui-ico-ach-star')} ${def.boostReward}</div>
                          </div>`
                   }
                 </div>

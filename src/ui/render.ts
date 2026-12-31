@@ -78,7 +78,6 @@ import {
   renderMobileMapTabShell,
   renderMobileNavbarHtml,
   renderMobileTopbarHtml,
-  uiIcon,
   updateMobileInspectorBarsInPlace,
 } from './mobile';
 import {
@@ -90,7 +89,7 @@ import {
   renderMobileMarketTabHtml,
   renderMobileWarehouseTabHtml,
 } from './mobileViews';
-import { buildingIconSvg, resourceIconSvg, sparklineSvg } from '../icons';
+import { buildingIconSvg, resourceIconSvg, sparklineSvg, uiIconImg } from '../icons';
 import {
   computeEvaScore,
   estimateContractAcceptance,
@@ -3180,7 +3179,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
           <div class="mob-comm-sub">Invite friends to Apex Supply Tycoon with your company code.</div>
           <div class="mob-comm-code-row">
             <code class="mob-comm-code">${refCode}</code>
-            <button class="btn btn-xs btn-primary" data-action="mob-copy-tx" data-copy-text="${refCode}">${uiIcon('util_copy', 'mob-ui-ico-xs mob-ui-ico-inv')} Copy</button>
+            <button class="btn btn-xs btn-primary" data-action="mob-copy-tx" data-copy-text="${refCode}">${uiIconImg('util_copy', 13, 'ui-icon-inv mob-ui-ico-xs')} Copy</button>
           </div>
         `;
       } else if (kind === 'redeem') {

@@ -1057,6 +1057,8 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'hq-sub': {
+      draft.viewingCompanyId = null;
+      state.selectedTab = 'hq';
       state.selectedHqSubTab = (target.dataset.sub as HqSubTab) ?? 'overview';
       if (state.selectedHqSubTab === 'overview') {
         draft.companyNameDraft = state.companyName;

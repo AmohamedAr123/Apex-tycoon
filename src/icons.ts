@@ -1,4 +1,4 @@
-import { getItemArtworkUrl } from './config';
+import { getItemArtworkUrl, getUiIconUrl } from './config';
 import { BUILDINGS, RESOURCES } from './data/catalog';
 import type { BuildingType, ResourceId } from './types';
 
@@ -79,6 +79,12 @@ function escapeAttr(value: string): string {
 export function resourceIconSvg(id: ResourceId, size = 24): string {
   const label = escapeAttr(RESOURCES[id]?.name ?? id);
   return `<img class="item-img" src="${getItemArtworkUrl(id)}" width="${size}" height="${size}" alt="${label}" loading="lazy" decoding="async" />`;
+}
+
+export function uiIconImg(name: string, size = 20, cls = '', alt = ''): string {
+  const url = getUiIconUrl(name);
+  const clsAttr = cls ? `ui-icon ${cls}` : 'ui-icon';
+  return `<img src="${url}" width="${size}" height="${size}" class="${clsAttr}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" draggable="false" />`;
 }
 
 export function sparklineSvg(history: number[], positive: boolean): string {
