@@ -33,7 +33,7 @@ export const LIBRARY_GUIDES: LibraryGuide[] = [
         heading: 'Clean-Room Additions Documented',
         bullets: [
           'Agri-R&D Lab is a custom clean-room facility added alongside the 54 core buildings (55 total).',
-          'Temple / Castle serves as the monument recreation facility (120 XP/hr over 168h, 40 SB weekly upkeep).',
+          'Temple serves as the monument recreation facility (120 XP/hr over 168h, 40 SB weekly upkeep, max level 3).',
         ],
       },
     ],
@@ -49,10 +49,10 @@ export const LIBRARY_GUIDES: LibraryGuide[] = [
       {
         heading: 'First Steps & Campus Slots',
         bullets: [
-          'Your Water Reservoir starts idle on Slot 1 with 8 building plots unlocked initially.',
-          'Extra building slots 9–12 are unlocked strictly with Sim Boosts: 50 / 100 / 500 / 500 SB (1,150 SB total).',
+          'Start with Water Reservoir, Farm, and Grocery Store; earn $12,000 upon completing the Tutorial Finished achievement.',
+          'Unlock +2 building slots every 5 company levels (up to 20 total), plus 4 paid Sim Boost slots: 50 / 100 / 500 / 500 SB (1,150 SB total).',
           'Every real second equals 1 in-game second (1:1 real-time UTC clock) with automatic offline catch-up when you return.',
-          'Production queue cap reaches 48 hours at Level 15.',
+          'Classic mode runs 1 active batch per building (except Launch Pad rocket queue); multi-job queues are toggleable in Settings.',
         ],
       },
       {
@@ -80,7 +80,7 @@ export const LIBRARY_GUIDES: LibraryGuide[] = [
       {
         heading: 'Exchange Rules',
         bullets: [
-          'Fixed 3% seller fee and 0% buyer fee on all Exchange trades — NOT reduced by CFO or Bank.',
+          'Fixed 4% seller fee and 0% buyer fee on all Exchange trades — NOT reduced by CFO or Bank.',
           'Cancelled sell orders refund the market fee after 48 hours; reserved transport units are returned at exact original cost basis.',
           'Unsold open orders auto-return after 7 days. Open order capacity scales by player level up to 100 orders.',
         ],
@@ -112,7 +112,7 @@ export const LIBRARY_GUIDES: LibraryGuide[] = [
           'Running Production, Retail, and R&D buildings: 12 XP/hour per active building.',
           'New construction: ~36.5 × build duration hours (rounded).',
           'Building upgrades: 36 × upgrade duration hours.',
-          'Recreation buildings (Park, Lake, Temple/Castle): 120 XP/hr paid after 7-day (168h) cycle = 20,160 XP/week.',
+          'Recreation buildings (Park, Lake, Temple): 120 XP/hr paid after 7-day (168h) cycle = 20,160 XP/week.',
           'Prospecting bonus XP: Mine / Oil Rig = 4h / 146 XP (48 normal); Quarry = 3h / 110 XP (36 normal).',
           'Sales Office deliveries: 564 / level XP per delivered order (0 XP if rejected).',
           'Exchange sales and B2B contracts grant 0 XP.',
@@ -314,7 +314,7 @@ export const LIBRARY_GUIDES: LibraryGuide[] = [
         bullets: [
           'Power: $0.25 | Water: $0.40 | Transport: $0.37.',
           'Seeds: $0.30 | Grain: $0.74.',
-          'Reinforced Concrete: $180.03 | Bricks: $2.16 | Planks: $9.08 | Construction Units: $2,593.32.',
+          'Reinforced Concrete: $166.66 | Bricks: $2.16 | Planks: $9.08 | Construction Units: $2,593.32.',
           'Downstream manufactured goods relax bottom-up across 6 topological passes from these calibrated inputs.',
         ],
       },
@@ -392,7 +392,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
   { key: 'rocketLauncher', title: 'Orbital Pioneer', description: 'Launch a rocket from a Launch Pad.', boostReward: 35, icon: '🚀', target: 1 },
   { key: 'perfectionistQ5', title: 'Q5 Craftsman', description: 'Unlock Quality 5 on any resource.', boostReward: 30, icon: '⭐', target: 5 },
   { key: 'perfectionistQ10', title: 'Q10 Grandmaster', description: 'Unlock Quality 10 on any resource.', boostReward: 50, icon: '💎', target: 10 },
-  { key: 'fullCampus', title: 'Full Campus', description: 'Occupy all 12 building plots.', boostReward: 25, icon: '🗺️', target: 12 },
+  { key: 'fullCampus', title: 'Full Campus', description: 'Occupy 12+ building plots on your campus.', boostReward: 25, icon: '🗺️', target: 12 },
 ];
 
 export const LOGO_ICON_OPTIONS = ['🏢', '⚡', '🌱', '🚀', '⚙️', '💎', '🏦', '🌍', '🏭', '🔬'];

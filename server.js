@@ -195,10 +195,10 @@ function normalizeDecisionQuestions(rawQuestions) {
   if (!rawQuestions) return null;
   if (!Array.isArray(rawQuestions) && typeof rawQuestions === 'object') {
     const entries = Object.entries(rawQuestions);
-    if (entries.length === 0 || entries.length > 32) return null;
+    if (entries.length === 0 || entries.length > 250) return null;
     return rawQuestions;
   }
-  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0 || rawQuestions.length > 32) {
+  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0 || rawQuestions.length > 250) {
     return null;
   }
   const out = {};
@@ -450,7 +450,16 @@ app.post('/api/ai/plan', async (req, res) => {
 });
 
 app.use('/assets', express.static(path.join(__dirname, 'assets')));
-app.use('/dist', express.static(path.join(__dirname, 'dist')));
+app.use(
+  '/dist',
+  express.static(path.join(__dirname, 'dist'), {
+    etag: false,
+    maxAge: 0,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'no-store, must-revalidate');
+    },
+  })
+);
 
 app.get('/', (_req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));

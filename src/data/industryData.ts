@@ -57,6 +57,9 @@ const ITEM_ID_ALIASES: Record<string, string> = {
   'Agri-Research': 'agri_research',
 };
 
+/** Legacy compatibility item IDs kept strictly for migrating older saves (hidden from new market/wiki). */
+export const LEGACY_ITEM_IDS = new Set<string>(['apple_juice', 'agri_research']);
+
 export function toItemId(name: string): ResourceId {
   const trimmed = name.trim();
   if (ITEM_ID_ALIASES[trimmed]) return ITEM_ID_ALIASES[trimmed];
@@ -998,7 +1001,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 11.958,
     "transportPerUnit": 1,
     "soldAt": "Restaurant",
-    "basePrice": 6.5
+    "basePrice": 224
   },
   {
     "name": "Dough",
@@ -1008,7 +1011,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 11.958,
     "transportPerUnit": 1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 6.4
+    "basePrice": 137
   },
   {
     "name": "Apple cider",
@@ -1248,7 +1251,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 188.2682,
     "transportPerUnit": 10,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 180.03
+    "basePrice": 166.66
   },
   {
     "name": "Beams",
@@ -1278,7 +1281,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 25.9961,
     "transportPerUnit": 1,
     "soldAt": "Hardware store",
-    "basePrice": 28
+    "basePrice": 173
   },
   {
     "name": "Windows",
@@ -1288,7 +1291,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 16.7118,
     "transportPerUnit": 1,
     "soldAt": "Hardware store",
-    "basePrice": 39
+    "basePrice": 127
   },
   {
     "name": "Batteries",
@@ -1328,7 +1331,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 1.8368,
     "transportPerUnit": 1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 346.11
+    "basePrice": 950
   },
   {
     "name": "Jack o'lantern",
@@ -1468,7 +1471,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 29.9477,
     "transportPerUnit": 1000,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 540
+    "basePrice": 6880
   },
   {
     "name": "Silicon",
@@ -1748,7 +1751,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 13.7757,
     "transportPerUnit": 1,
     "soldAt": "Restaurant",
-    "basePrice": 12.2
+    "basePrice": 64
   },
   {
     "name": "Cheese",
@@ -1758,7 +1761,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 5.5103,
     "transportPerUnit": 1,
     "soldAt": "Grocery store; Restaurant",
-    "basePrice": 14.8
+    "basePrice": 130
   },
   {
     "name": "Chocolate",
@@ -1768,7 +1771,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.2143,
     "transportPerUnit": 1,
     "soldAt": "Grocery store",
-    "basePrice": 24.5
+    "basePrice": 296
   },
   {
     "name": "Chocolate icecream",
@@ -2048,7 +2051,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 0.2798,
     "transportPerUnit": 1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 6059.98
+    "basePrice": 13050
   },
   {
     "name": "Solid fuel booster",
@@ -2148,7 +2151,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 245.1057,
     "transportPerUnit": 0.1,
     "soldAt": "Exchange / B2B Only",
-    "basePrice": 44
+    "basePrice": 7.5
   },
   {
     "name": "Diesel",
@@ -2258,7 +2261,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 4.1908,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 235
+    "basePrice": 108
   },
   {
     "name": "Breeding research",
@@ -2268,7 +2271,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.8504,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 195
+    "basePrice": 84
   },
   {
     "name": "Chemistry research",
@@ -2278,7 +2281,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 4.7061,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 205
+    "basePrice": 88
   },
   {
     "name": "Materials research",
@@ -2288,7 +2291,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.4226,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 230
+    "basePrice": 106
   },
   {
     "name": "Fashion research",
@@ -2298,7 +2301,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 6.7762,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 175
+    "basePrice": 64
   },
   {
     "name": "Recipes",
@@ -2308,7 +2311,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.806,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 190
+    "basePrice": 82
   },
   {
     "name": "Aerospace research",
@@ -2318,7 +2321,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 0.346,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 315
+    "basePrice": 162
   },
   {
     "name": "Electronics research",
@@ -2328,7 +2331,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 2.4028,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 265
+    "basePrice": 128
   },
   {
     "name": "Energy research",
@@ -2338,7 +2341,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.3038,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 210
+    "basePrice": 92
   },
   {
     "name": "Mining research",
@@ -2348,7 +2351,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 3.0035,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 225
+    "basePrice": 102
   },
   {
     "name": "Plant research",
@@ -2358,7 +2361,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 4.7832,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 165
+    "basePrice": 68
   },
   {
     "name": "Software",
@@ -2368,7 +2371,7 @@ export const RAW_ITEMS: RawItemSpec[] = [
     "l1UnitsPerHour": 5.7066,
     "transportPerUnit": 0,
     "soldAt": "Research",
-    "basePrice": 185
+    "basePrice": 79
   },
   {
     "name": "Apple juice",
@@ -2457,41 +2460,44 @@ export function buildCatalogData(): {
     aluminium: 19.8,
     plastic: 13.4,
     glass: 14.2,
-    carbon_fibers: 44.0,
+    carbon_fibers: 7.5,
     carbon_composite: 92.0,
-    golden_bars: 540.0,
+    golden_bars: 6880.0,
     bricks: 2.16,
     planks: 9.08,
     cement: 6.8,
-    reinforced_concrete: 180.03,
+    reinforced_concrete: 166.66,
     construction_units: 2593.32,
     beams: 18.5,
-    windows: 39.0,
-    tools: 28.0,
+    windows: 127.0,
+    tools: 173.0,
     flour: 3.1,
     sugar: 3.9,
     milk: 1.95,
     eggs: 1.35,
-    flour_dough: 6.4,
-    dough: 6.4,
-    butter: 12.2,
-    cheese: 14.8,
-    bread: 6.5,
+    flour_dough: 137.0,
+    dough: 137.0,
+    butter: 64.0,
+    cheese: 130.0,
+    bread: 224.0,
+    chocolate: 296.0,
+    high_grade_e_comps: 950.0,
+    rocket_engine: 13050.0,
     petrol: 40.2,
     diesel: 38.5,
     rocket_fuel: 28.0,
-    plant_research: 165,
-    energy_research: 210,
-    mining_research: 225,
-    electronics_research: 265,
-    breeding_research: 195,
-    chemistry_research: 205,
-    software: 185,
-    automotive_research: 235,
-    fashion_research: 175,
-    aerospace_research: 315,
-    materials_research: 230,
-    recipes: 190,
+    plant_research: 68,
+    energy_research: 92,
+    mining_research: 102,
+    electronics_research: 128,
+    breeding_research: 84,
+    chemistry_research: 88,
+    software: 79,
+    automotive_research: 108,
+    fashion_research: 64,
+    aerospace_research: 162,
+    materials_research: 106,
+    recipes: 82,
   };
 
   // Compute realistic bottom-up base prices via topological relaxation
@@ -2601,6 +2607,37 @@ export function buildCatalogData(): {
   }
 
   // Build BUILDINGS dictionary
+  // Verified Sim Companies robots/level values where known; others scaled proportionally to hourly base wage
+  const ROBOTS_PER_LEVEL: Record<string, number> = {
+    forest_nursery: 1,
+    farm: 1,
+    ranch: 3,
+    fashion_factory: 3,
+    beverage_factory: 9,
+    mine: 11,
+    quarry: 11,
+    shipping_depot: 13,
+    reservoir: 15,
+    general_contractor: 15,
+    mill: 17,
+    concrete_plant: 17,
+    electronics_factory: 17,
+    food_processing_plant: 17,
+    factory: 19,
+    power_plant: 19,
+    slaughterhouse: 19,
+    bakery: 22,
+    car_factory: 22,
+    construction_factory: 24,
+    refinery: 24,
+    oil_rig: 26,
+    aerospace_factory: 30,
+    propulsion_factory: 32,
+    catering: 34,
+    aerospace_electronics: 38,
+    hangar: 40,
+    vertical_integration_facility: 40,
+  };
   const abundanceBuildingIds = new Set(['mine', 'oil_rig', 'quarry']);
   const buildings: Record<string, BuildingDef> = {};
   for (const b of RAW_BUILDINGS) {
@@ -2611,6 +2648,9 @@ export function buildCatalogData(): {
     const isRetail = b.category === 'Sales' || b.category === 'Seasonal';
     const hasAbundance = abundanceBuildingIds.has(b.id);
     const eligibleForRobots = b.category === 'Production';
+    const robotsPerLevel = eligibleForRobots
+      ? ROBOTS_PER_LEVEL[b.id] ?? Math.max(1, Math.round((Math.max(80, b.wagePerHr || 103.5) - 80) / 17.5))
+      : undefined;
     const salaryModifier = b.wagePerHr > 0 ? Math.round((b.wagePerHr / 345) * 100) / 100 : 0;
     buildings[b.id] = {
       type: b.id,
@@ -2635,6 +2675,7 @@ export function buildCatalogData(): {
       notes: b.notes,
       hasAbundance,
       eligibleForRobots,
+      robotsPerLevel,
       salaryModifier,
     };
   }

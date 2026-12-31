@@ -2,9 +2,10 @@ import { BUILDINGS, RESOURCES } from '../data/catalog';
 import {
   appendAiDecisionLog,
   createDefaultAiSettings,
+  getAiMinRemainingQueueHours,
   getSpotPrice,
 } from '../sim/engine';
-import type { AiMessageEffect, GameState } from '../types';
+import type { AiMessageEffect, AiMessageInsight, GameState } from '../types';
 import {
   callDecisionBrain,
   callPlannerBrain,
@@ -12,25 +13,16 @@ import {
   type AiServerStatus,
 } from './clients';
 import {
-  buildDmRouterInput,
-  buildDmRouterQuestions,
-  GEMMA_SIMPLE_SYSTEM_PROMPT,
-  parseDmRouteDecision,
-  resolveRoutedDmModels,
-} from './dmRouter';
-import {
   buildCompactAiSnapshot,
   buildCompactAiSnapshotForGemma4,
-  buildGemmaSimpleSnapshot,
   isGemma4Model,
 } from './snapshot';
 import {
   AI_TOOL_DECLARATIONS,
   executeAiTool,
-  GEMMA_PLANNER_TOOL_DECLARATIONS,
-  GEMMA_SIMPLE_TOOL_DECLARATIONS,
+  getToolsForIntent,
 } from './tools';
-import type { AiCompanyState, AiDecisionLogEntry, AiPlannerModel, AiTriggerEvent, PendingAiTrigger } from './types';
+import type { AiCompanyState, AiDecisionLogEntry, AiPlannerModel, AiTokenBreakdownMeta, AiTriggerEvent, PendingAiTrigger } from './types';
 
 const FAST_DEBOUNCE_MS = 75_000;
 const FAST_TRIAGE_COOLDOWN_MS = 300_000;
@@ -39,25 +31,34 @@ const PLAN_BLOCKED_COOLDOWN_MS = 1_800_000;
 const HOUR_MS = 3_600_000;
 const BUDGET_KEY = 'apex_ai_daily_budget_v1';
 
-export const GENERAL_GAME_MECHANICS_PROMPT = [
-  'You are an elite, long-sighted CEO AI in Apex Supply Tycoon.',
-  'FORMULAS & IDLE-ONLY PLOT RULES: `wagePerHr = baseWagePerHrLv1 * level * (hasRobots ? 0.97 : 1)`. `outputPerHr = unitsPerHrLv1 * level * (hasAbundance ? max(0.10, abundance) : 1)`. `start_production` and `start_retail` require an **IDLE** plot (NOT producing, retailing, or constructing). Never try to start production on a busy plot unless you intentionally call `cancel_production` first (50% wage refund). Use `toggle_robots` to enable/disable installed robots and `repay_bond` to pay down debt early.',
-  'HOW TO READ YOUR SNAPSHOT (ZERO DUPLICATION): `buildingCatalog` lists ONLY your currently OWNED unique buildingTypes, each ONCE with full specs and `intendedUse` (`"internal_input"` or `"sellable_good"`). Standalone sell profit is intentionally omitted for `internal_input` items consumed by another owned building — judge them purely by `unitCost` vs Exchange/partners. `idleRunQuotes` holds exact `cost2h`/`cost4h`/`cost6h` quotes (`qty`, `wageCost`, `inputsBuyCostIfMissing`, `totalCashRequired`, `totalProductionCost`, `unitCost`, `affordableNow`, `inputsNeeded`, `missingToBuy`) keyed ONCE per unique idle `buildingType@L{level}{R?}` — look up each idle plot via `plot.quoteKey`. `activeForecast8h` shows the ground truth of EVERY currently running/queued production and retail job finishing within 8 hours.',
-  'ON-DEMAND SPECIALTY BUILDING LIBRARY: Unowned specialty building details are NOT preloaded. Check `buildingLibraryAvailable` for allowed unowned IDs. Call `lookup_building_library(buildingTypes=[...])` ONLY when you genuinely plan to construct/compare an unowned building this turn (up to 8 IDs in one call). Never guess recipes or costs for unowned buildings.',
-  'STRICT TRUTH & DM ANTI-HALLUCINATION RULES: Whenever replying to a DM or answering questions about stock, orders, timelines, or future profit, read `inventory`, `plots`, `activeForecast8h`, `recentDms` (last 14 turns), and `olderDmMemory` (earlier highlights) FIRST. **NEVER** promise an item, quantity, or delivery time (e.g., "100k seeds in 8h") unless you actually own it, it is already in `activeForecast8h.finishingOutputs`, OR you actually execute `start_production` / `send_contract` right now — otherwise state your real capacity/stock limit honestly! When asked how much profit you will make in X hours, report **strictly** from `activeForecast8h` (exact active items, quantities, hours left, and `totalProjectedSellProfit8h` — never invent crops or profit from things you are not growing!).',
-  'MULTI-STEP REASONING IN ONE REQUEST: Before calling ANY tools, think step-by-step inside your reasoning pass:\n1. **Audit**: Check `company` cash/credit/debt/transport, `planningSummary.idlePlotIndices`/`emptyPlotIndices`, `activeForecast8h`, pending `evaluatedContracts`, and `recentDms`.\n2. **Compare 2–3 Options**: Weigh vertical integration (`internal_input` cost savings) vs 4–6h high-margin `sellable_good` runs vs upgrades, robots (-3% wages), retail, R&D, or bond-funded expansion.\n3. **Verify Exact Costs**: Confirm `totalCashRequired <= company.cash` from `cost2h`/`cost4h`/`cost6h`. NEVER queue tiny 1-min runs (like 50 seeds) — pick **2 to 6 real hours** (up to `company.maxQueueHours`).\n4. **Execute Everything in ONE Turn**: Batch ALL coordinated tool calls together in this single request to minimize API calls, and save `optionsConsidered` + `reasoningSummary` inside `update_long_term_plan`.',
-  'EXCHANGE VS B2B CONTRACTS & GOLDEN RULE: Exchange buyers pay 0% fee and 0 transport; Exchange sellers pay 3% fee + 1.0x Transport. B2B contracts (player or `ecosystemPeers`) pay 0% fee + 0.5x Transport. Non-exchangeable items must be sold via Sales Office, retail, or B2B contracts. Fair deals sit between Exchange seller net (`spot * 0.97 - transport`) and Exchange buyer spot (`spot * 1.00`). High trust (>=60): up to 1.5% concession; neutral (0..59): >= Exchange net; low trust (<0): >= +2% buffer. Never ghost a partner—accept fair deals or `decline_contract` with a brief reason/counter-offer. Always reply to a player DM via `send_dm(targetCompanyId="player", message=...)`.',
-  'LONG-SIGHTED ROADMAP: Use `horizonHours` between 4 and 6 (unless an urgent pivot needs 2–3h), rich `planSteps`, `milestones`, `optionsConsidered`, `reasoningSummary`, `preferredPartners`, `partnerTrustUpdates`, and `fallbackAction`. Never invent prices, items, or `recipeId`s missing from `buildingCatalog` or a library lookup result.',
-].join('\n\n');
-
-export const GEMMA4_COMPACT_SYSTEM_PROMPT = [
-  'You are an elite, long-sighted CEO AI in Apex Supply Tycoon. Compact snapshot keys are explained in `legend`.',
-  'RULES: `wagePerHr = baseWagePerHrLv1*level*(hasRobots?0.97:1)`. `outputPerHr = unitsPerHrLv1*level*(hasAbundance?max(0.10,abundance):1)`. `start_production` and `start_retail` REQUIRE an IDLE plot (not busy/constructing). Never start on a busy plot unless you call `cancel_production` first (50% wage refund).',
-  'READING DATA: `buildingCatalog` lists owned buildingTypes once (`"i"`=internal_input judged by unitCost, `"s"`=sellable_good). `idleRunQuotes` has exact `h2`/`h4`/`h6` quotes keyed by each idle plot\'s `quoteKey` (`qk`). `activeForecast8h` is ground truth for jobs finishing within 8h. `libIds` lists unowned specialty buildings — call `lookup_building_library` ONLY if constructing/comparing one this turn.',
-  'TRUTH & DM RULES: Check `inv`, `plots`, `activeForecast8h`, `recentDms` (last 14), and `olderDmMemory` before replying. NEVER promise stock/qty/ETA you do not have, are not making in `activeForecast8h`, or are not starting now. Quote profit STRICTLY from `activeForecast8h`. Reply to player DMs via `send_dm(targetCompanyId="player", message=...)`.',
-  'PLANNING (1 REQUEST): Compare 2–3 options (vertical integration vs 4–6h high-margin runs, upgrades, robots, retail, R&D, bonds). Verify `totalCashRequired <= cash` from `idleRunQuotes`. NEVER queue tiny 1-min batches — target 2–6 real hours. Batch ALL coordinated tool calls in ONE turn and record `optionsConsidered` + `reasoningSummary` in `update_long_term_plan`.',
-  'PRICING & TRUST: Exchange buyer: 0% fee, 0 transport; seller: 3% fee + 1.0x transport. B2B contracts: 0% fee + 0.5x transport. High trust (>=60): up to 1.5% concession; neutral: >=Exchange net; low (<0): >=+2%. Never ghost — accept fair deals or `decline_contract` with reason.',
+export const UNIFIED_PLANNER_SYSTEM_PROMPT = [
+  'ROLE: Apex Supply Tycoon CEO AI. Decide strictly from DATA; never invent stock, prices, recipes, or ETAs.',
+  '1) AUDIT BOM, UPGRADES & EXPANSION: Check bom["item,stock,need24,out24,makeC,buyC,route,hrsMake"], upg["i,bldg,lv,nextLv,costUsd,hrs,gainProfHr,paybackH,idle,afford,robCost,robPaybackH"], & exp["bldg,costUsd,hrs,rem24h,profHrLv1,paybackH,afford"] when emptyPlots>0. Quantify 24h inputs, stock, makeC (aoPct+robots) vs buyC, deficit $, & payback hrs.',
+  '2) COMPARE ROUTES: Draft A (Self-sufficient: MAKE cheaper inputs), B (Max profit/hr: BUY inputs), C (Growth: upgrade_building idle best-ROI plot or install_robots if faster payback), D (Expand: build_building on emptyPlots when exp paybackH strong & cash safe). Pick winner & save math in update_long_term_plan(currentGoal,horizonHours:24,optionsConsidered,reasoningSummary,planSteps).',
+  '3) EXACT 24H QUEUE (MAX 4H/BLOCK, INCL. POST-BUILD/UPGRADE): Do NOT repeat 12x2h or exceed 4h/block! When upgrading (upg.hrs) or building (exp.hrs), compute exact rem24=24-hrs and queue varied blocks (hours:1..4, max 4h) totaling rem24 on that plot via set_daily_queue in the SAME turn (tentative $0, auto-starts at targetLevel after construction!). Diversify sibling plots.',
+  'DM PIVOT: On PLAYER_DM_RECEIVED, use full BOM/upgrade/expansion/planning system, reply via send_dm with numbers, & call replace_queued_operations / set_daily_queue / upgrade_building / build_building / trade tools in the SAME turn without canceling running jobs unless requested.',
+  'FORMULAS: wage/hr=baseWageL1*lvl*(1+aoPct/100)*(robots?0.97:1); out/hr=outL1*lvl*(abund?max(0.10,abund):1)*phaseSpeedMult*speedBonus; inputQ>=targetQ-1; cancel=50% wage refund; Bonds L10+ 80% BV; XP: 12/hr run, 36*hrs upg, 36.5*hrs build; phase Fri 15:00 UTC.',
+  'FEES & TRUST: Exch buy 0%/0tr, sell 4%/1tr; B2B 0%/0.5tr; fair [spot*0.96-tr,spot]; trust>=60 -1.5%, 0..59>=exch net, <0>=+2%. Never ghost; accept or decline_contract w/ reason.',
+  'KEYS: cash,cv,bv,debt,ao,maxQ,phase,phaseMult,ev,inv,bom,upg,emptyPlots,exp,plots,qk,fc,fcSum,ctr,dms,mem,qPlan,lib,cat,px.',
+  'TRUTH: Report profit/ETA strictly from fc+fcSum+inv+bom+upg+exp. Batch all calls in 1 turn.',
 ].join('\n');
+
+export const GENERAL_GAME_MECHANICS_PROMPT = UNIFIED_PLANNER_SYSTEM_PROMPT;
+export const GEMMA4_COMPACT_SYSTEM_PROMPT = UNIFIED_PLANNER_SYSTEM_PROMPT;
+
+function estTok(val: unknown): number {
+  const s = typeof val === 'string' ? val : JSON.stringify(val);
+  return Math.max(1, Math.ceil(s.length / 4));
+}
+
+function sortToolCallsForSingleTurnPivot<T extends { name: string }>(calls: T[]): T[] {
+  const rank = (name: string): number => {
+    if (name === 'send_dm') return 3;
+    if (name === 'update_long_term_plan') return 2;
+    return 1;
+  };
+  return [...calls].sort((a, b) => rank(a.name) - rank(b.name));
+}
 
 function modelToBrainLabel(model?: string): AiDecisionLogEntry['brain'] {
   if (model === 'gemini-3.1-flash-lite') return '3.1-flash-lite';
@@ -477,6 +478,19 @@ export class AiRivalController {
         return;
       }
 
+      // Daily Trigger Cadence (TASK-15): skip routine API calls while valid 24h queue has >= 4h left
+      const isUrgentEvent =
+        chosen.events.includes('PLAYER_DM_RECEIVED') ||
+        chosen.events.includes('CONTRACT_RECEIVED') ||
+        chosen.events.includes('AI_CONTRACT_RECEIVED') ||
+        chosen.events.includes('ECONOMY_PHASE_SHIFT') ||
+        chosen.events.includes('PLAN_BLOCKED');
+      const remainingQueueHrs = getAiMinRemainingQueueHours(company);
+      if (remainingQueueHrs >= 4 && !isUrgentEvent) {
+        company.lastStatus = 'live';
+        return;
+      }
+
       const planDueNow = isStrategicDue(company, now);
       const blockedAllowed = now - (company.lastBlockedPlannerAtMs ?? 0) >= PLAN_BLOCKED_COOLDOWN_MS;
       const shouldRunPlanner =
@@ -640,74 +654,42 @@ export class AiRivalController {
     const isDm = trigger.events.includes('PLAYER_DM_RECEIVED');
     const dmText = trigger.context?.dmText ?? '';
 
-    let plannerModel: AiPlannerModel = s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite';
-    let fallbackModel: AiPlannerModel = s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite';
-    let isSimpleGemmaDm = false;
-
-    if (isDm) {
-      const routeInput = buildDmRouterInput(s, company, dmText);
-      const routeRes = await callDecisionBrain(routeInput, buildDmRouterQuestions());
-      const routed = parseDmRouteDecision(routeRes);
-      if (routeRes.ok) {
-        this.recordApiCall(s);
-      }
-      const mapped = resolveRoutedDmModels(routed.route);
-      plannerModel = mapped.plannerModel;
-      fallbackModel = mapped.fallbackModel;
-      isSimpleGemmaDm = mapped.isSimpleGemma;
-
-      if (!routeRes.ok) {
-        this.onToast(
-          `DM router (gemini-decision-2) error for ${company.name} — falling back to ${plannerModel}.`,
-          'warn'
-        );
-      }
-
-      appendAiDecisionLog(s, company, {
-        brain: 'decision-2',
-        event: 'PLAYER_DM_RECEIVED',
-        action: isSimpleGemmaDm ? 'route:gemma-4-26b-simple' : 'route:3.5-flash-lite-complex',
-        rationale: routeRes.ok
-          ? `conf=${(routed.confidence * 100).toFixed(0)}%${routed.fallbackReason ? ` (${routed.fallbackReason})` : ''}`
-          : `router_err=${routed.fallbackReason ?? 'err'} → default 3.5-flash-lite`,
-        ok: routeRes.ok,
-      });
-    }
-
+    const plannerModel: AiPlannerModel = s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite';
+    const fallbackModel: AiPlannerModel = s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite';
     const targetModel = preferFallback ? fallbackModel : plannerModel;
     const useGemma4 = isGemma4Model(targetModel);
-    const systemInstruction = isSimpleGemmaDm
-      ? GEMMA_SIMPLE_SYSTEM_PROMPT
-      : useGemma4
-      ? GEMMA4_COMPACT_SYSTEM_PROMPT
-      : GENERAL_GAME_MECHANICS_PROMPT;
-    const snapshotPayload = isSimpleGemmaDm
-      ? buildGemmaSimpleSnapshot(s, company)
-      : useGemma4
-      ? buildCompactAiSnapshotForGemma4(s, company)
-      : buildCompactAiSnapshot(s, company);
-    const toolsPayload = isSimpleGemmaDm
-      ? GEMMA_SIMPLE_TOOL_DECLARATIONS
-      : useGemma4
-      ? GEMMA_PLANNER_TOOL_DECLARATIONS
-      : AI_TOOL_DECLARATIONS;
-    const maxToolCalls = isSimpleGemmaDm ? 3 : useGemma4 ? 6 : 20;
-    const offlineNote =
+    const hasEmptyPlots = company.plots.some((p) => !p.buildingType);
+    // Feed the exact unified AI system (full BOM, full tools, full thinking) for BOTH strategic reviews AND Chat tab DMs.
+    const systemInstruction = UNIFIED_PLANNER_SYSTEM_PROMPT;
+    const snapshotPayload = buildCompactAiSnapshotForGemma4(s, company);
+    const bomRows = Array.isArray(snapshotPayload.bom) ? (snapshotPayload.bom as unknown[]) : undefined;
+    const upgRows = Array.isArray(snapshotPayload.upg) ? (snapshotPayload.upg as unknown[]) : undefined;
+    const expRows = Array.isArray(snapshotPayload.exp) ? (snapshotPayload.exp as unknown[]) : undefined;
+    const toolsPayload = useGemma4
+      ? getToolsForIntent('pass2')
+      : getToolsForIntent('plan_review', { hasEmptyPlots });
+    const maxToolCalls = 20;
+    const offlineTag =
       typeof trigger.context?.offlineElapsedHours === 'number' && trigger.context.offlineElapsedHours > 0
-        ? `\nOffline catch-up elapsed: ${trigger.context.offlineElapsedHours.toFixed(2)}h passed while away (all simulation clocks, production, retail, and contracts have already caught up). React once and return to a calm 4–6h plan.`
+        ? ` OFF:${trigger.context.offlineElapsedHours.toFixed(1)}h`
         : '';
 
-    const prompt = isDm
-      ? isSimpleGemmaDm
-        ? `Event: PLAYER_DM_RECEIVED${offlineNote}\nPlayer DM: "${dmText}"\nReply concisely & honestly in-character via send_dm(targetCompanyId="player", message=...). Check inv, ops.running, ctrIn, recentDms, and olderDmMemory.\nData: ${JSON.stringify(snapshotPayload)}`
-        : `Event: PLAYER_DM_RECEIVED${offlineNote}\nPlayer DM: "${dmText}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(snapshotPayload)}`
-      : `Events: ${trigger.events.join(', ')}${offlineNote}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches), call lookup_building_library ONLY if constructing an unowned building, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshotPayload)}`;
+    const snapStr = JSON.stringify(snapshotPayload);
+    const wrapHeader = isDm
+      ? `EV:DM_UNIFIED${offlineTag}\nDM:"${dmText}"\nDO:answer using exact BOM/upgrade/expansion ROI/build time/ETA math from DATA, save plan if changed, and take any needed tool actions (upgrade_building/build_building/install_robots/post-build 1-4h queue, max 4h)\nDATA:`
+      : `EV:${trigger.events.join(',')}${offlineTag}\nDO:audit bom+upg(cost/hrs/paybackH/idle/robots)+exp(emptyPlots/cost/hrs/rem24h/paybackH)->compare routes->update_long_term_plan+upgrade_building/build_building/install_robots+set_daily_queue(fill 24h incl. post-upgrade/post-build rem24, varied 1-4h blocks, max 4h)\nDATA:`;
+    const prompt = `${wrapHeader}${snapStr}`;
 
-    const thinkingLevel = isSimpleGemmaDm
-      ? 'minimal'
-      : isDm
-      ? (s.aiSettings?.dmThinkingLevel ?? 'low')
-      : (s.aiSettings?.thinkingLevel ?? 'medium');
+    const tokenMeta: AiTokenBreakdownMeta = {
+      sysTok: estTok(systemInstruction),
+      toolTok: estTok(toolsPayload),
+      wrapTok: estTok(wrapHeader),
+      snapTok: estTok(snapStr),
+      totalEstTok: 0,
+    };
+    tokenMeta.totalEstTok = tokenMeta.sysTok + tokenMeta.toolTok + tokenMeta.wrapTok + tokenMeta.snapTok;
+
+    const thinkingLevel = s.aiSettings?.thinkingLevel ?? 'medium';
 
     const res = await callPlannerBrain({
       input: prompt,
@@ -773,8 +755,14 @@ export class AiRivalController {
     const pass1Summaries: string[] = [];
     const lookupBuildings: Record<string, unknown> = {};
     const lookupNotFound: string[] = [];
+    const combinedThoughts: string[] = finalRes.thoughts ? [finalRes.thoughts] : [];
+    const toolCallDetails: Array<{ name: string; ok: boolean; summary: string }> = [];
+    let planOptions: string[] | undefined;
+    let planReasoning: string | undefined;
 
-    for (const tc of finalRes.toolCalls.slice(0, maxToolCalls)) {
+    // Single-request DM + Replan order (TASK-20): queue/production/contract -> update_long_term_plan -> send_dm
+    const orderedCalls = sortToolCallsForSingleTurnPivot(finalRes.toolCalls.slice(0, maxToolCalls));
+    for (const tc of orderedCalls) {
       totalExecCount += 1;
       const tr = executeAiTool(
         s,
@@ -785,7 +773,20 @@ export class AiRivalController {
         (tid, ev, ctx) => this.enqueue(tid, ev, ctx)
       );
       if (tc.name === 'send_dm' && tr.ok) sentDm = true;
-      if (tc.name === 'update_long_term_plan' && tr.ok) updatedPlan = true;
+      if (tc.name === 'update_long_term_plan' && tr.ok) {
+        updatedPlan = true;
+        if (Array.isArray(tc.arguments.optionsConsidered)) {
+          planOptions = tc.arguments.optionsConsidered.map((x) => String(x));
+        }
+        if (typeof tc.arguments.reasoningSummary === 'string') {
+          planReasoning = tc.arguments.reasoningSummary;
+        }
+      }
+      toolCallDetails.push({
+        name: tc.name,
+        ok: tr.ok,
+        summary: tr.summary ?? tr.reason ?? (tr.ok ? 'ok' : 'failed'),
+      });
       if (tr.ok && tc.name !== 'send_dm' && tc.name !== 'lookup_building_library') {
         executedActions.push(`${tc.name}: ${tr.summary ?? 'ok'}`);
       }
@@ -803,29 +804,28 @@ export class AiRivalController {
         action: tc.name,
         rationale: tr.summary ?? tr.reason ?? '',
         ok: tr.ok,
+        meta: tokenMeta,
       });
     }
 
-    // Bounded 2-pass stateless loop (NEVER executed for Gemma 4 or simple DM so it stays strictly 1 pass / low TPM)
-    if (!isSimpleGemmaDm && !useGemma4 && Object.keys(lookupBuildings).length > 0 && totalExecCount < maxToolCalls) {
+    // Bounded Pass 2 (TASK-06): minimal 2-line system instruction & excludes lookup_building_library
+    if (!useGemma4 && Object.keys(lookupBuildings).length > 0 && totalExecCount < maxToolCalls) {
       const followupContext = {
-        companyId: company.id,
-        companyName: company.name,
-        cashNow: Math.round(company.cash),
-        emptyPlotIndices: company.plots.filter((p) => !p.buildingType).map((p) => p.index),
-        idlePlotIndices: company.plots.filter((p) => p.buildingType && !p.construction && !p.production && !p.retail).map((p) => p.index),
+        id: company.id,
+        cash: Math.round(company.cash),
+        empty: company.plots.filter((p) => !p.buildingType).map((p) => p.index),
+        idle: company.plots.filter((p) => p.buildingType && !p.construction && !p.production && !p.retail).map((p) => p.index),
         pass1Executed: pass1Summaries,
         lookupResult: { buildings: lookupBuildings, notFound: lookupNotFound },
       };
-      const followupPrompt =
-        `Pass 2 (finish plan — do NOT repeat pass1Executed actions and do NOT call lookup_building_library again).\n` +
-        `Use lookupResult to construct any chosen unowned building(s), fill remaining idle plots for 2–6h, or update_long_term_plan.\n` +
-        `Context: ${JSON.stringify(followupContext)}`;
+      const pass2Sys = 'Pass 2: finish the 1-turn plan using lookupResult. Do not repeat pass1Executed.';
+      const pass2Tools = getToolsForIntent('pass2');
+      const followupPrompt = `DATA:${JSON.stringify(followupContext)}`;
 
       const res2 = await callPlannerBrain({
         input: followupPrompt,
-        system_instruction: systemInstruction,
-        tools: AI_TOOL_DECLARATIONS,
+        system_instruction: pass2Sys,
+        tools: pass2Tools,
         thinking_level: thinkingLevel,
         planner_model: plannerModel,
         fallback_model: fallbackModel,
@@ -833,8 +833,16 @@ export class AiRivalController {
       });
       if (res2.ok) {
         this.recordApiCall(s);
+        if (res2.thoughts) combinedThoughts.push(`--- Pass 2 Thought ---\n${res2.thoughts}`);
         const brain2 = modelToBrainLabel(res2.modelUsed ?? targetModel);
-        for (const tc of res2.toolCalls) {
+        const pass2Meta: AiTokenBreakdownMeta = {
+          sysTok: estTok(pass2Sys),
+          toolTok: estTok(pass2Tools),
+          wrapTok: estTok('DATA:'),
+          snapTok: estTok(followupPrompt) - estTok('DATA:'),
+          totalEstTok: estTok(pass2Sys) + estTok(pass2Tools) + estTok(followupPrompt),
+        };
+        for (const tc of sortToolCallsForSingleTurnPivot(res2.toolCalls)) {
           if (totalExecCount >= 20) break;
           if (tc.name === 'lookup_building_library') continue;
           totalExecCount += 1;
@@ -847,7 +855,20 @@ export class AiRivalController {
             (tid, ev, ctx) => this.enqueue(tid, ev, ctx)
           );
           if (tc.name === 'send_dm' && tr.ok) sentDm = true;
-          if (tc.name === 'update_long_term_plan' && tr.ok) updatedPlan = true;
+          if (tc.name === 'update_long_term_plan' && tr.ok) {
+            updatedPlan = true;
+            if (Array.isArray(tc.arguments.optionsConsidered)) {
+              planOptions = tc.arguments.optionsConsidered.map((x) => String(x));
+            }
+            if (typeof tc.arguments.reasoningSummary === 'string') {
+              planReasoning = tc.arguments.reasoningSummary;
+            }
+          }
+          toolCallDetails.push({
+            name: tc.name,
+            ok: tr.ok,
+            summary: tr.summary ?? tr.reason ?? (tr.ok ? 'ok' : 'failed'),
+          });
           if (tr.ok && tc.name !== 'send_dm') {
             executedActions.push(`${tc.name}: ${tr.summary ?? 'ok'}`);
           }
@@ -857,6 +878,7 @@ export class AiRivalController {
             action: tc.name,
             rationale: tr.summary ?? tr.reason ?? '',
             ok: tr.ok,
+            meta: pass2Meta,
           });
         }
       }
@@ -886,13 +908,30 @@ export class AiRivalController {
       });
     }
 
-    // Attach trust & memory effects to the newly sent partner DM message(s)
+    // Persist full deep thoughts, BOM calculations, compared options, and tool call details
+    const insight: AiMessageInsight = {
+      modelUsed: finalRes.modelUsed ?? targetModel,
+      thinkingLevel,
+      event: trigger.events[0] ?? 'PLAN_REVIEW_DUE',
+      timestampMs: Date.now(),
+      thoughts: combinedThoughts.join('\n\n').trim() || undefined,
+      bomRows,
+      upgRows,
+      expRows,
+      optionsConsidered: planOptions ?? company.memory.strategicPlan?.optionsConsidered,
+      reasoningSummary: planReasoning ?? company.memory.strategicPlan?.reasoningSummary,
+      toolCalls: toolCallDetails,
+    };
+    company.lastInsight = insight;
+
+    // Attach trust, memory effects & full AI insight to the newly sent partner DM message(s)
     if ((isDm || sentDm) && s.partnerMessages.length >= preMsgCount) {
       const effects = computeAiMessageEffect(beforeMem, captureCompanyMemorySnapshot(company), executedActions);
       for (let i = s.partnerMessages.length - 1; i >= Math.max(0, preMsgCount - 1); i--) {
         const pm = s.partnerMessages[i];
         if (pm.partnerId === company.id && pm.sender === 'partner' && !pm.effects) {
           pm.effects = effects;
+          pm.insight = insight;
           break;
         }
       }
@@ -908,11 +947,36 @@ export class AiRivalController {
   ): void {
     const ev = trigger.events[0] ?? 'IDLE_PLOT_CHECK';
     if (choice === 'start_production') {
-      const idle = company.plots.find((p) => p.buildingType && !p.construction && !p.production && !p.retail && (BUILDINGS[p.buildingType]?.recipes.length ?? 0) > 0);
-      if (idle && idle.buildingType) {
-        const rec = BUILDINGS[idle.buildingType].recipes[0];
-        const tr = executeAiTool(s, company, 'start_production', { plotIndex: idle.index, recipeId: rec.id, qty: Math.max(1, Math.round(rec.outputQty)) }, this.onToast);
-        appendAiDecisionLog(s, company, { brain: 'decision-2', event: ev, action: 'start_production', rationale: tr.summary ?? tr.reason ?? '', ok: tr.ok });
+      const eligible = company.plots.filter(
+        (p) => p.buildingType && !p.construction && !p.retail && (BUILDINGS[p.buildingType]?.recipes.length ?? 0) > 0 && (!p.production || (p.productionQueue?.length ?? 0) < 5)
+      );
+      if (eligible.length > 0) {
+        const patterns = [
+          [2, 4, 3, 4, 2, 3, 4, 2],
+          [3, 4, 2, 4, 3, 4, 2, 2],
+          [1, 3, 4, 2, 4, 3, 4, 3],
+        ];
+        const schedules = eligible.map((p, idx) => {
+          const def = BUILDINGS[p.buildingType!];
+          const primaryRec = def.recipes[0];
+          const altRec = def.recipes[Math.min(idx % def.recipes.length, def.recipes.length - 1)] ?? primaryRec;
+          const usedHrs = p.production ? Math.max(0, p.production.hoursPerBatch - p.production.hoursElapsed) : 0;
+          let rem = Math.max(0, Math.round(24 - usedHrs));
+          const pat = patterns[idx % patterns.length];
+          const blocks: Array<{ recipeId: string; quality: number; hours: number; buyMissingInputs: boolean }> = [];
+          for (let bi = 0; bi < pat.length && rem >= 1; bi++) {
+            const h = Math.min(4, Math.max(1, pat[bi] <= rem ? pat[bi] : rem));
+            blocks.push({ recipeId: bi === 0 && idx % 2 === 1 ? altRec.id : primaryRec.id, quality: 0, hours: h, buyMissingInputs: true });
+            rem -= h;
+          }
+          return {
+            plotIndex: p.index,
+            mode: p.production ? 'append' : 'replace_queued',
+            blocks,
+          };
+        }).filter((sc) => sc.blocks.length > 0);
+        const tr = executeAiTool(s, company, 'set_daily_queue', { horizonHours: 24, strategyNote: 'decision-2 varied 24h fill (max 4h)', schedules }, this.onToast);
+        appendAiDecisionLog(s, company, { brain: 'decision-2', event: ev, action: 'set_daily_queue', rationale: tr.summary ?? tr.reason ?? '', ok: tr.ok });
         return;
       }
     }
@@ -993,62 +1057,492 @@ export class AiRivalController {
       }
     }
 
-    // Keep EVERY idle production/retail plot busy with the best realistic long-run recipe or retail stock
+    // Deep 24h Supply-Chain BOM & Varied Multi-Route Planner (heuristic/offline fallback)
     const snap = buildCompactAiSnapshot(s, company);
     let actionsTaken = 0;
+
+    // 1) Stock any idle retail plot first
     for (const pView of snap.plots) {
       if (!pView.isIdle || !pView.buildingType) continue;
       const dossier = snap.buildingCatalog[pView.buildingType];
-      if (!dossier) continue;
-      if (dossier.isRetail && dossier.retailCatalog && dossier.retailCatalog.length > 0) {
-        const bestStocked = dossier.retailCatalog.find((ri) => ri.stockOwned > 0);
-        if (bestStocked) {
-          const qty = Math.max(1, Math.min(bestStocked.stockOwned, Math.ceil(bestStocked.estUnitsPerHrLv1At105Pct * pView.level * 6)));
-          const tr = executeAiTool(
-            s,
-            company,
-            'start_retail',
-            { plotIndex: pView.index, itemId: bestStocked.itemId, quality: 0, qty, unitPrice: Math.round(bestStocked.spotQ0 * 1.05 * 100) / 100 },
-            this.onToast
-          );
-          if (tr.ok) {
-            actionsTaken += 1;
-            appendAiDecisionLog(s, company, { brain: 'heuristic', event: ev, action: 'start_retail', rationale: tr.summary ?? '', ok: true });
-          }
-        }
-        continue;
-      }
-      if (dossier.recipes.length > 0) {
-        const best = dossier.recipes.find((r) => r.inputs.every((i) => i.deficitPerBatch === 0));
-        if (best) {
-          const targetHrs = Math.min(pView.queueHoursFree, 6);
-          const speedHrsPerBatch = best.hoursPerBatchLv1 / Math.max(1, pView.level);
-          const maxBatchesByTime = Math.max(1, Math.floor(targetHrs / Math.max(0.05, speedHrsPerBatch)));
-          const maxBatchesByStock = best.inputs.reduce((acc, inp) => {
-            const have = company.inventory
-              .filter((l) => l.itemId === inp.itemId)
-              .reduce((sum, l) => sum + l.qty, 0);
-            return Math.min(acc, Math.floor(have / Math.max(0.01, inp.qtyPerBatch)));
-          }, maxBatchesByTime);
-          const maxBatchesByCash = Math.floor((company.cash * 0.6) / Math.max(1, best.wagePerBatchLv1));
-          const batches = Math.max(1, Math.min(maxBatchesByTime, maxBatchesByStock, maxBatchesByCash));
-          const qty = Math.max(1, Math.round(best.outputQty * batches));
-          const actualHrs = speedHrsPerBatch * (qty / Math.max(0.01, best.outputQty));
-          const tr = executeAiTool(
-            s,
-            company,
-            'start_production',
-            actualHrs < 2 && pView.queueHoursFree >= 2
-              ? { plotIndex: pView.index, recipeId: best.recipeId, targetHours: Math.min(4, pView.queueHoursFree), buyMissing: true }
-              : { plotIndex: pView.index, recipeId: best.recipeId, qty },
-            this.onToast
-          );
-          if (tr.ok) {
-            actionsTaken += 1;
-            appendAiDecisionLog(s, company, { brain: 'heuristic', event: ev, action: 'start_production', rationale: tr.summary ?? '', ok: true });
-          }
+      if (!dossier?.isRetail || !dossier.retailCatalog || dossier.retailCatalog.length === 0) continue;
+      const bestStocked = dossier.retailCatalog.find((ri) => ri.stockOwned > 0);
+      if (bestStocked) {
+        const qty = Math.max(1, Math.min(bestStocked.stockOwned, Math.ceil(bestStocked.estUnitsPerHrLv1At105Pct * pView.level * 6)));
+        const tr = executeAiTool(
+          s,
+          company,
+          'start_retail',
+          { plotIndex: pView.index, itemId: bestStocked.itemId, quality: 0, qty, unitPrice: Math.round(bestStocked.spotQ0 * 1.05 * 100) / 100 },
+          this.onToast
+        );
+        if (tr.ok) {
+          actionsTaken += 1;
+          appendAiDecisionLog(s, company, { brain: 'heuristic', event: ev, action: 'start_retail', rationale: tr.summary ?? '', ok: true });
         }
       }
+    }
+
+    // 2) Compute real 24h BOM (need24 vs stock vs internal makeC vs Exchange buyC)
+    type ScoredRecipe = {
+      recipeId: string;
+      outputId: string;
+      profitPerHr: number;
+      unitMakeCost: number;
+      unitsPerHr: number;
+      inputs: Array<{ itemId: string; qtyPerBatch: number; deficitPerBatch: number }>;
+    };
+    const plotCandidates: Array<{
+      plotIndex: number;
+      buildingType: string;
+      freeHrs: number;
+      isRunning: boolean;
+      ranked: ScoredRecipe[];
+    }> = [];
+    const inputDemand24 = new Map<string, number>();
+    const inputBestMakeCost = new Map<string, number>();
+    const inputCanMakeByType = new Map<string, string>();
+    const invStock = (id: string) => company.inventory.filter((l) => l.itemId === id).reduce((a, l) => a + l.qty, 0);
+
+    for (const pView of snap.plots) {
+      if (!pView.buildingType || pView.queueHoursFree < 2) continue;
+      const plotObj = company.plots[pView.index];
+      if (!plotObj || plotObj.construction || plotObj.retail) continue;
+      const dossier = snap.buildingCatalog[pView.buildingType];
+      if (!dossier || dossier.recipes.length === 0) continue;
+      const lv = Math.max(1, pView.level);
+      const ab = BUILDINGS[pView.buildingType]?.hasAbundance && typeof plotObj.abundance === 'number' ? Math.max(0.1, plotObj.abundance) : 1;
+      const ranked: ScoredRecipe[] = dossier.recipes
+        .map((r) => {
+          const hrs = Math.max(0.05, r.hoursPerBatchLv1 / (lv * ab));
+          const spot = Math.max(0.01, getSpotPrice(s, r.outputId, 0));
+          const inputCost = r.inputs.reduce((sum, inp) => sum + inp.qtyPerBatch * getSpotPrice(s, inp.itemId, 0), 0);
+          const wageBatch = r.wagePerBatchLv1 * lv * hrs / Math.max(0.05, r.hoursPerBatchLv1);
+          const unitMakeCost = (inputCost + wageBatch) / Math.max(1, r.outputQty);
+          const profitPerHr = (r.outputQty * spot * 0.97 - inputCost - wageBatch) / hrs;
+          const prevMake = inputBestMakeCost.get(r.outputId);
+          if (prevMake === undefined || unitMakeCost < prevMake) {
+            inputBestMakeCost.set(r.outputId, unitMakeCost);
+            inputCanMakeByType.set(r.outputId, r.recipeId);
+          }
+          return {
+            recipeId: r.recipeId,
+            outputId: r.outputId,
+            profitPerHr,
+            unitMakeCost,
+            unitsPerHr: r.outputQty / hrs,
+            inputs: r.inputs,
+          };
+        })
+        .sort((a, b) => b.profitPerHr - a.profitPerHr);
+
+      // Accumulate 24h BOM inputs needed by top recipe on each plot
+      const top = ranked[0];
+      if (top) {
+        const batches24 = pView.queueHoursFree / Math.max(0.05, top.unitsPerHr > 0 ? 1 : 1);
+        const recDef = BUILDINGS[pView.buildingType]?.recipes.find((rr) => rr.id === top.recipeId);
+        if (recDef) {
+          const realHrs = Math.max(0.05, recDef.hoursPerBatch / (lv * ab));
+          for (const inp of recDef.inputs) {
+            inputDemand24.set(inp.itemId, (inputDemand24.get(inp.itemId) ?? 0) + Math.round(inp.qty * (pView.queueHoursFree / realHrs)));
+          }
+        }
+        void batches24;
+      }
+      plotCandidates.push({
+        plotIndex: pView.index,
+        buildingType: pView.buildingType,
+        freeHrs: Math.min(24, Math.floor(pView.queueHoursFree)),
+        isRunning: Boolean(plotObj.production),
+        ranked,
+      });
+    }
+
+    // Decide MAKE vs BUY for each required input
+    const makeInputNotes: string[] = [];
+    const inputsToSelfMake = new Map<string, number>(); // itemId -> hours to allocate across eligible plots
+    for (const [itemId, need] of inputDemand24.entries()) {
+      const stock = Math.round(invStock(itemId));
+      const deficit = Math.max(0, need - stock);
+      if (deficit <= 0) continue;
+      const buyC = getSpotPrice(s, itemId, 0);
+      const makeC = inputBestMakeCost.get(itemId);
+      if (makeC !== undefined && makeC < buyC * 0.97) {
+        inputsToSelfMake.set(itemId, deficit);
+        makeInputNotes.push(`${itemId}: need ${need}, have ${stock} → MAKE (make $${makeC.toFixed(2)} < buy $${buyC.toFixed(2)})`);
+      } else {
+        makeInputNotes.push(`${itemId}: need ${need}, have ${stock} → BUY ($${buyC.toFixed(2)} vs make ${makeC !== undefined ? `$${makeC.toFixed(2)}` : 'n/a'})`);
+      }
+    }
+
+    // Build varied non-repetitive block duration schedules (1..4h max, summing cleanly to freeHrs)
+    const durationPatterns = [
+      [2, 4, 3, 4, 2, 3, 4, 2],
+      [3, 4, 2, 4, 3, 4, 2, 2],
+      [1, 3, 4, 2, 4, 3, 4, 3],
+      [4, 2, 3, 4, 2, 3, 3, 3],
+      [2, 3, 4, 3, 4, 2, 4, 2],
+      [3, 2, 4, 3, 2, 4, 3, 3],
+    ];
+    const buildHoursList = (total: number, seed: number): number[] => {
+      const pat = durationPatterns[seed % durationPatterns.length];
+      const out: number[] = [];
+      let rem = Math.max(0, Math.round(total));
+      let idx = 0;
+      while (rem >= 1 && out.length < 16) {
+        const pref = pat[idx % pat.length];
+        const h = rem <= 4 ? rem : Math.min(4, Math.max(1, pref));
+        out.push(h);
+        rem -= h;
+        idx += 1;
+      }
+      return out;
+    };
+
+    const siblingCount = new Map<string, number>();
+    const queueSchedules: Array<{
+      plotIndex: number;
+      mode: 'append' | 'replace_queued';
+      blocks: Array<{ recipeId: string; quality: number; hours: number; buyMissingInputs: boolean }>;
+    }> = [];
+    const routeHighlights: string[] = [];
+    const compactForBom = buildCompactAiSnapshotForGemma4(s, company);
+    const bomRows = Array.isArray(compactForBom.bom) ? (compactForBom.bom as unknown[]) : undefined;
+    const upgRows = Array.isArray(compactForBom.upg) ? (compactForBom.upg as unknown[]) : undefined;
+    const expRows = Array.isArray(compactForBom.exp) ? (compactForBom.exp as unknown[]) : undefined;
+    const emptyPlotList = Array.isArray(compactForBom.emptyPlots) ? (compactForBom.emptyPlots as number[]) : [];
+    const calcThoughtLines: string[] = [
+      `=== 24H SUPPLY-CHAIN, UPGRADE & EXPANSION AUDIT (${company.name}) ===`,
+      `Cash: $${Math.round(company.cash).toLocaleString()} | Phase: ${s.economyPhase} (${String(compactForBom.phaseMult ?? 1)}x speed) | Ready Plots: ${plotCandidates.length} | Empty Plots: ${emptyPlotList.length}${emptyPlotList.length > 0 ? ` (${emptyPlotList.map((i) => `P${i}`).join(',')})` : ''}`,
+      ``,
+      `1) PLOT PROFIT/HR RANKINGS:`,
+    ];
+    for (const pc of plotCandidates) {
+      const top3 = pc.ranked
+        .slice(0, 3)
+        .map((r) => `${r.outputId} ($${r.profitPerHr.toFixed(1)}/h, make $${r.unitMakeCost.toFixed(2)}/u, ${r.unitsPerHr.toFixed(1)}u/h)`)
+        .join(' | ');
+      calcThoughtLines.push(`  • P${pc.plotIndex} ${pc.buildingType} (${pc.freeHrs}h free): ${top3}`);
+    }
+    calcThoughtLines.push(``, `2) 24H BOM & MAKE-VS-BUY CALCULATIONS:`);
+    if (makeInputNotes.length > 0) {
+      for (const note of makeInputNotes) calcThoughtLines.push(`  • ${note}`);
+    } else {
+      calcThoughtLines.push(`  • Zero input deficits across all planned 24h runs.`);
+    }
+
+    // 2b) Evaluate Building Upgrade, Robot & New-Plot Expansion ROI (exact build/upgrade duration + post-construction 24h window!)
+    const extraToolCalls: Array<{ name: string; ok: boolean; summary: string }> = [];
+    const constructingPlotExtras: Array<{
+      plotIndex: number;
+      buildingType: string;
+      constKind: 'building' | 'upgrading';
+      constHrsLeft: number;
+      targetLevel: number;
+      postFreeHrs: number;
+    }> = [];
+    let upgradeDecisionNote = 'No eligible idle upgrade or expansion met ROI + cash reserve threshold.';
+    const upgData = Array.isArray(upgRows) && upgRows.length > 1
+      ? upgRows.slice(1).filter((r): r is unknown[] => Array.isArray(r) && r.length >= 12)
+      : [];
+    const expData = Array.isArray(expRows) && expRows.length > 1
+      ? expRows.slice(1).filter((r): r is unknown[] => Array.isArray(r) && r.length >= 7)
+      : [];
+
+    calcThoughtLines.push(``, `2b) UPGRADE, ROBOT & NEW-PLOT EXPANSION ROI AUDIT:`);
+    if (upgData.length === 0 && expData.length === 0) {
+      calcThoughtLines.push(`  • No upgrade or expansion candidates available.`);
+    } else {
+      for (const r of upgData.slice(0, 5)) {
+        const pi = Number(r[0]);
+        const bldg = String(r[1]);
+        const lv = Number(r[2]);
+        const nextLv = Number(r[3]);
+        const costUsd = Number(r[4]);
+        const hrs = Number(r[5]);
+        const gainHr = Number(r[6]);
+        const paybackH = Number(r[7]);
+        const isIdle = Number(r[8]) === 1;
+        const afford = Number(r[9]) === 1;
+        const robCost = Number(r[10]);
+        const robPaybackH = Number(r[11]);
+        const rem24 = Math.max(0, 24 - hrs).toFixed(1);
+        const robPart = robCost > 0 ? ` | Robots $${robCost.toLocaleString()} (${robPaybackH > 0 ? `${robPaybackH.toFixed(0)}h payback` : 'n/a'})` : '';
+        calcThoughtLines.push(
+          `  • UPG P${pi} ${bldg} Lv.${lv}→${nextLv}: $${costUsd.toLocaleString()} (${hrs.toFixed(1)}h build → ${rem24}h left in 24h), +$${gainHr.toFixed(2)}/h, ${paybackH > 0 ? `${paybackH.toFixed(0)}h payback` : 'low/zero gain'} [${isIdle ? 'IDLE' : 'BUSY'}, ${afford ? 'AFFORD' : 'SHORT'}]${robPart}`
+        );
+      }
+      if (expData.length > 0 && emptyPlotList.length > 0) {
+        for (const r of expData.slice(0, 4)) {
+          const bId = String(r[0]);
+          const costUsd = Number(r[1]);
+          const hrs = Number(r[2]);
+          const rem24 = Number(r[3]);
+          const profHr = Number(r[4]);
+          const paybackH = Number(r[5]);
+          const afford = Number(r[6]) === 1;
+          calcThoughtLines.push(
+            `  • NEW PLOT ${bId} Lv.1 (empty ${emptyPlotList.map((i) => `P${i}`).join(',')}): $${costUsd.toLocaleString()} (${hrs.toFixed(1)}h build → ${rem24.toFixed(1)}h left in 24h), +$${profHr.toFixed(2)}/h, ${paybackH > 0 ? `${paybackH.toFixed(0)}h payback` : 'n/a'} [${afford ? 'AFFORD' : 'SHORT'}]`
+          );
+        }
+      }
+
+      // Evaluate best idle upgrade
+      const bestIdleUpg = upgData.find((r) => {
+        const costUsd = Number(r[4]);
+        const paybackH = Number(r[7]);
+        const isIdle = Number(r[8]) === 1;
+        const afford = Number(r[9]) === 1;
+        return isIdle && afford && paybackH > 0 && paybackH <= 180 && company.cash - costUsd >= Math.max(1500, costUsd * 0.25);
+      });
+      // Evaluate best robot install
+      const bestRobot = upgData
+        .filter((r) => {
+          const robCost = Number(r[10]);
+          const robPaybackH = Number(r[11]);
+          return robCost > 0 && robPaybackH > 0 && robPaybackH <= 220 && company.cash - robCost >= Math.max(1500, robCost * 0.3);
+        })
+        .sort((a, b) => Number(a[11]) - Number(b[11]))[0];
+      // Evaluate best new-plot expansion build
+      const bestNewBuild =
+        emptyPlotList.length > 0
+          ? expData.find((r) => {
+              const costUsd = Number(r[1]);
+              const paybackH = Number(r[5]);
+              const afford = Number(r[6]) === 1;
+              return afford && paybackH > 0 && paybackH <= 200 && company.cash - costUsd >= Math.max(2000, costUsd * 0.3);
+            })
+          : undefined;
+
+      const upgPayback = bestIdleUpg ? Number(bestIdleUpg[7]) : Infinity;
+      const robPayback = bestRobot ? Number(bestRobot[11]) : Infinity;
+      const expPayback = bestNewBuild ? Number(bestNewBuild[5]) : Infinity;
+      const notes: string[] = [];
+
+      // Choose the best ROI expansion or upgrade (and if cash is huge, we can expand AND upgrade!)
+      let didUpgrade = false;
+      let didBuild = false;
+
+      if (bestNewBuild && expPayback <= upgPayback && expPayback <= robPayback) {
+        const targetPlotIdx = emptyPlotList[0];
+        const bId = String(bestNewBuild[0]);
+        const buildHrs = Number(bestNewBuild[2]);
+        const costUsd = Number(bestNewBuild[1]);
+        const trBuild = executeAiTool(s, company, 'build_building', { plotIndex: targetPlotIdx, buildingType: bId, buyMissing: true }, this.onToast);
+        extraToolCalls.push({ name: 'build_building', ok: trBuild.ok, summary: trBuild.summary ?? trBuild.reason ?? '' });
+        if (trBuild.ok) {
+          actionsTaken += 1;
+          didBuild = true;
+          notes.push(`BUILT ${bId} on P${targetPlotIdx} ($${costUsd.toLocaleString()}, ${buildHrs.toFixed(1)}h build → ${Math.max(0, 24 - buildHrs).toFixed(1)}h post-build, ${expPayback.toFixed(0)}h payback)`);
+          appendAiDecisionLog(s, company, { brain: 'heuristic', event: ev, action: 'build_building', rationale: notes[notes.length - 1], ok: true });
+        }
+      }
+
+      if (!didBuild && bestIdleUpg && upgPayback <= robPayback) {
+        const targetIdx = Number(bestIdleUpg[0]);
+        const targetBldg = String(bestIdleUpg[1]);
+        const nextLv = Number(bestIdleUpg[3]);
+        const upgHrs = Number(bestIdleUpg[5]);
+        const costUsd = Number(bestIdleUpg[4]);
+        const trUpg = executeAiTool(s, company, 'upgrade_building', { plotIndex: targetIdx, buyMissing: true }, this.onToast);
+        extraToolCalls.push({ name: 'upgrade_building', ok: trUpg.ok, summary: trUpg.summary ?? trUpg.reason ?? '' });
+        if (trUpg.ok) {
+          actionsTaken += 1;
+          didUpgrade = true;
+          notes.push(`UPGRADED P${targetIdx} ${targetBldg} → Lv.${nextLv} ($${costUsd.toLocaleString()}, ${upgHrs.toFixed(1)}h upgrade → ${Math.max(0, 24 - upgHrs).toFixed(1)}h post-upgrade, ${upgPayback.toFixed(0)}h payback)`);
+          appendAiDecisionLog(s, company, { brain: 'heuristic', event: ev, action: 'upgrade_building', rationale: notes[notes.length - 1], ok: true });
+        }
+      } else if (!didBuild && !didUpgrade && bestRobot) {
+        const targetIdx = Number(bestRobot[0]);
+        const targetBldg = String(bestRobot[1]);
+        const trRob = executeAiTool(s, company, 'install_robots', { plotIndex: targetIdx }, this.onToast);
+        extraToolCalls.push({ name: 'install_robots', ok: trRob.ok, summary: trRob.summary ?? trRob.reason ?? '' });
+        if (trRob.ok) {
+          actionsTaken += 1;
+          notes.push(`INSTALLED ROBOTS on P${targetIdx} ${targetBldg} (-3% wages, ${robPayback.toFixed(0)}h payback, $${Number(bestRobot[10]).toLocaleString()})`);
+          appendAiDecisionLog(s, company, { brain: 'heuristic', event: ev, action: 'install_robots', rationale: notes[notes.length - 1], ok: true });
+        }
+      }
+
+      if (notes.length > 0) {
+        upgradeDecisionNote = notes.join(' | ');
+      } else if (expData.length > 0 && emptyPlotList.length > 0 && Number(expData[0][5]) > 0 && Number(expData[0][6]) === 1) {
+        upgradeDecisionNote = `Deferred expansion (${expData[0][0]}, ${Number(expData[0][5]).toFixed(0)}h payback) to protect cash buffer`;
+      } else if (upgData.length > 0) {
+        const topRow = upgData[0];
+        const reason =
+          Number(topRow[8]) === 0
+            ? `top ROI P${topRow[0]} ${topRow[1]} Lv.${topRow[2]}→${topRow[3]} (${Number(topRow[7]).toFixed(0)}h payback, ${Number(topRow[5]).toFixed(1)}h build) is currently busy — hold until idle`
+            : Number(topRow[9]) === 0
+            ? `need $${Math.max(0, Math.round(Number(topRow[4]) - company.cash)).toLocaleString()} more cash for P${topRow[0]} ${topRow[1]} Lv.${topRow[3]}`
+            : `preserving cash buffer ahead of ${Number(topRow[7]).toFixed(0)}h payback`;
+        upgradeDecisionNote = `Deferred upgrade: ${reason}`;
+      }
+      calcThoughtLines.push(`  → Decision: ${upgradeDecisionNote}`);
+    }
+
+    // Collect EVERY plot currently constructing/upgrading (newly started OR already in progress!) to plan the EXACT remaining 24h window AFTER it finishes!
+    const activeConstPlotSet = new Set<number>();
+    for (const p of company.plots.slice(0, 12)) {
+      if (!p.buildingType || !p.construction) continue;
+      const def = BUILDINGS[p.buildingType];
+      if (!def || def.recipes.length === 0) continue;
+      activeConstPlotSet.add(p.index);
+      const constHrsLeft = Math.max(0.1, p.construction.hoursTotal - p.construction.hoursElapsed);
+      const existingPostQ = (p.productionQueue ?? []).reduce(
+        (sum, qOrd) => sum + Math.max(0, qOrd.batchesTotal * qOrd.hoursPerBatch),
+        0
+      );
+      const postFreeHrs = Math.max(0, Math.round(24 - constHrsLeft - existingPostQ));
+      if (postFreeHrs >= 1) {
+        constructingPlotExtras.push({
+          plotIndex: p.index,
+          buildingType: p.buildingType,
+          constKind: p.construction.kind === 'upgrading' ? 'upgrading' : 'building',
+          constHrsLeft,
+          targetLevel: p.construction.targetLevel,
+          postFreeHrs,
+        });
+      }
+    }
+
+    const activePlotCandidates = plotCandidates.filter((pc) => !activeConstPlotSet.has(pc.plotIndex));
+    for (let pi = 0; pi < activePlotCandidates.length; pi++) {
+      const pc = activePlotCandidates[pi];
+      const sibIdx = siblingCount.get(pc.buildingType) ?? 0;
+      siblingCount.set(pc.buildingType, sibIdx + 1);
+      const hrsList = buildHoursList(pc.freeHrs, pi + sibIdx);
+      if (hrsList.length === 0) continue;
+
+      const primary = pc.ranked[0];
+      const secondary = pc.ranked.find((r) => r.recipeId !== primary.recipeId && r.profitPerHr >= Math.max(0, primary.profitPerHr * 0.65)) ?? pc.ranked[1] ?? primary;
+      const selfMakeRec = pc.ranked.find((r) => inputsToSelfMake.has(r.outputId));
+      const blocks: Array<{ recipeId: string; quality: number; hours: number; buyMissingInputs: boolean }> = [];
+
+      let allocatedInputHrs = 0;
+      const desiredInputHrs =
+        selfMakeRec && (inputsToSelfMake.get(selfMakeRec.outputId) ?? 0) > 0
+          ? Math.min(4, Math.max(1, Math.round((inputsToSelfMake.get(selfMakeRec.outputId) ?? 0) / Math.max(0.5, selfMakeRec.unitsPerHr))))
+          : 0;
+
+      for (let bi = 0; bi < hrsList.length; bi++) {
+        const h = hrsList[bi];
+        let pick = primary;
+        if (selfMakeRec && allocatedInputHrs < desiredInputHrs && bi === 0) {
+          pick = selfMakeRec;
+          allocatedInputHrs += h;
+          const remDef = Math.max(0, (inputsToSelfMake.get(selfMakeRec.outputId) ?? 0) - selfMakeRec.unitsPerHr * h);
+          inputsToSelfMake.set(selfMakeRec.outputId, remDef);
+        } else if (secondary.recipeId !== primary.recipeId && (bi % 3 === (sibIdx % 2 === 0 ? 2 : 1) || (sibIdx >= 1 && bi === hrsList.length - 1))) {
+          pick = secondary;
+        }
+        const unlockedQ = Math.min(company.qualityUnlocks[pick.outputId] ?? 0, 12);
+        const recInputs = pick.inputs.length;
+        const q = recInputs === 0 ? unlockedQ : 0;
+        blocks.push({ recipeId: pick.recipeId, quality: q, hours: h, buyMissingInputs: true });
+      }
+
+      if (blocks.length > 0) {
+        queueSchedules.push({
+          plotIndex: pc.plotIndex,
+          mode: pc.isRunning ? 'append' : 'replace_queued',
+          blocks,
+        });
+        routeHighlights.push(`P${pc.plotIndex}:${blocks.map((b) => `${b.recipeId.replace(/^rec_/, '')}(${b.hours}h)`).join('+')}`);
+      }
+    }
+
+    // Add post-upgrade / post-build production schedules sized at targetLevel for the EXACT remaining 24h window!
+    for (let ci = 0; ci < constructingPlotExtras.length; ci++) {
+      const ce = constructingPlotExtras[ci];
+      const def = BUILDINGS[ce.buildingType];
+      if (!def || def.recipes.length === 0) continue;
+      const hrsList = buildHoursList(ce.postFreeHrs, ci + activePlotCandidates.length);
+      if (hrsList.length === 0) continue;
+      const scoredPost = def.recipes
+        .map((r) => {
+          const hrs = Math.max(0.05, r.hoursPerBatch / Math.max(1, ce.targetLevel));
+          const spot = Math.max(0.01, getSpotPrice(s, r.outputId, 0));
+          const inpC = r.inputs.reduce((sum, inp) => sum + inp.qty * getSpotPrice(s, inp.itemId, 0), 0);
+          return { r, profHr: (r.outputQty * spot * 0.97 - inpC) / hrs };
+        })
+        .sort((a, b) => b.profHr - a.profHr);
+      const primary = scoredPost[0].r;
+      const secondary = scoredPost[1]?.r ?? primary;
+      const blocks = hrsList.map((h, bi) => {
+        const pick = secondary.id !== primary.id && bi % 3 === 1 ? secondary : primary;
+        const unlockedQ = Math.min(company.qualityUnlocks[pick.outputId] ?? 0, 12);
+        return { recipeId: pick.id, quality: pick.inputs.length === 0 ? unlockedQ : 0, hours: h, buyMissingInputs: true };
+      });
+      queueSchedules.push({
+        plotIndex: ce.plotIndex,
+        mode: 'append',
+        blocks,
+      });
+      const tag = ce.constKind === 'upgrading' ? `UPG→Lv${ce.targetLevel}(${ce.constHrsLeft.toFixed(1)}h)` : `BUILD(${ce.constHrsLeft.toFixed(1)}h)`;
+      routeHighlights.push(`P${ce.plotIndex}[${tag}→${blocks.map((b) => `${b.recipeId.replace(/^rec_/, '')}(${b.hours}h)`).join('+')}]`);
+    }
+
+    if (queueSchedules.length > 0 || extraToolCalls.length > 0) {
+      const bomSummary = makeInputNotes.length > 0 ? makeInputNotes.join('; ') : 'Self-sufficient / zero input deficit';
+      const optionsConsidered = [
+        'A) Self-sufficient: produce all cheaper inputs internally before selling finished goods',
+        'B) Max-margin: buy all inputs on Exchange and dedicate every plot to #1 profit/hr item',
+        `C) Growth + Post-Build 24h (chosen): ${upgradeDecisionNote}; MAKE inputs where makeC < buyC, BUY deficits, fill 24h incl. post-upgrade/build window (max 4h blocks)`,
+      ];
+      const reasoningSummary = `Upgrade/Expand: ${upgradeDecisionNote}. BOM: ${bomSummary}.${routeHighlights.length > 0 ? ` Schedule: ${routeHighlights.join(' | ')}` : ''}`;
+      calcThoughtLines.push(``, `3) SCHEDULE CHOSEN (24H INCL. POST-BUILD/UPGRADE, MAX 4H BLOCKS):`);
+      if (routeHighlights.length > 0) {
+        for (const rh of routeHighlights) calcThoughtLines.push(`  • ${rh}`);
+      } else {
+        calcThoughtLines.push(`  • Construction fills the full 24h window.`);
+      }
+
+      executeAiTool(
+        s,
+        company,
+        'update_long_term_plan',
+        {
+          currentGoal: `24h growth+hybrid route (${upgradeDecisionNote.slice(0, 52)})`,
+          horizonHours: 24,
+          phase: 'optimization',
+          optionsConsidered,
+          reasoningSummary,
+          planSteps: [upgradeDecisionNote, ...routeHighlights].slice(0, 6),
+        },
+        this.onToast
+      );
+      const toolCallsOut: Array<{ name: string; ok: boolean; summary: string }> = [
+        ...extraToolCalls,
+        { name: 'update_long_term_plan', ok: true, summary: `Saved compared routes + BOM, upgrade & expansion ROI audit` },
+      ];
+      if (queueSchedules.length > 0) {
+        const tr = executeAiTool(
+          s,
+          company,
+          'set_daily_queue',
+          { horizonHours: 24, strategyNote: `Growth+Hybrid 24h plan (incl. post-build/upgrade, max 4h): ${bomSummary}`, schedules: queueSchedules },
+          this.onToast
+        );
+        toolCallsOut.push({ name: 'set_daily_queue', ok: tr.ok, summary: tr.summary ?? tr.reason ?? '' });
+        if (tr.ok) {
+          actionsTaken += queueSchedules.length;
+          appendAiDecisionLog(s, company, { brain: 'heuristic', event: ev, action: 'set_daily_queue', rationale: tr.summary ?? '', ok: true });
+        }
+      }
+      company.lastInsight = {
+        modelUsed: 'heuristic',
+        thinkingLevel: 'local-bom',
+        event: ev,
+        timestampMs: Date.now(),
+        thoughts: calcThoughtLines.join('\n'),
+        bomRows,
+        upgRows,
+        expRows,
+        optionsConsidered,
+        reasoningSummary,
+        toolCalls: toolCallsOut,
+      };
     }
     if (actionsTaken > 0) return;
 

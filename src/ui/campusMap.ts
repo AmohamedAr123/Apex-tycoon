@@ -1,11 +1,17 @@
-import { BUILDING_ARTWORK_URL, TIER_ARTWORK_URL, TIER_SPRITE_TYPES } from '../config';
+import { TIER_ARTWORK_URL, TIER_SPRITE_TYPES, getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
 import { BUILDINGS, RESOURCES, createDefaultGameSettings } from '../data/catalog';
-import { getBuildingVisualTier, getMilestoneStatues } from '../sim/engine';
+import {
+  estimateRetailUnitsPerHour,
+  getBuildingVisualTier,
+  getEffectiveProductionSpeed,
+  getNextSlotBoostCost,
+  getRobotInstallRemainingMs,
+} from '../sim/engine';
 import type { BuildingDef, BuildingType, GameState, PlotState } from '../types';
 
 const ISO_Y = 0.57735; // tan(30 deg) — matches generated isometric diamond bases
-const COLS = 4;
-const ROWS = 3;
+const COLS = 5;
+const ROWS = 4;
 const PLOT_GAP = 0.22;
 const STEP = 1 + PLOT_GAP;
 const ROAD_PAD = 0.4;
@@ -35,7 +41,7 @@ function getBuildingSprite(type: BuildingType): HTMLImageElement {
   const cached = spriteCache[type];
   if (cached) return cached;
   const img = new Image();
-  img.src = `${BUILDING_ARTWORK_URL}/${type}.png`;
+  img.src = getBuildingArtworkUrl(type, 1);
   spriteCache[type] = img;
   return img;
 }
@@ -47,7 +53,7 @@ function getTierSprite(type: BuildingType, tier: number): HTMLImageElement | nul
   const cached = spriteCache[key];
   if (cached) return cached;
   const img = new Image();
-  img.src = `${TIER_ARTWORK_URL}/${type}_t${clamped}.png`;
+  img.src = getBuildingArtworkUrl(type, clamped);
   spriteCache[key] = img;
   return img;
 }
@@ -62,22 +68,37 @@ function getConstructionAsset(name: (typeof CONSTRUCTION_ASSETS)[number]): HTMLI
   return img;
 }
 
+function getItemSprite(itemId: string): HTMLImageElement {
+  const key = `item:${itemId}`;
+  const cached = spriteCache[key];
+  if (cached) return cached;
+  const img = new Image();
+  img.src = getItemArtworkUrl(itemId);
+  spriteCache[key] = img;
+  return img;
+}
+
+function fmtMapPillDuration(hours: number): string {
+  const totalSec = Math.max(0, Math.ceil(hours * 3600));
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMins = Math.floor(totalSec / 60);
+  if (totalMins < 60) return `${totalMins}m`;
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
 export function preloadCampusAssets(): void {
   if (assetsInitialized) return;
   assetsInitialized = true;
   for (const type of CORE_PRELOAD_BUILDINGS) {
     getBuildingSprite(type);
   }
-  for (const type of TIER_SPRITE_TYPES) {
-    for (let t = 1; t <= 6; t++) {
-      getTierSprite(type, t);
-    }
-  }
   for (const asset of CONSTRUCTION_ASSETS) {
     getConstructionAsset(asset);
   }
   const tree = new Image();
-  tree.src = `${BUILDING_ARTWORK_URL}/tree_cluster.png`;
+  tree.src = getBuildingArtworkUrl('tree_cluster', 4);
   spriteCache.tree_cluster = tree;
 }
 
@@ -111,18 +132,18 @@ interface DeliveryVan {
 
 const TREE_POSITIONS: Array<{ gx: number; gy: number; scale: number }> = [
   { gx: -0.62, gy: -0.55, scale: 0.54 },
-  { gx: 0.55, gy: -0.62, scale: 0.48 },
-  { gx: 1.9, gy: -0.62, scale: 0.52 },
-  { gx: 3.25, gy: -0.62, scale: 0.5 },
-  { gx: 4.45, gy: -0.58, scale: 0.55 },
-  { gx: -0.64, gy: 0.65, scale: 0.5 },
-  { gx: -0.64, gy: 2.0, scale: 0.54 },
-  { gx: -0.62, gy: 3.35, scale: 0.52 },
-  { gx: 5.28, gy: 0.55, scale: 0.52 },
-  { gx: 5.28, gy: 1.9, scale: 0.5 },
-  { gx: 5.24, gy: 3.25, scale: 0.54 },
-  { gx: 0.55, gy: 4.08, scale: 0.48 },
-  { gx: 4.2, gy: 4.08, scale: 0.51 },
+  { gx: 0.65, gy: -0.62, scale: 0.48 },
+  { gx: 2.15, gy: -0.62, scale: 0.52 },
+  { gx: 3.65, gy: -0.62, scale: 0.5 },
+  { gx: 5.15, gy: -0.58, scale: 0.55 },
+  { gx: -0.64, gy: 0.75, scale: 0.5 },
+  { gx: -0.64, gy: 2.25, scale: 0.54 },
+  { gx: -0.62, gy: 3.85, scale: 0.52 },
+  { gx: 6.46, gy: 0.75, scale: 0.52 },
+  { gx: 6.46, gy: 2.25, scale: 0.5 },
+  { gx: 6.44, gy: 3.85, scale: 0.54 },
+  { gx: 0.85, gy: 5.26, scale: 0.48 },
+  { gx: 4.85, gy: 5.26, scale: 0.51 },
 ];
 
 export interface CampusMapController {
@@ -176,6 +197,7 @@ export function createCampusMapController(
   let resizeObserver: ResizeObserver | null = null;
   let groundCache: HTMLCanvasElement | null = null;
   let groundDirty = true;
+  let lastMobileFlag = false;
   let renderDpr = 1;
 
   const puffs: PuffParticle[] = [];
@@ -335,6 +357,7 @@ export function createCampusMapController(
   function drawCampusGround(c: CanvasRenderingContext2D): void {
     const { width, height, u } = transform;
 
+    const isMob = Boolean(currentState?.settings?.qol?.mobileMode);
     const bgGrad = c.createRadialGradient(
       width * 0.5,
       height * 0.45,
@@ -343,9 +366,15 @@ export function createCampusMapController(
       height * 0.5,
       Math.max(width, height) * 0.78
     );
-    bgGrad.addColorStop(0, '#14243e');
-    bgGrad.addColorStop(0.55, '#0c1629');
-    bgGrad.addColorStop(1, '#070d1a');
+    if (isMob) {
+      bgGrad.addColorStop(0, '#6a8280');
+      bgGrad.addColorStop(0.55, '#597272');
+      bgGrad.addColorStop(1, '#4c6363');
+    } else {
+      bgGrad.addColorStop(0, '#14243e');
+      bgGrad.addColorStop(0.55, '#0c1629');
+      bgGrad.addColorStop(1, '#070d1a');
+    }
     c.fillStyle = bgGrad;
     c.fillRect(0, 0, width, height);
 
@@ -393,9 +422,15 @@ export function createCampusMapController(
     const lawnTop = toScreen(minX, minY);
     const lawnBot = toScreen(minX + slabW, minY + slabH);
     const lawnGrad = c.createLinearGradient(lawnTop.x, lawnTop.y, lawnBot.x, lawnBot.y);
-    lawnGrad.addColorStop(0, '#2a4d3f');
-    lawnGrad.addColorStop(0.5, '#213f35');
-    lawnGrad.addColorStop(1, '#1a332c');
+    if (isMob) {
+      lawnGrad.addColorStop(0, '#96ba6e');
+      lawnGrad.addColorStop(0.5, '#86ab5f');
+      lawnGrad.addColorStop(1, '#789d53');
+    } else {
+      lawnGrad.addColorStop(0, '#2a4d3f');
+      lawnGrad.addColorStop(0.5, '#213f35');
+      lawnGrad.addColorStop(1, '#1a332c');
+    }
     c.fillStyle = lawnGrad;
     c.fill();
 
@@ -654,6 +689,31 @@ export function createCampusMapController(
       c.stroke();
     }
 
+    const isMobEmpty = Boolean(currentState?.settings?.qol?.mobileMode);
+    if (isMobEmpty) {
+      const isNextUnlockable = Boolean(currentState && plot.index === currentState.unlockedSlots);
+      const label = !isLocked
+        ? 'CONSTRUCTION SLOT'
+        : isNextUnlockable && currentState
+          ? `UNLOCK ${getNextSlotBoostCost(currentState.unlockedSlots)} ★`
+          : 'LOCKED';
+      const pFont = Math.max(9, Math.min(11, Math.round(u * 0.145)));
+      c.font = `700 ${pFont}px "Roboto Condensed", sans-serif`;
+      const pw = Math.round(c.measureText(label).width + 12);
+      const ph = Math.round(pFont + 7);
+      const px0 = Math.round(center.x - pw * 0.5);
+      const py0 = Math.round(center.y - ph * 0.5);
+      roundRect(c, px0, py0, pw, ph, 3);
+      c.fillStyle = 'rgba(255, 255, 255, 0.92)';
+      c.fill();
+      c.fillStyle = '#2b2f33';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(label, center.x, py0 + ph * 0.5 + 0.5);
+      c.restore();
+      return;
+    }
+
     const fontSize = Math.max(9, Math.min(12, Math.round(u * 0.15)));
     c.font = `700 ${fontSize}px "Roboto Condensed", sans-serif`;
     c.textAlign = 'center';
@@ -831,10 +891,6 @@ export function createCampusMapController(
     const diamondW = 2 * u;
     const drawW = Math.round(diamondW * (512 / 504) * 1.045);
     const drawH = drawW;
-    const liftY = isHovered && !isSelected ? -2.5 : isSelected ? -3.5 : 0;
-    const drawX = Math.round(bottomCorner.x - drawW * 0.5);
-    const drawY = Math.round(bottomCorner.y - drawH * 0.986 + liftY);
-
     const st = s.settings ?? createDefaultGameSettings();
     const tier = getBuildingVisualTier(plot.level);
     const tierRoman = ['I', 'II', 'III', 'IV', 'V', 'VI'][tier - 1] ?? 'I';
@@ -853,14 +909,86 @@ export function createCampusMapController(
     const hasOwnGroundPad = Boolean(
       tierImg && tierImg.complete && tierImg.naturalWidth > 0 && resolvedImg === tierImg
     );
+    // Keep ground-padded sprites locked flush to their diamond borders so selection never creates a visual gap
+    const liftY = hasOwnGroundPad ? 0 : isHovered && !isSelected ? -2.5 : isSelected ? -3.5 : 0;
+    const drawX = Math.round(bottomCorner.x - drawW * 0.5);
+    const drawY = Math.round(bottomCorner.y - drawH * 0.986 + liftY);
+
+    // Precompute aspect-ratio-fitted sprite rect (trimming uniform 10px transparent margin)
+    const imgNatW = resolvedImg?.naturalWidth || 1;
+    const imgNatH = resolvedImg?.naturalHeight || 1;
+    const spritePad = resolvedImg && imgNatW >= 120 && imgNatH >= 120 ? 10 : 0;
+    const srcW = Math.max(1, imgNatW - spritePad * 2);
+    const srcH = Math.max(1, imgNatH - spritePad * 2);
+    const fittedW = resolvedImg ? Math.round(diamondW * 1.0) : drawW;
+    const fittedH = resolvedImg ? Math.round(fittedW * (srcH / srcW)) : drawH;
+    const fittedX = resolvedImg ? Math.round(bottomCorner.x - fittedW * 0.5) : drawX;
+    const fittedY = resolvedImg ? Math.round(bottomCorner.y - fittedH + liftY) : drawY;
+
+    // F-001: Diegetic Tier Trim drawn UNDER the building sprite so it frames the pad cleanly
+    if (st.gfx.buildingTierTextures && tier >= 2 && !plot.construction) {
+      c.save();
+      drawIsoDiamond(c, px - 0.025, py - 0.025, 1.05, 1.05);
+      c.strokeStyle = tierColor;
+      c.globalAlpha = tier === 6 ? 0.9 : 0.35 + Math.min(0.45, tier * 0.08);
+      c.lineWidth = tier === 6 ? 2.4 : Math.min(2.0, 1 + tier * 0.18);
+      c.stroke();
+      c.restore();
+    }
+
+    // F-003: Abundance outline drawn UNDER the building sprite (rich >=95% / depleted <40%)
+    if (st.gfx.abundanceOverlays && typeof plot.abundance === 'number') {
+      if (plot.abundance >= 0.95) {
+        c.save();
+        drawIsoDiamond(c, px - 0.035, py - 0.035, 1.07, 1.07);
+        c.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+        c.lineWidth = 2.4;
+        c.stroke();
+        c.restore();
+      } else if (plot.abundance < 0.4) {
+        c.save();
+        drawIsoDiamond(c, px - 0.035, py - 0.035, 1.07, 1.07);
+        c.strokeStyle = 'rgba(217, 119, 6, 0.82)';
+        c.setLineDash([4, 3]);
+        c.lineWidth = 2.0;
+        c.stroke();
+        c.restore();
+      }
+    }
 
     const drawTargetBuilding = (alpha = 1, yOffset = 0) => {
       c.save();
       c.globalAlpha *= alpha;
       if (resolvedImg) {
+        // Clip front ground edges strictly to the isometric plot diamond so irregular
+        // sand/dirt/gravel aprons never spill over onto roads or adjacent plots,
+        // while keeping roofs, silos, towers, and canopies above the pad unclipped.
+        const clipW = toScreen(px, py + 1);
+        const clipS = toScreen(px + 1, py + 1);
+        const clipE = toScreen(px + 1, py);
+        const skyY = Math.min(drawY, fittedY + yOffset) - 32;
+        c.beginPath();
+        c.moveTo(clipW.x, skyY);
+        c.lineTo(clipE.x, skyY);
+        c.lineTo(clipE.x, clipE.y + liftY + yOffset);
+        c.lineTo(clipS.x, clipS.y + liftY + yOffset);
+        c.lineTo(clipW.x, clipW.y + liftY + yOffset);
+        c.closePath();
+        c.clip();
+
         c.imageSmoothingEnabled = true;
         c.imageSmoothingQuality = 'high';
-        c.drawImage(resolvedImg, drawX, drawY + yOffset, drawW, drawH);
+        c.drawImage(
+          resolvedImg,
+          spritePad,
+          spritePad,
+          srcW,
+          srcH,
+          fittedX,
+          fittedY + yOffset,
+          fittedW,
+          fittedH
+        );
       } else {
         drawArchitecturalPlaceholder(c, def, px, py, liftY + yOffset, isActive);
       }
@@ -1008,188 +1136,6 @@ export function createCampusMapController(
       c.restore();
     };
 
-    const drawInkedDrone = (cx: number, cy: number, scale: number, tint = '#e2e8f0') => {
-      const r = Math.max(3, u * 0.045 * scale);
-      c.save();
-      c.translate(cx, cy);
-      // Soft ground-offset shadow
-      c.fillStyle = 'rgba(0, 0, 0, 0.25)';
-      c.beginPath();
-      c.ellipse(0, r * 3.1, r * 1.1, r * 0.45, 0, 0, Math.PI * 2);
-      c.fill();
-      // Arms
-      c.strokeStyle = '#0f172a';
-      c.lineWidth = 2.2;
-      c.beginPath();
-      c.moveTo(-r * 1.4, -r * 0.4); c.lineTo(r * 1.4, r * 0.4);
-      c.moveTo(-r * 1.4, r * 0.4); c.lineTo(r * 1.4, -r * 0.4);
-      c.stroke();
-      // Spinning rotors
-      c.strokeStyle = 'rgba(148, 226, 255, 0.85)';
-      c.lineWidth = 1.2;
-      for (const [rx, ry] of [[-r * 1.4, -r * 0.4], [r * 1.4, r * 0.4], [-r * 1.4, r * 0.4], [r * 1.4, -r * 0.4]]) {
-        c.beginPath();
-        c.ellipse(rx, ry, r * 0.65, r * 0.28, 0, 0, Math.PI * 2);
-        c.stroke();
-      }
-      // Body pod
-      c.fillStyle = tint;
-      c.strokeStyle = '#0f172a';
-      c.lineWidth = 1.1;
-      c.beginPath();
-      c.ellipse(0, 0, r * 0.72, r * 0.44, 0, 0, Math.PI * 2);
-      c.fill();
-      c.stroke();
-      // Cyan LED eye
-      c.fillStyle = '#22d3ee';
-      c.beginPath();
-      c.arc(r * 0.25, 0, Math.max(1.1, r * 0.2), 0, Math.PI * 2);
-      c.fill();
-      c.restore();
-    };
-
-    const drawHoloCube = (cx: number, cy: number, size: number) => {
-      const bob = Math.sin(animTime * 2.6 + plot.index) * 3.5;
-      const rot = animTime * 1.25 + plot.index;
-      const s2 = size * 0.52;
-      const dx = Math.cos(rot) * s2;
-      const dy = Math.sin(rot) * s2 * 0.35;
-      c.save();
-      c.translate(cx, cy + bob);
-      // Soft halo
-      const halo = c.createRadialGradient(0, 0, 1, 0, 0, size * 1.35);
-      halo.addColorStop(0, 'rgba(56, 189, 248, 0.55)');
-      halo.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      c.fillStyle = halo;
-      c.beginPath();
-      c.arc(0, 0, size * 1.35, 0, Math.PI * 2);
-      c.fill();
-      // Glowing isometric rotating diamond cube
-      c.fillStyle = 'rgba(103, 232, 249, 0.32)';
-      c.strokeStyle = '#cffafe';
-      c.lineWidth = 1.4;
-      c.beginPath();
-      c.moveTo(0, -size * 0.72);
-      c.lineTo(dx + size * 0.35, -dy);
-      c.lineTo(0, size * 0.72);
-      c.lineTo(-dx - size * 0.35, dy);
-      c.closePath();
-      c.fill();
-      c.stroke();
-      c.beginPath();
-      c.moveTo(0, -size * 0.72);
-      c.lineTo(0, size * 0.72);
-      c.stroke();
-      c.restore();
-    };
-
-    const drawTierAccentProps = () => {
-      if (!st.gfx.buildingTierTextures) return;
-      c.save();
-      if (!hasOwnGroundPad) {
-        if (tier === 1) {
-          // Small wooden crate stack at left corner
-          const cp = toScreen(px + 0.14, py + 0.84);
-          const cw = Math.max(6, u * 0.11);
-          c.fillStyle = '#9c6e3b';
-          c.strokeStyle = '#1f2937';
-          c.lineWidth = 1;
-          c.fillRect(cp.x - cw * 0.5, cp.y - cw * 0.7 + liftY, cw, cw * 0.7);
-          c.strokeRect(cp.x - cw * 0.5, cp.y - cw * 0.7 + liftY, cw, cw * 0.7);
-          // Warm corner flickering lamp dot
-          const fl = 0.6 + 0.35 * Math.sin(animTime * 9 + plot.index);
-          c.fillStyle = `rgba(253, 224, 71, ${fl.toFixed(2)})`;
-          c.beginPath();
-          c.arc(cp.x + cw * 0.55, cp.y - cw * 1.1 + liftY, 2.2, 0, Math.PI * 2);
-          c.fill();
-        } else if (tier === 2) {
-          // Industrial safety pallets + oil drums accent
-          const dp = toScreen(px + 0.16, py + 0.82);
-          const r = Math.max(2.5, u * 0.042);
-          c.fillStyle = '#d97706';
-          c.strokeStyle = '#0f172a';
-          c.lineWidth = 0.9;
-          c.beginPath(); c.ellipse(dp.x, dp.y - r + liftY, r, r * 0.6, 0, 0, Math.PI * 2); c.fill(); c.stroke();
-          c.fillStyle = '#475569';
-          c.beginPath(); c.ellipse(dp.x + r * 1.7, dp.y - r * 0.7 + liftY, r, r * 0.6, 0, 0, Math.PI * 2); c.fill(); c.stroke();
-        } else if (tier === 3) {
-          // Clean commercial loading van parked neatly on front edge
-          const vp = toScreen(px + 0.72, py + 0.88);
-          const vw = Math.max(10, u * 0.18);
-          const vh = Math.max(5.5, u * 0.095);
-          c.fillStyle = '#f1f5f9';
-          c.strokeStyle = '#0f172a';
-          c.lineWidth = 1;
-          roundRect(c, vp.x - vw * 0.5, vp.y - vh + liftY, vw, vh, 2);
-          c.fill(); c.stroke();
-          c.fillStyle = '#38bdf8';
-          c.fillRect(vp.x + vw * 0.18, vp.y - vh * 0.8 + liftY, vw * 0.24, vh * 0.42);
-        } else if (tier === 4) {
-          // Corporate rooftop solar glint panel badge + white EV van
-          const sp = toScreen(px + 0.22, py + 0.28);
-          const sw = Math.max(10, u * 0.16);
-          const sh = Math.max(5, u * 0.085);
-          c.fillStyle = '#1d4ed8';
-          c.strokeStyle = '#e2e8f0';
-          c.lineWidth = 1;
-          c.beginPath();
-          c.moveTo(sp.x, sp.y - sh + liftY);
-          c.lineTo(sp.x + sw, sp.y - sh * 0.4 + liftY);
-          c.lineTo(sp.x + sw * 0.4, sp.y + sh * 0.4 + liftY);
-          c.lineTo(sp.x - sw * 0.6, sp.y - sh * 0.2 + liftY);
-          c.closePath();
-          c.fill(); c.stroke();
-        } else if (tier === 5) {
-          // Glowing cyan corner pylons
-          for (const [cx, cy] of [[0.08, 0.5], [0.92, 0.5], [0.5, 0.92]]) {
-            const p = toScreen(px + cx, py + cy);
-            c.fillStyle = '#0f172a';
-            c.fillRect(p.x - 2, p.y - 8 + liftY, 4, 8);
-            c.fillStyle = '#22d3ee';
-            c.beginPath();
-            c.arc(p.x, p.y - 8 + liftY, 2.3, 0, Math.PI * 2);
-            c.fill();
-          }
-        } else {
-          // T6 gold & marble corner beacon posts
-          for (const [cx, cy] of [[0.07, 0.52], [0.93, 0.52], [0.5, 0.93]]) {
-            const p = toScreen(px + cx, py + cy);
-            c.fillStyle = '#f5f5f4';
-            c.strokeStyle = '#b45309';
-            c.lineWidth = 0.8;
-            c.fillRect(p.x - 2.2, p.y - 10 + liftY, 4.4, 10);
-            c.strokeRect(p.x - 2.2, p.y - 10 + liftY, 4.4, 10);
-            c.fillStyle = '#67e8f9';
-            c.beginPath();
-            c.arc(p.x, p.y - 11 + liftY, 2.6, 0, Math.PI * 2);
-            c.fill();
-          }
-        }
-      }
-
-      // Orbiting quadcopter drones on ALL T5 & T6 buildings (matches all 3 reference sheets!)
-      if (tier >= 5) {
-        const orbitCenter = toScreen(px + 0.5, py + 0.5);
-        const droneCount = tier === 6 ? 2 : 1;
-        for (let d = 0; d < droneCount; d++) {
-          const ang = animTime * (tier === 6 ? 0.85 : 0.7) + plot.index * 1.3 + d * Math.PI;
-          const dx = Math.cos(ang) * u * 0.58;
-          const dy = Math.sin(ang) * u * 0.24 - u * (0.98 + 0.08 * Math.sin(ang * 2));
-          drawInkedDrone(orbitCenter.x + dx, orbitCenter.y + dy + liftY, 1.0, tier === 6 ? '#f8fafc' : '#334155');
-        }
-      }
-
-      // Floating holographic rotating cyan cube above T6 Monument buildings (Factory T6 reference!)
-      if (tier === 6 && (!hasOwnGroundPad || btype === 'factory')) {
-        const holoPos =
-          hasOwnGroundPad && btype === 'factory'
-            ? { x: drawX + drawW * 0.675, y: drawY + drawH * 0.25 + liftY }
-            : { x: toScreen(px + 0.5, py + 0.5).x, y: drawY + drawH * 0.2 + liftY };
-        drawHoloCube(holoPos.x, holoPos.y, Math.max(8, u * (hasOwnGroundPad ? 0.14 : 0.18)));
-      }
-      c.restore();
-    };
-
     // Draw evolved ground tile beneath non-override buildings (skip under new-build steps 1-3 which have illustrated slabs)
     const cj = plot.construction;
     const hidePadForBuildStep =
@@ -1280,49 +1226,6 @@ export function createCampusMapController(
       }
     } else {
       drawTargetBuilding(1, 0);
-      drawTierAccentProps();
-    }
-
-    if (isActive && !cj && resolvedImg && !hasOwnGroundPad) {
-      drawBuildingEffects(c, btype, drawX, drawY, drawW, drawH);
-    }
-
-    // F-003: Abundance rich (>=95%) crystalline ore / depleted (<40%) rust overlay
-    if (st.gfx.abundanceOverlays && typeof plot.abundance === 'number') {
-      if (plot.abundance >= 0.95) {
-        c.save();
-        drawIsoDiamond(c, px - 0.02, py - 0.02, 1.04, 1.04);
-        c.strokeStyle = 'rgba(16, 185, 129, 0.85)';
-        c.lineWidth = 2.6;
-        c.stroke();
-        // Rich teal crystal shard cluster at side corner
-        const kp = toScreen(px + 0.08, py + 0.68);
-        c.fillStyle = '#38bdf8';
-        c.strokeStyle = '#0f172a';
-        c.lineWidth = 0.9;
-        c.beginPath();
-        c.moveTo(kp.x, kp.y - 10 + liftY);
-        c.lineTo(kp.x + 5, kp.y + liftY);
-        c.lineTo(kp.x - 4, kp.y + liftY);
-        c.closePath();
-        c.fill(); c.stroke();
-        c.fillStyle = '#67e8f9';
-        c.beginPath();
-        c.moveTo(kp.x + 6, kp.y - 7 + liftY);
-        c.lineTo(kp.x + 10, kp.y + 1 + liftY);
-        c.lineTo(kp.x + 2, kp.y + 1 + liftY);
-        c.closePath();
-        c.fill(); c.stroke();
-        c.restore();
-      } else if (plot.abundance < 0.4) {
-        c.save();
-        drawIsoDiamond(c, px - 0.02, py - 0.02, 1.04, 1.04);
-        c.strokeStyle = 'rgba(217, 119, 6, 0.82)';
-        c.setLineDash([4, 3]);
-        c.lineWidth = 2.1;
-        c.stroke();
-        c.restore();
-      }
     }
 
     // Panel 5: Tier transition golden starburst & dust cloud VFX
@@ -1361,68 +1264,132 @@ export function createCampusMapController(
       c.restore();
     }
 
-    // F-001: Diegetic Tier Trim & Level Pips across tiers [1, 2, 3, 6, 10, 15]
-    if (st.gfx.buildingTierTextures && tier >= 2 && !cj) {
-      c.save();
-      drawIsoDiamond(c, px + 0.01, py + 0.01, 0.98, 0.98);
-      c.strokeStyle = tierColor;
-      c.globalAlpha = tier === 6 ? 0.85 : 0.28 + Math.min(0.45, tier * 0.08);
-      c.lineWidth = tier === 6 ? 2.6 : Math.min(2.2, 1 + tier * 0.2);
-      c.stroke();
-      if (tier >= 3) {
-        const pipCount = Math.min(4, tier - 2);
-        c.fillStyle = tierColor;
-        for (let k = 0; k < pipCount; k++) {
-          const pp = toScreen(px + 0.14 + k * 0.12, py + 0.91);
-          c.beginPath();
-          c.arc(pp.x, pp.y + liftY, tier === 6 ? 2.5 : 2, 0, Math.PI * 2);
-          c.fill();
-        }
-      }
-      c.restore();
-    }
-
-    // F-004: Crisp inked robotic arm + amber warning beacon outside building when robots installed
-    if (st.gfx.robotSkinOverlay && (plot.robotsInstalled || plot.hasRobots)) {
-      const rp = toScreen(px + 0.14, py + 0.24);
-      const sBase = Math.max(8, u * 0.14);
-      const armWave = Math.sin(animTime * 2.8 + plot.index) * 0.22;
-      c.save();
-      c.translate(rp.x, rp.y - u * 0.08 + liftY);
-      // Base pedestal
-      c.fillStyle = '#334155';
-      c.strokeStyle = '#0f172a';
-      c.lineWidth = 1.2;
-      c.fillRect(-sBase * 0.45, -sBase * 0.2, sBase * 0.9, sBase * 0.45);
-      c.strokeRect(-sBase * 0.45, -sBase * 0.2, sBase * 0.9, sBase * 0.45);
-      // Articulated yellow industrial robotic arm
-      c.save();
-      c.translate(0, -sBase * 0.15);
-      c.rotate(-0.55 + armWave);
-      c.fillStyle = '#eab308';
-      c.fillRect(-2.4, -sBase * 0.9, 4.8, sBase * 0.9);
-      c.strokeRect(-2.4, -sBase * 0.9, 4.8, sBase * 0.9);
-      c.translate(0, -sBase * 0.85);
-      c.rotate(1.05 - armWave * 1.4);
-      c.fillStyle = '#facc15';
-      c.fillRect(-2, -sBase * 0.72, 4, sBase * 0.72);
-      c.strokeRect(-2, -sBase * 0.72, 4, sBase * 0.72);
-      c.restore();
-      // Pulsing amber automation beacon
-      const beaconPulse = 0.55 + 0.45 * Math.sin(animTime * 6 + plot.index);
-      c.fillStyle = `rgba(251, 191, 36, ${beaconPulse.toFixed(2)})`;
-      c.beginPath();
-      c.arc(sBase * 0.42, -sBase * 0.35, 3, 0, Math.PI * 2);
-      c.fill();
-      c.strokeStyle = plot.hasRobots ? '#22d3ee' : '#64748b';
-      c.lineWidth = 1;
-      c.stroke();
-      c.restore();
-    }
-
     const lvAnchor = toScreen(px + 0.92, py + 0.65);
     const badgeFont = Math.max(9, Math.min(11, Math.round(u * 0.145)));
     const lvText = st.gfx.buildingTierTextures ? `Lv.${plot.level} · ${tierRoman}` : `Lv.${plot.level}`;
+    const isMobBldg = Boolean(s.settings?.qol?.mobileMode);
+    if (isMobBldg) {
+      const topCtr = toScreen(px + 0.5, py + 0.5);
+      const isBusyPlot = Boolean(plot.construction || plot.robotInstall || plot.production || plot.retail);
+
+      if (isBusyPlot) {
+        let iconId: string | null = null;
+        let timeText = '';
+        let barPct = 0;
+        let barColor = '#62b144';
+
+        if (plot.production) {
+          const ord = plot.production;
+          const effSpeed = getEffectiveProductionSpeed(s, plot, ord.outputId);
+          const remHrs = Math.max(0, ((ord.batchesTotal - ord.batchesDone) * ord.hoursPerBatch - ord.hoursElapsed) / Math.max(0.1, effSpeed));
+          iconId = ord.outputId;
+          timeText = fmtMapPillDuration(remHrs);
+          barPct = Math.min(1, (ord.batchesDone + ord.hoursElapsed / Math.max(0.01, ord.hoursPerBatch)) / Math.max(1, ord.batchesTotal));
+          barColor = '#62b144';
+        } else if (plot.retail) {
+          const r = plot.retail;
+          const rate = Math.max(0.01, estimateRetailUnitsPerHour(s, plot.level, r.itemId, r.quality, r.unitPrice));
+          const remHrs = Math.max(0, (r.qtyRemaining - Math.max(0, r.progress || 0)) / rate);
+          iconId = r.itemId;
+          timeText = fmtMapPillDuration(remHrs);
+          barPct = Math.min(1, r.qtySold / Math.max(1, r.qtySold + r.qtyRemaining));
+          barColor = '#e6a817';
+        } else if (plot.construction) {
+          const cj = plot.construction;
+          const remHrs = Math.max(0, cj.hoursTotal - cj.hoursElapsed);
+          timeText = fmtMapPillDuration(remHrs);
+          barPct = Math.min(1, cj.hoursElapsed / Math.max(0.01, cj.hoursTotal));
+          barColor = '#3c8cb6';
+        } else if (plot.robotInstall) {
+          const ri = plot.robotInstall;
+          const remMs = getRobotInstallRemainingMs(s, plot);
+          timeText = fmtMapPillDuration(remMs / 3_600_000);
+          barPct = Math.min(1, (ri.totalMs - remMs) / Math.max(1, ri.totalMs));
+          barColor = '#3c8cb6';
+        }
+
+        const pFont = Math.max(10, Math.min(13, Math.round(u * 0.19)));
+        const iconSize = Math.max(15, Math.min(22, Math.round(pFont * 1.65)));
+        const padX = Math.max(6, Math.round(u * 0.11));
+        const gap = iconId ? Math.max(4, Math.round(u * 0.08)) : 0;
+
+        c.save();
+        c.font = `500 ${pFont}px "Roboto", -apple-system, sans-serif`;
+        const txtW = Math.ceil(c.measureText(timeText).width);
+        const pillW = Math.round(padX * 2 + (iconId ? iconSize + gap : 0) + txtW);
+        const pillH = Math.round(Math.max(iconSize + 5, pFont + 10));
+        const pillX = Math.round(topCtr.x - pillW * 0.5);
+        const pillY = Math.round(bottomCorner.y - fittedH * 0.48 + liftY - pillH * 0.5);
+
+        // Soft translucent white pill matching Screenshot 233120
+        c.shadowColor = 'rgba(0, 0, 0, 0.16)';
+        c.shadowBlur = 4;
+        c.shadowOffsetY = 1;
+        roundRect(c, pillX, pillY, pillW, pillH, Math.min(8, Math.round(pillH * 0.3)));
+        c.fillStyle = 'rgba(255, 255, 255, 0.88)';
+        c.fill();
+        c.shadowColor = 'transparent';
+        c.shadowBlur = 0;
+        c.shadowOffsetY = 0;
+
+        // Subtle thin progress underline clipped inside the bottom edge of the pill
+        c.save();
+        roundRect(c, pillX, pillY, pillW, pillH, Math.min(8, Math.round(pillH * 0.3)));
+        c.clip();
+        c.fillStyle = 'rgba(0, 0, 0, 0.08)';
+        c.fillRect(pillX, pillY + pillH - 2.5, pillW, 2.5);
+        c.fillStyle = barColor;
+        c.fillRect(pillX, pillY + pillH - 2.5, Math.max(2, pillW * barPct), 2.5);
+        c.restore();
+
+        let textStartX = pillX + padX;
+        if (iconId) {
+          const itemImg = getItemSprite(iconId);
+          const ix = pillX + padX;
+          const iy = Math.round(pillY + (pillH - iconSize) * 0.5 - 0.5);
+          if (itemImg.complete && itemImg.naturalWidth > 0) {
+            const natRatio = itemImg.naturalWidth / Math.max(1, itemImg.naturalHeight);
+            const dw = natRatio >= 1 ? iconSize : iconSize * natRatio;
+            const dh = natRatio >= 1 ? iconSize / natRatio : iconSize;
+            c.drawImage(itemImg, ix + (iconSize - dw) * 0.5, iy + (iconSize - dh) * 0.5, dw, dh);
+          }
+          textStartX += iconSize + gap;
+        }
+
+        c.fillStyle = '#2d3135';
+        c.textAlign = 'left';
+        c.textBaseline = 'middle';
+        c.fillText(timeText, textStartX, pillY + pillH * 0.5 - 0.5);
+        c.restore();
+      } else {
+        const bTitle = (plot.customName ?? def.shortName ?? def.name).toUpperCase();
+        const lFont = Math.max(8, Math.min(10, Math.round(u * 0.13)));
+        c.save();
+        c.font = `700 ${lFont}px "Roboto Condensed", sans-serif`;
+        const nameW = Math.round(c.measureText(bTitle).width + 8);
+        const pillH = Math.round(lFont + 5);
+        const baseTopY = Math.round(fittedY + liftY - 12);
+        roundRect(c, Math.round(topCtr.x - nameW * 0.5), baseTopY, nameW, pillH, 3);
+        c.fillStyle = 'rgba(255, 255, 255, 0.9)';
+        c.fill();
+        c.fillStyle = '#222528';
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(bTitle, topCtr.x, baseTopY + pillH * 0.5 + 0.5);
+
+        const lvlLabel = `LVL ${plot.level}`;
+        const lvlW = Math.round(c.measureText(lvlLabel).width + 8);
+        const lvlY = baseTopY + pillH + 2;
+        roundRect(c, Math.round(topCtr.x - lvlW * 0.5), lvlY, lvlW, pillH, 3);
+        c.fillStyle = 'rgba(255, 255, 255, 0.9)';
+        c.fill();
+        c.fillStyle = '#33363a';
+        c.fillText(lvlLabel, topCtr.x, lvlY + pillH * 0.5 + 0.5);
+        c.restore();
+      }
+      return;
+    }
+
     c.save();
     c.font = `700 ${badgeFont}px "Space Mono", monospace`;
     const tw = c.measureText(lvText).width;
@@ -1447,7 +1414,7 @@ export function createCampusMapController(
     // Diegetic Construction / Production / Retail / Idle Status Pill
     if (plot.construction || plot.production || plot.retail) {
       const topCenter = toScreen(px + 0.5, py + 0.5);
-      const pillY = Math.round(drawY + drawH * 0.22 + liftY);
+      const pillY = Math.round(fittedY + liftY - 10);
       let pct = 0;
       let label = '';
       let barColor1 = '#337ab7';
@@ -1517,9 +1484,9 @@ export function createCampusMapController(
       c.fill();
       c.restore();
     } else if (def.recipes.length > 0 || def.isRetail) {
-      // Subtle idle indicator badge
+      // Subtle idle indicator badge hovering cleanly above the roofline
       const topCenter = toScreen(px + 0.5, py + 0.5);
-      const pillY = Math.round(drawY + drawH * 0.24 + liftY);
+      const pillY = Math.round(fittedY + liftY - 10);
       c.save();
       roundRect(c, topCenter.x - 16, pillY - 8, 32, 16, 4);
       c.fillStyle = 'rgba(8, 8, 8, 0.68)';
@@ -1531,83 +1498,6 @@ export function createCampusMapController(
       c.fillText('zzz', topCenter.x, pillY + 0.5);
       c.restore();
     }
-  }
-
-  function drawBuildingEffects(
-    c: CanvasRenderingContext2D,
-    btype: BuildingType,
-    drawX: number,
-    drawY: number,
-    drawW: number,
-    drawH: number
-  ): void {
-    c.save();
-    switch (btype) {
-      case 'reservoir': {
-        const bx = drawX + drawW * 0.51;
-        const by = drawY + drawH * 0.72;
-        const phase = (animTime * 0.9) % 1;
-        c.strokeStyle = `rgba(186, 230, 253, ${(0.55 * (1 - phase)).toFixed(3)})`;
-        c.lineWidth = 1.4;
-        c.beginPath();
-        c.ellipse(bx, by, drawW * (0.04 + phase * 0.07), drawH * (0.02 + phase * 0.038), 0, 0, Math.PI * 2);
-        c.stroke();
-        break;
-      }
-      case 'grocery': {
-        const pulse = 0.22 + 0.16 * Math.sin(animTime * 3.8);
-        const gx = drawX + drawW * 0.5;
-        const gy = drawY + drawH * 0.72;
-        const grad = c.createRadialGradient(gx, gy, 2, gx, gy, drawW * 0.18);
-        grad.addColorStop(0, `rgba(251, 191, 36, ${pulse.toFixed(3)})`);
-        grad.addColorStop(1, 'rgba(251, 191, 36, 0)');
-        c.fillStyle = grad;
-        c.beginPath();
-        c.arc(gx, gy, drawW * 0.18, 0, Math.PI * 2);
-        c.fill();
-        break;
-      }
-      case 'rd_lab': {
-        const dx = drawX + drawW * 0.58;
-        const dy = drawY + drawH * 0.45;
-        const pulse = 0.2 + 0.14 * Math.sin(animTime * 3.4);
-        const grad = c.createRadialGradient(dx, dy, 2, dx, dy, drawW * 0.14);
-        grad.addColorStop(0, `rgba(167, 139, 250, ${pulse.toFixed(3)})`);
-        grad.addColorStop(0.5, `rgba(34, 211, 238, ${(pulse * 0.7).toFixed(3)})`);
-        grad.addColorStop(1, 'rgba(34, 211, 238, 0)');
-        c.fillStyle = grad;
-        c.beginPath();
-        c.arc(dx, dy, drawW * 0.14, 0, Math.PI * 2);
-        c.fill();
-
-        const ping = (animTime * 0.7) % 1;
-        const rx = drawX + drawW * 0.48;
-        const ry = drawY + drawH * 0.27;
-        c.strokeStyle = `rgba(103, 232, 249, ${(0.65 * (1 - ping)).toFixed(3)})`;
-        c.lineWidth = 1.3;
-        c.beginPath();
-        c.arc(rx, ry, 3 + ping * drawW * 0.08, 0, Math.PI * 2);
-        c.stroke();
-        break;
-      }
-      case 'farm': {
-        const shimmer = 0.16 + 0.12 * Math.sin(animTime * 2.8);
-        c.fillStyle = `rgba(253, 224, 71, ${shimmer.toFixed(3)})`;
-        c.beginPath();
-        c.ellipse(drawX + drawW * 0.3, drawY + drawH * 0.66, drawW * 0.1, drawH * 0.05, 0.45, 0, Math.PI * 2);
-        c.fill();
-        break;
-      }
-      case 'mill': {
-        const glow = 0.16 + 0.12 * Math.sin(animTime * 4.2);
-        c.fillStyle = `rgba(251, 146, 60, ${glow.toFixed(3)})`;
-        c.beginPath();
-        c.arc(drawX + drawW * 0.7, drawY + drawH * 0.68, drawW * 0.08, 0, Math.PI * 2);
-        c.fill();
-        break;
-      }
-    }
-    c.restore();
   }
 
   function updateAndDrawParticles(c: CanvasRenderingContext2D, dt: number, s: GameState): void {
@@ -1719,11 +1609,27 @@ export function createCampusMapController(
     const img = spriteCache.tree_cluster;
     if (!img || !img.complete || img.naturalWidth === 0) return;
     const pos = toScreen(gx, gy);
-    const size = Math.round(transform.u * 1.12 * scale);
+    const natW = img.naturalWidth || 1;
+    const natH = img.naturalHeight || 1;
+    const pad = natW >= 120 && natH >= 120 ? 10 : 0;
+    const sw = Math.max(1, natW - pad * 2);
+    const sh = Math.max(1, natH - pad * 2);
+    const treeW = Math.round(transform.u * 1.12 * scale);
+    const treeH = Math.round(treeW * (sh / sw));
     c.save();
     c.imageSmoothingEnabled = true;
     c.imageSmoothingQuality = 'medium';
-    c.drawImage(img, Math.round(pos.x - size * 0.5), Math.round(pos.y - size * 0.82), size, size);
+    c.drawImage(
+      img,
+      pad,
+      pad,
+      sw,
+      sh,
+      Math.round(pos.x - treeW * 0.5),
+      Math.round(pos.y - treeH * 0.85),
+      treeW,
+      treeH
+    );
     c.restore();
   }
 
@@ -1884,28 +1790,7 @@ export function createCampusMapController(
         }
       }
 
-      // F-012: Milestone Statues around campus perimeter
       const st = currentState.settings ?? createDefaultGameSettings();
-      if (st.map.showMilestoneStatues) {
-        const statues = getMilestoneStatues(currentState).filter((x) => x.unlocked);
-        statues.forEach((stat, idx) => {
-          const pos = toScreen(-0.32, 0.35 + idx * 0.62);
-          ctx!.save();
-          ctx!.beginPath();
-          ctx!.arc(pos.x, pos.y, 11, 0, Math.PI * 2);
-          ctx!.fillStyle = 'rgba(15, 23, 42, 0.85)';
-          ctx!.fill();
-          ctx!.strokeStyle = '#fbbf24';
-          ctx!.lineWidth = 1.6;
-          ctx!.stroke();
-          ctx!.font = '12px sans-serif';
-          ctx!.textAlign = 'center';
-          ctx!.textBaseline = 'middle';
-          ctx!.fillText(stat.icon, pos.x, pos.y + 0.5);
-          ctx!.restore();
-        });
-      }
-
       // F-009: Cosmetic Campus Zone Labels
       if (st.map.showZoneLabels && Array.isArray(currentState.campusZoneLabels)) {
         for (const z of currentState.campusZoneLabels) {
@@ -1928,14 +1813,16 @@ export function createCampusMapController(
 
       updateAndDrawParticles(ctx, dt, currentState);
 
-      // F-007: Day/Night UTC Lighting Cycle
+      // F-007: Day/Night UTC Lighting Cycle (keep bright misty daylight in Mobile Mode)
       const dnMode = st.map.dayNightMode;
       let nightAlpha = 0;
-      if (dnMode === 'night') nightAlpha = 0.36;
-      else if (dnMode === 'auto') {
-        const hr = currentState.hour % 24;
-        const darkness = (1 - Math.cos(((hr - 0) / 24) * Math.PI * 2)) * 0.5;
-        nightAlpha = Math.max(0, (0.45 - darkness) * 0.55);
+      if (!st.qol?.mobileMode) {
+        if (dnMode === 'night') nightAlpha = 0.36;
+        else if (dnMode === 'auto') {
+          const hr = currentState.hour % 24;
+          const darkness = (1 - Math.cos(((hr - 0) / 24) * Math.PI * 2)) * 0.5;
+          nightAlpha = Math.max(0, (0.45 - darkness) * 0.55);
+        }
       }
       if (nightAlpha > 0.01) {
         ctx.save();
@@ -2126,6 +2013,11 @@ export function createCampusMapController(
       isDragging = false;
     },
     updateState(state: GameState) {
+      const nextMob = Boolean(state.settings?.qol?.mobileMode);
+      if (nextMob !== lastMobileFlag) {
+        lastMobileFlag = nextMob;
+        groundDirty = true;
+      }
       currentState = state;
     },
     zoomBy(delta: number) {

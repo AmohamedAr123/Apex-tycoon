@@ -56,7 +56,6 @@ export function buildingIconSvg(type: BuildingType, size = 22): string {
     case 'lake':
     case 'park':
     case 'temple':
-    case 'castle':
       return `<svg ${s} style="color:#22c55e"><path d="M12 3l6 8h-3l4 6H5l4-6H6l6-8z"/><path d="M12 17v4"/></svg>`;
     case 'bank':
       return `<svg ${s} style="color:#06b6d4"><path d="M3 10h18L12 4 3 10z"/><path d="M5 10v8M9 10v8M15 10v8M19 10v8M3 18h18"/></svg>`;

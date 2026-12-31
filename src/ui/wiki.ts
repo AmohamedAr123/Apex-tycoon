@@ -3,11 +3,14 @@ import {
   AVERAGE_SALARY,
   BUILDING_LIST,
   BUILDINGS,
+  EXCHANGE_MARKET_FEE_RATE,
+  LEGACY_ITEM_IDS,
   MATERIALS_PER_COST_UNIT,
   REF_PRICES_Q0,
   RESOURCE_LIST,
   RESOURCES,
-  qualityMultiplier,
+  itemSupportsQuality,
+  sanitizeItemQuality,
 } from '../data/catalog';
 import {
   getBuildingVisualTier,
@@ -23,6 +26,7 @@ import {
 } from '../sim/engine';
 import type { GameState } from '../types';
 import type { UiDraft } from './render';
+import { renderRoster200Browser } from './rosterBrowser';
 
 function esc(v: string): string {
   return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -131,8 +135,7 @@ function getSpecialRulesText(type: string): string | null {
     case 'park':
     case 'lake':
     case 'temple':
-    case 'castle':
-      return 'Recreation facility: boosts production speed across your campus (production only) and awards 120 XP/hr over 7-day cycles (40 Sim Boosts upkeep).';
+      return 'Recreation facility: boosts production speed across your campus (production only, max 1 per type, max Lv.3, up to +9%) and awards 120 XP/hr over 7-day cycles (40 Sim Boosts upkeep).';
     default:
       return null;
   }
@@ -164,8 +167,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
   if (!det) return `<div class="panel-body">Item not found.</div>`;
   const { item, entry, producerBuilding, producerRecipe, usedIn, soldAtBuildings, activeMod, ownedPlot } = det;
 
+  const supportsQ = itemSupportsQuality(itemId);
   const lv = Math.max(1, draft.encCalcLevel ?? 1);
-  const q = Math.max(0, Math.min(12, draft.encCalcQuality ?? 0));
+  const q = sanitizeItemQuality(itemId, draft.encCalcQuality ?? 0);
   const withRobots = Boolean(draft.encCalcRobots);
   const liveSpeedBonusPct = Math.round((getProductionSpeedMult(s) - 1) * 100);
   const liveAoPct = Math.round(getEffectiveAoPct(s) * 10) / 10;
@@ -206,9 +210,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
   const channel = draft.encCalcChannel;
   const unitSalePrice =
     channel === 'retail'
-      ? spotSell * 1.18 * qualityMultiplier(0) * getRetailMarginBonus(s)
+      ? spotSell * 1.18 * getRetailMarginBonus(s)
       : spotSell;
-  const feeRate = channel === 'exchange' ? 0.03 : 0;
+  const feeRate = channel === 'exchange' ? EXCHANGE_MARKET_FEE_RATE : 0;
   const trMult = channel === 'contract' ? 0.5 : channel === 'exchange' ? 1 : 0;
   const trCostPerUnit = item.transportPerUnit * trUnitPrice * trMult;
   const revenuePerHr = unitSalePrice * unitsPerHr;
@@ -336,7 +340,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
         }
         ${ownedPlot ? `<button class="btn btn-xs" data-action="jump-plot" data-plot="${ownedPlot.index}">Go to Plot #${ownedPlot.index + 1}</button>` : ''}
         <button class="btn btn-xs" data-action="jump-rd">R&amp;D Lab</button>
-        <span class="tiny muted" style="align-self:center;">Owned: <b class="mono">${Math.floor(det.totalOwnedQty).toLocaleString()}</b> · Unlocked: <b class="mono">Q${det.unlockedQ}</b></span>
+        <span class="tiny muted" style="align-self:center;">Owned: <b class="mono">${Math.floor(det.totalOwnedQty).toLocaleString()}</b>${supportsQ ? ` · Unlocked: <b class="mono">Q${det.unlockedQ}</b>` : ' · Standard (No Q)'}</span>
       </div>
     </div>
 
@@ -414,14 +418,21 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
       <div class="wcalc-split">
         <div class="wcalc-left">
           <div class="wcalc-title">PROFIT CALCULATOR</div>
-          <div class="wcalc-stepper-row">
-            <div class="wcalc-stepper-lbl">Quality tier</div>
-            <div class="wcalc-stepper">
-              <button class="wcalc-step-btn" data-action="wiki-step" data-field="quality" data-delta="-1">−</button>
-              <span class="wcalc-step-val">Q${q}</span>
-              <button class="wcalc-step-btn" data-action="wiki-step" data-field="quality" data-delta="1">+</button>
-            </div>
-          </div>
+          ${
+            supportsQ
+              ? `<div class="wcalc-stepper-row">
+                  <div class="wcalc-stepper-lbl">Quality tier</div>
+                  <div class="wcalc-stepper">
+                    <button class="wcalc-step-btn" data-action="wiki-step" data-field="quality" data-delta="-1">−</button>
+                    <span class="wcalc-step-val">Q${q}</span>
+                    <button class="wcalc-step-btn" data-action="wiki-step" data-field="quality" data-delta="1">+</button>
+                  </div>
+                </div>`
+              : `<div class="wcalc-stepper-row">
+                  <div class="wcalc-stepper-lbl">Quality tier</div>
+                  <span class="tiny muted">Standard (No quality tiers)</span>
+                </div>`
+          }
           <div class="wcalc-mini-selects">
             <label>Source
               <select data-wiki-calc="source">
@@ -431,7 +442,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
             </label>
             <label>Channel
               <select data-wiki-calc="channel">
-                <option value="exchange" ${channel === 'exchange' ? 'selected' : ''}>Exchange (-3%)</option>
+                <option value="exchange" ${channel === 'exchange' ? 'selected' : ''}>Exchange (-${Math.round(EXCHANGE_MARKET_FEE_RATE * 100)}%)</option>
                 <option value="contract" ${channel === 'contract' ? 'selected' : ''}>Contract (0%)</option>
                 <option value="retail" ${channel === 'retail' ? 'selected' : ''}>Retail</option>
               </select>
@@ -455,7 +466,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
       </div>
     </div>
 
-    <!-- RESEARCH (Matches Photo 1) -->
+    ${
+      supportsQ
+        ? `<!-- RESEARCH (Matches Photo 1) -->
     <div class="wcalc-card">
       <div class="wcalc-split">
         <div class="wcalc-left">
@@ -482,7 +495,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
           </button>
         </div>
       </div>
-    </div>
+    </div>`
+        : ''
+    }
 
     ${
       !draft.encShowPriceChart
@@ -497,7 +512,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
         : ''
     }
 
-    <div class="wiki-section">
+    ${
+      supportsQ
+        ? `<div class="wiki-section">
       <div class="wiki-section-title">Q0–Q12 Quality &amp; Price Table</div>
       <div style="overflow-x:auto;">
         <table class="wiki-table">
@@ -516,14 +533,19 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
                   <td class="mono">${lot ? money(lot.avgCost) : '—'}</td>
                   <td class="mono">${qi === 0 ? 'Q0' : `Q${qi - 1}`}</td>
                   <td>${unlocked ? '<span class="tag good">Yes</span>' : '<span class="tag">Locked</span>'}</td>
-                  <td class="mono">${item.retailEligible ? money(sp * 1.18 * qualityMultiplier(0)) : '—'}</td>
+                  <td class="mono">${item.retailEligible ? money(sp * 1.18) : '—'}</td>
                 </tr>
               `;
             }).join('')}
           </tbody>
         </table>
       </div>
-    </div>
+    </div>`
+        : `<div class="wiki-section">
+      <div class="wiki-section-title">Quality Tiers</div>
+      <div class="tiny muted" style="padding:6px 2px;">${esc(item.name)} has no quality tiers (standard commodity only).</div>
+    </div>`
+    }
   `;
 }
 
@@ -756,6 +778,7 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
   const cat = draft.encCategory;
 
   const filteredItems = RESOURCE_LIST.filter((r) => {
+    if (LEGACY_ITEM_IDS.has(r.id)) return false;
     if (cat !== 'all' && r.category !== cat) return false;
     if (q && !r.name.toLowerCase().includes(q) && !r.id.toLowerCase().includes(q)) return false;
     return true;
@@ -850,37 +873,47 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
           }
         </div>
         <div style="font-family:var(--font-heading);font-size:16px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;">
-          ${isDetail ? esc(selectedName ?? '') : draft.encMode === 'items' ? 'RESOURCES' : 'BUILDINGS'}
+          ${isDetail ? esc(selectedName ?? '') : draft.encMode === 'companies' ? 'COMPANIES (200)' : draft.encMode === 'items' ? 'RESOURCES' : 'BUILDINGS'}
         </div>
-        <div style="display:flex;gap:4px;">
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
           <button class="btn btn-xs ${draft.encMode === 'buildings' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="buildings">Buildings (${BUILDING_LIST.length})</button>
-          <button class="btn btn-xs ${draft.encMode === 'items' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="items">Resources (${RESOURCE_LIST.length})</button>
+          <button class="btn btn-xs ${draft.encMode === 'items' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="items">Resources (${RESOURCE_LIST.filter((r) => !LEGACY_ITEM_IDS.has(r.id)).length})</button>
+          <button class="btn btn-xs ${draft.encMode === 'companies' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="companies">Companies (200)</button>
         </div>
       </div>
 
       ${
         !isDetail
-          ? `<div style="padding:10px 12px 0;">
-              <input type="text" class="search-input" style="margin-bottom:4px;font-size:14px;padding:8px 12px;" placeholder="Search encyclopedia" value="${esc(draft.encSearch)}" data-draft-input="encSearch" />
-            </div>`
+          ? draft.encMode === 'companies'
+            ? draft.rosterSelectedCompanyId
+              ? ''
+              : `<div style="padding:8px 10px 0;">
+                  <input type="text" class="search-input" style="margin-bottom:4px;font-size:13px;padding:7px 10px;" placeholder="Search name, #id, line, building, or tag..." value="${esc(draft.rosterSearch ?? '')}" data-draft-input="rosterSearch" />
+                </div>`
+            : `<div style="padding:10px 12px 0;">
+                <input type="text" class="search-input" style="margin-bottom:4px;font-size:14px;padding:8px 12px;" placeholder="Search encyclopedia" value="${esc(draft.encSearch)}" data-draft-input="encSearch" />
+              </div>`
           : ''
       }
 
-      <div class="panel-body" data-scroll-id="enc-body" style="padding:12px;overflow-y:auto;max-height:calc(100vh - 220px);">
+      <div class="panel-body" data-scroll-id="enc-body" style="padding:10px;overflow-y:auto;max-height:calc(100vh - 220px);">
         ${
           draft.encSelectedType === 'item' && draft.encSelectedId
             ? renderItemDetail(s, draft, draft.encSelectedId)
             : draft.encSelectedType === 'building' && draft.encSelectedId
               ? renderBuildingDetail(s, draft, draft.encSelectedId)
-              : draft.encMode === 'items'
-                ? renderGroupedItems()
-                : renderGroupedBuildings()
+              : draft.encMode === 'companies'
+                ? renderRoster200Browser(s, draft)
+                : draft.encMode === 'items'
+                  ? renderGroupedItems()
+                  : renderGroupedBuildings()
         }
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--border);background:var(--panel-bg);">
-        <button class="btn" style="border:none;border-radius:0;height:40px;font-weight:700;${draft.encMode === 'buildings' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="buildings">Buildings</button>
-        <button class="btn" style="border:none;border-left:1px solid var(--border);border-radius:0;height:40px;font-weight:700;${draft.encMode === 'items' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="items">Resources</button>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;border-top:1px solid var(--border);background:var(--panel-bg);">
+        <button class="btn" style="border:none;border-radius:0;height:38px;font-size:12px;font-weight:700;${draft.encMode === 'buildings' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="buildings">Buildings</button>
+        <button class="btn" style="border:none;border-left:1px solid var(--border);border-radius:0;height:38px;font-size:12px;font-weight:700;${draft.encMode === 'items' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="items">Resources</button>
+        <button class="btn" style="border:none;border-left:1px solid var(--border);border-radius:0;height:38px;font-size:12px;font-weight:700;${draft.encMode === 'companies' ? 'color:var(--primary-blue);background:var(--soft-info-bg);' : ''}" data-action="enc-mode" data-mode="companies">Companies</button>
       </div>
     </div>
   `;

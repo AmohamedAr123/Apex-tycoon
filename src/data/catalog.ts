@@ -17,6 +17,12 @@ export const RESOURCE_LIST: ResourceDef[] = Object.values(RESOURCES);
 export const BUILDINGS: Record<BuildingType, BuildingDef> = built.buildings;
 export const BUILDING_LIST: BuildingDef[] = Object.values(BUILDINGS);
 
+export function getBuildingRobotsPerLevel(buildingType: BuildingType): number {
+  const def = BUILDINGS[buildingType];
+  if (!def?.eligibleForRobots) return 0;
+  return Math.max(1, Math.round(def.robotsPerLevel ?? 1));
+}
+
 export const PARTNERS: PartnerCompany[] = [
   {
     id: 'verdant',
@@ -410,6 +416,9 @@ export function createExecutiveCandidate(
   };
 }
 
+/**
+ * @deprecated Legacy linear approximation (+18%/Q). Prefer live order-book prices (`getSpotPrice`).
+ */
 export function qualityMultiplier(q: number): number {
   return 1 + Math.max(0, Math.min(12, q)) * 0.18;
 }
@@ -452,6 +461,11 @@ export const REF_PRICES_Q0 = {
 } as const;
 
 export const SIMBOOST_EXTRA_BUILDING_SLOTS = [50, 100, 500, 500];
+export const BASE_STARTING_SLOTS = 6;
+export const MAX_BUILDING_PLOTS = 20;
+export const SLOTS_UNLOCKED_PER_5_LEVELS = 2;
+export const LEVEL_UP_SPEED_REALIGN_SB = 75;
+export const TUTORIAL_FINISHED_REWARD_USD = 12000;
 
 export const ECONOMY_PHASE_META = {
   recession: {
@@ -535,7 +549,7 @@ export const ABUNDANCE_SPECS: Record<string, { prospectingHrs: number; prospecti
 
 // ---------- Aspects 5–11 Clean-Room Specification Constants ----------
 
-export const EXCHANGE_MARKET_FEE_RATE = 0.03;
+export const EXCHANGE_MARKET_FEE_RATE = 0.04;
 export const EXCHANGE_FEE_REFUND_DELAY_HOURS = 48;
 export const BUY_ORDER_UNLOCK_LEVEL = 25;
 export const BUY_ORDER_BOOST_COST = 1;
@@ -552,6 +566,17 @@ export const NON_EXCHANGEABLE_ITEMS = new Set<string>([
   'single_engine_plane',
   'satellite',
 ]);
+
+export const NO_QUALITY_ITEMS = new Set<string>(['transport']);
+
+export function itemSupportsQuality(itemId: ResourceId): boolean {
+  return !NO_QUALITY_ITEMS.has(itemId);
+}
+
+export function sanitizeItemQuality(itemId: ResourceId, quality: number): number {
+  if (!itemSupportsQuality(itemId)) return 0;
+  return Math.max(0, Math.min(12, Math.floor(Number.isFinite(quality) ? quality : 0)));
+}
 
 export const SALES_OFFICE_PRODUCTS: string[] = [
   'sub_orbital_rocket',
@@ -626,10 +651,13 @@ export const LEVEL_XP_TABLE: Record<number, number> = {
   19: 42000, 20: 68000, 21: 110000, 22: 170000, 23: 280000, 24: 400000,
 };
 
-export const RECREATION_BUILDINGS = new Set(['park', 'lake', 'temple', 'castle']);
+export const RECREATION_BUILDINGS = new Set(['park', 'lake', 'temple']);
+export const RECREATION_MAX_LEVEL = 3;
+export const RECREATION_MAX_BONUS = 0.09;
 export const RECREATION_XP_PER_HOUR = 120;
 export const RECREATION_CYCLE_HOURS = 168; // 7 days
 export const RECREATION_UPKEEP_BOOSTS = 40;
+export { LEGACY_ITEM_IDS } from './industryData';
 export const SIMBOOST_EXTRA_STAFF_SLOTS = [50, 100, 200, 400, 500];
 
 export const FEATURE_UNLOCK_MILESTONES = [
@@ -692,13 +720,57 @@ export const SMARTPHONE_RETAIL_CURVE: RetailCurveParam = {
   defaultS: 0.612789,
 };
 
+// Calibrated per-item retail elasticity curves (Times #139 smart_phones exact + category benchmarks)
+export const RETAIL_CURVE_TABLE: Record<string, RetailCurveParam> = {
+  // Electronics
+  smart_phones: SMARTPHONE_RETAIL_CURVE,
+  tablets: { A: 1.09, B: 0.015, C: 912, D: 0.042, E: 1480, defaultS: 0.58 },
+  laptops: { A: 1.08, B: 0.016, C: 1320, D: 0.031, E: 1920, defaultS: 0.56 },
+  monitors: { A: 1.07, B: 0.019, C: 470, D: 0.068, E: 1120, defaultS: 0.54 },
+  televisions: { A: 1.08, B: 0.017, C: 1080, D: 0.036, E: 1640, defaultS: 0.57 },
+  quadcopter: { A: 1.09, B: 0.014, C: 1040, D: 0.038, E: 2100, defaultS: 0.59 },
+  // Grocery
+  apples: { A: 1.06, B: 0.028, C: 3.15, D: 1.95, E: 26, defaultS: 0.52 },
+  oranges: { A: 1.06, B: 0.028, C: 3.45, D: 1.82, E: 28, defaultS: 0.52 },
+  grapes: { A: 1.07, B: 0.026, C: 3.95, D: 1.65, E: 31, defaultS: 0.53 },
+  sausages: { A: 1.07, B: 0.024, C: 17.5, D: 0.42, E: 88, defaultS: 0.54 },
+  steak: { A: 1.08, B: 0.022, C: 58.0, D: 0.14, E: 210, defaultS: 0.55 },
+  eggs: { A: 1.05, B: 0.031, C: 2.05, D: 2.45, E: 19, defaultS: 0.5 },
+  cheese: { A: 1.07, B: 0.022, C: 158.0, D: 0.095, E: 185, defaultS: 0.55 },
+  chocolate: { A: 1.09, B: 0.02, C: 342.0, D: 0.062, E: 290, defaultS: 0.58 },
+  coffee: { A: 1.08, B: 0.022, C: 36.0, D: 0.24, E: 95, defaultS: 0.55 },
+  // Hardware
+  bricks: { A: 1.05, B: 0.03, C: 2.85, D: 1.6, E: 42, defaultS: 0.5 },
+  planks: { A: 1.06, B: 0.026, C: 12.2, D: 0.48, E: 64, defaultS: 0.52 },
+  tools: { A: 1.08, B: 0.021, C: 204.0, D: 0.072, E: 340, defaultS: 0.57 },
+  windows: { A: 1.07, B: 0.022, C: 152.0, D: 0.088, E: 295, defaultS: 0.56 },
+  // Fashion
+  underwear: { A: 1.06, B: 0.027, C: 11.4, D: 0.58, E: 48, defaultS: 0.52 },
+  gloves: { A: 1.07, B: 0.026, C: 16.5, D: 0.46, E: 56, defaultS: 0.53 },
+  dress: { A: 1.08, B: 0.024, C: 28.5, D: 0.31, E: 74, defaultS: 0.55 },
+  stiletto_heel: { A: 1.09, B: 0.021, C: 58.0, D: 0.16, E: 128, defaultS: 0.57 },
+  handbags: { A: 1.1, B: 0.019, C: 146.0, D: 0.085, E: 245, defaultS: 0.58 },
+  sneakers: { A: 1.08, B: 0.023, C: 36.5, D: 0.25, E: 92, defaultS: 0.54 },
+  luxury_watch: { A: 1.11, B: 0.014, C: 1180.0, D: 0.032, E: 1950, defaultS: 0.6 },
+  necklace: { A: 1.11, B: 0.015, C: 1640.0, D: 0.024, E: 2400, defaultS: 0.6 },
+  // Gas Station
+  petrol: { A: 1.06, B: 0.026, C: 48.0, D: 0.21, E: 84, defaultS: 0.54 },
+  diesel: { A: 1.06, B: 0.026, C: 46.0, D: 0.22, E: 86, defaultS: 0.54 },
+  // Dealership
+  economy_car: { A: 1.08, B: 0.015, C: 2450, D: 0.019, E: 2200, defaultS: 0.56 },
+  economy_e_car: { A: 1.09, B: 0.014, C: 3150, D: 0.016, E: 2600, defaultS: 0.58 },
+  luxury_car: { A: 1.1, B: 0.013, C: 5800, D: 0.011, E: 4100, defaultS: 0.59 },
+  luxury_e_car: { A: 1.11, B: 0.012, C: 7400, D: 0.009, E: 4600, defaultS: 0.61 },
+  truck: { A: 1.09, B: 0.014, C: 4950, D: 0.012, E: 3800, defaultS: 0.58 },
+};
+
 export function getRetailCurveForItem(itemId: ResourceId, basePrice: number, baseDemandPerHr: number): RetailCurveParam {
-  if (itemId === 'smart_phones') return SMARTPHONE_RETAIL_CURVE;
+  if (RETAIL_CURVE_TABLE[itemId]) return RETAIL_CURVE_TABLE[itemId];
   const targetPrice = Math.max(0.5, basePrice * 1.18);
   const baseSec = Math.max(60, 3600 / Math.max(0.25, baseDemandPerHr));
   return {
-    A: 1.05,
-    B: 0.025,
+    A: 1.06,
+    B: 0.023,
     C: targetPrice,
     D: Math.max(0.0005, 0.25 / Math.max(1, targetPrice * 0.15)),
     E: baseSec * 0.65,
@@ -856,6 +928,13 @@ export function createDefaultGameSettings(): import('../types').GameSettings {
       standingOrdersAutoRenew: true,
       restockSourcePriority: 'exchange_first',
       accountingDiffDefaultMode: 'today_vs_yesterday',
+      allowLegacyQualityResearch: false,
+      allowResearchAutoBuy: false,
+      allowProductionQueue: false,
+      allowRobotToggle: false,
+      allowBondSecondaryResale: false,
+      classicNoStandardUpkeep: true,
+      restaurantFoodSpoilage: true,
     },
     timeline: {
       recordingEnabled: true,

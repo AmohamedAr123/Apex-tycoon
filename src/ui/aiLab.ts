@@ -10,8 +10,7 @@ import {
 import {
   captureCompanyMemorySnapshot,
   computeAiMessageEffect,
-  GEMMA4_COMPACT_SYSTEM_PROMPT,
-  GENERAL_GAME_MECHANICS_PROMPT,
+  UNIFIED_PLANNER_SYSTEM_PROMPT,
 } from '../ai/controller';
 import {
   buildDmRouterInput,
@@ -31,8 +30,7 @@ import {
   AI_TOOL_CATEGORIES,
   AI_TOOL_DECLARATIONS,
   executeAiTool,
-  GEMMA_PLANNER_TOOL_DECLARATIONS,
-  GEMMA_SIMPLE_TOOL_DECLARATIONS,
+  getToolsForIntent,
 } from '../ai/tools';
 import type {
   AiCompanyState,
@@ -41,9 +39,9 @@ import type {
   DecisionAnswer,
   DecisionQuestion,
 } from '../ai/types';
-import { RESOURCES } from '../data/catalog';
+import { BUILDINGS, RESOURCES } from '../data/catalog';
 import { getSpotPrice } from '../sim/engine';
-import type { AiMessageEffect, EconomyPhase, GameState } from '../types';
+import type { AiMessageEffect, AiMessageInsight, EconomyPhase, GameState } from '../types';
 
 export type AiLabMode = 'planner' | 'decision' | 'dm' | 'batch';
 export type AiLabDmRouteMode = 'auto' | 'force_simple_gemma' | 'force_complex_flash';
@@ -133,6 +131,8 @@ export interface AiLabRunRecord {
     input: number;
     tools: number;
     total: number;
+    wrap?: number;
+    snapshot?: number;
     followupInput?: number;
   };
   libraryLookup?: {
@@ -417,38 +417,395 @@ function esc(raw: unknown): string {
 }
 
 const SNAPSHOT_SECTION_LABELS: Record<string, string> = {
-  legend: 'Gemma 4 Compact Key Legend',
-  co: 'Company Identity, Cash & Trust (Simple Gemma)',
-  eco: 'Economy Phase & Day (Simple Gemma)',
-  ops: 'Plot Operations Summary (Idle, Busy & Running Jobs)',
-  inv: 'Current Inventory Stock (Compact)',
-  px: 'Key Spot Prices (Compact)',
-  ctrIn: 'Incoming Pending Contracts (Compact)',
-  global: 'Global Economy & Season',
-  company: 'Company Identity, Cash, Debt & Memory',
-  planningSummary: 'Planning Summary (Idle/Empty Plots & Top Recipes)',
-  activeForecast8h: 'Active 8h Forecast (Exact Running Jobs & Profit Ground Truth)',
-  fcst8: 'Active 8h Forecast (Compact)',
-  buildingCatalog: 'Owned Building Catalog (Full Costs, Inputs & Conditional Profit)',
-  bldg: 'Owned Building Catalog (Compact)',
-  idleRunQuotes: 'Deduplicated 2h/4h/6h Pre-Production Quotes (Keyed Once per Idle Type & Level)',
-  idleQ: 'Deduplicated 2h/4h/6h Quotes (Compact)',
-  buildingLibraryAvailable: 'On-Demand Specialty Building Library Index',
-  libIds: 'On-Demand Specialty Building Library IDs',
-  plots: 'Physical Plots (Links to idleRunQuotes via quoteKey When Idle)',
-  inventory: 'Current Inventory Stock',
-  prices: 'Spot Prices (Relevant Neighborhood)',
-  marketOpportunities: 'Market Opportunities',
-  evaluatedContracts: 'Evaluated Incoming Contracts (Win-Win / Fair / Loss)',
-  outgoingContracts: 'Outgoing Contracts Sent by This Company',
-  ctrOut: 'Outgoing Contracts (Compact)',
-  ecosystemPeers: 'Ecosystem Peers (Player & Rival Companies)',
-  peers: 'Ecosystem Peers (Compact)',
-  recentDms: 'Recent Player DMs',
-  olderDmMemory: 'Earlier DM Memory (Before Recent Window)',
-  recentPeerDms: 'Recent Peer DMs',
-  strategicContext: 'Active Strategic Plan & Unlocks',
+  cash: 'Cash Balance ($)',
+  cv: 'Company Value ($)',
+  bv: 'Building Value ($)',
+  debt: 'Active Bond Debt ($)',
+  ao: 'Effective Admin Overhead (%)',
+  maxQ: 'Max Queue Hours Allowed',
+  phase: 'Economy Phase, Speed Mult & Fri 15:00 UTC Countdown',
+  phaseMult: 'Economy Phase Speed Multiplier',
+  ev: 'Active Market Disruption Events',
+  standingOrders: 'Active Standing B2B Orders Summary',
+  inv: 'Inventory Tuples ["id,q,qty,avg", ...]',
+  bom: '24h Supply-Chain BOM & Make-vs-Buy ["item,stock,need24,out24,makeC,buyC,route,hrsMake", ...]',
+  upg: 'Building Upgrade & Robot ROI ["i,bldg,lv,nextLv,costUsd,hrs,gainProfHr,paybackH,idle,afford,robCost,robPaybackH", ...]',
+  emptyPlots: 'Empty Plot Indices Available for New Buildings',
+  exp: 'New-Plot Expansion ROI ["bldg,costUsd,hrs,rem24h,profHrLv1,paybackH,afford", ...]',
+  plots: 'Plot Tuples + Queued Slots (qSlots)',
+  qk: 'Deduplicated Idle Run Quotes (h2/h4/h6)',
+  fc: 'Active Forecast Tuples ["i,item,q,qty,hrsLeft,estProfit", ...]',
+  fcSum: 'Active 8h Forecast Summary (Revenue, Profit, Finishing Outputs)',
+  ctr: 'Incoming Contract Tuples ["id,dir,item,q,qty,price,exchNet,verdict", ...]',
+  ctrOut: 'Outgoing Pending Contracts',
+  dms: 'Recent Player DMs',
+  mem: 'Earlier DM Memory Summary',
+  qPlan: 'Active 24h Daily Queue Summary',
+  lib: 'Unowned Building IDs (On-Demand Lookup)',
+  cat: 'Owned Building Catalog (Tuples)',
+  px: 'Relevant Spot Prices (Rounded)',
+  mod: 'Active Item Speed Modifiers',
+  opp: 'Top Market Opportunities',
+  peers: 'Ecosystem Peers',
+  peerDms: 'Recent Peer DMs',
+  strat: 'Active Strategic Plan & Unlocks',
+  global: 'Global Economy & Season (Legacy)',
+  company: 'Company Identity, Cash, Debt & Memory (Legacy)',
+  planningSummary: 'Planning Summary (Legacy)',
+  activeForecast8h: 'Active 8h Forecast (Legacy)',
+  buildingCatalog: 'Owned Building Catalog (Legacy)',
+  idleRunQuotes: 'Idle Run Quotes (Legacy)',
+  buildingLibraryAvailable: 'Building Library Index (Legacy)',
+  inventory: 'Current Inventory Stock (Legacy)',
+  prices: 'Spot Prices (Legacy)',
+  marketOpportunities: 'Market Opportunities (Legacy)',
+  evaluatedContracts: 'Evaluated Incoming Contracts (Legacy)',
+  outgoingContracts: 'Outgoing Contracts (Legacy)',
+  ecosystemPeers: 'Ecosystem Peers (Legacy)',
+  recentDms: 'Recent Player DMs (Legacy)',
+  olderDmMemory: 'Earlier DM Memory (Legacy)',
+  recentPeerDms: 'Recent Peer DMs (Legacy)',
+  strategicContext: 'Active Strategic Plan (Legacy)',
 };
+
+export function renderBomTableHtml(bomRows?: unknown[]): string {
+  if (!Array.isArray(bomRows) || bomRows.length <= 1) return '';
+  const dataRows = bomRows.slice(1).filter((r): r is unknown[] => Array.isArray(r) && r.length >= 8);
+  if (dataRows.length === 0) return '';
+  const trs = dataRows
+    .map((r) => {
+      const item = String(r[0] ?? '');
+      const stock = Number(r[1] ?? 0);
+      const need24 = Number(r[2] ?? 0);
+      const out24 = Number(r[3] ?? 0);
+      const makeC = r[4] === null || r[4] === undefined ? null : Number(r[4]);
+      const buyC = Number(r[5] ?? 0);
+      const route = String(r[6] ?? 'OK');
+      const hrsMake = Number(r[7] ?? 0);
+      const deficit = Math.max(0, need24 - stock);
+      const deficitCost = deficit * buyC;
+      const routeCls =
+        route === 'MAKE' ? 'info' : route === 'BUY' ? 'warn' : route === 'SPLIT' ? 'bad' : 'good';
+      return `<tr>
+        <td><strong>${esc(RESOURCES[item]?.name ?? item)}</strong> <span class="tiny muted mono">${esc(item)}</span></td>
+        <td class="mono" style="text-align:right;">${stock.toLocaleString()}</td>
+        <td class="mono" style="text-align:right;">${need24.toLocaleString()}</td>
+        <td class="mono" style="text-align:right;">${deficit > 0 ? `<strong style="color:var(--soft-danger-text);">${deficit.toLocaleString()}</strong>` : '0'}</td>
+        <td class="mono" style="text-align:right;">${out24.toLocaleString()}</td>
+        <td class="mono" style="text-align:right;">${makeC !== null ? `$${makeC.toFixed(2)}` : '—'}</td>
+        <td class="mono" style="text-align:right;">$${buyC.toFixed(2)}</td>
+        <td class="mono" style="text-align:right;">${deficit > 0 ? `$${Math.round(deficitCost).toLocaleString()}` : '$0'}</td>
+        <td style="text-align:center;"><span class="tag ${routeCls}" style="font-size:10.5px;padding:1px 6px;">${esc(route)}</span></td>
+        <td class="mono" style="text-align:right;">${hrsMake > 0 ? `${hrsMake.toFixed(1)}h` : '—'}</td>
+      </tr>`;
+    })
+    .join('');
+  return `<div class="table-wrap" style="overflow-x:auto;">
+    <table class="wiki-table" style="font-size:11.5px;">
+      <thead>
+        <tr>
+          <th>Input / Item</th>
+          <th style="text-align:right;">Stock</th>
+          <th style="text-align:right;">Need 24h</th>
+          <th style="text-align:right;">Deficit</th>
+          <th style="text-align:right;">Out 24h</th>
+          <th style="text-align:right;">Make $/u</th>
+          <th style="text-align:right;">Buy $/u</th>
+          <th style="text-align:right;">Buy Deficit $</th>
+          <th style="text-align:center;">Route</th>
+          <th style="text-align:right;">Make Hrs</th>
+        </tr>
+      </thead>
+      <tbody>${trs}</tbody>
+    </table>
+  </div>`;
+}
+
+export function renderUpgradeRoiTableHtml(upgRows?: unknown[]): string {
+  if (!Array.isArray(upgRows) || upgRows.length <= 1) return '';
+  const dataRows = upgRows.slice(1).filter((r): r is unknown[] => Array.isArray(r) && r.length >= 12);
+  if (dataRows.length === 0) return '';
+  const trs = dataRows
+    .map((r) => {
+      const pi = Number(r[0] ?? 0);
+      const bldg = String(r[1] ?? '');
+      const lv = Number(r[2] ?? 1);
+      const nextLv = Number(r[3] ?? lv + 1);
+      const costUsd = Number(r[4] ?? 0);
+      const hrs = Number(r[5] ?? 0);
+      const gainHr = Number(r[6] ?? 0);
+      const paybackH = Number(r[7] ?? 0);
+      const idle = Number(r[8]) === 1;
+      const afford = Number(r[9]) === 1;
+      const robCost = Number(r[10] ?? 0);
+      const robPaybackH = Number(r[11] ?? 0);
+      const statusTag = !idle
+        ? `<span class="tag" style="font-size:10px;padding:1px 6px;">Busy</span>`
+        : afford
+        ? `<span class="tag good" style="font-size:10px;padding:1px 6px;">Ready</span>`
+        : `<span class="tag warn" style="font-size:10px;padding:1px 6px;">Need Cash</span>`;
+      const paybackCls = paybackH > 0 && paybackH <= 72 ? 'color:var(--soft-success-text);font-weight:700;' : paybackH > 0 && paybackH <= 180 ? 'font-weight:600;' : 'color:var(--text-2);';
+      return `<tr>
+        <td><strong>P${pi} ${esc(BUILDINGS[bldg]?.shortName ?? bldg)}</strong> <span class="tiny muted">Lv.${lv}→${nextLv}</span></td>
+        <td class="mono" style="text-align:right;">$${Math.round(costUsd).toLocaleString()}</td>
+        <td class="mono" style="text-align:right;">${hrs.toFixed(1)}h</td>
+        <td class="mono" style="text-align:right;">${gainHr > 0 ? `+$${gainHr.toFixed(2)}/h` : '—'}</td>
+        <td class="mono" style="text-align:right;${paybackCls}">${paybackH > 0 ? `${paybackH.toFixed(0)}h` : '—'}</td>
+        <td class="mono" style="text-align:right;">${robCost > 0 ? `$${Math.round(robCost).toLocaleString()}${robPaybackH > 0 ? ` (${robPaybackH.toFixed(0)}h)` : ''}` : '—'}</td>
+        <td style="text-align:center;">${statusTag}</td>
+      </tr>`;
+    })
+    .join('');
+  return `<div class="table-wrap" style="overflow-x:auto;">
+    <table class="wiki-table" style="font-size:11.5px;">
+      <thead>
+        <tr>
+          <th>Plot / Upgrade</th>
+          <th style="text-align:right;">Cost $</th>
+          <th style="text-align:right;">Time</th>
+          <th style="text-align:right;">+Profit/h</th>
+          <th style="text-align:right;">Payback</th>
+          <th style="text-align:right;">Robots (Payback)</th>
+          <th style="text-align:center;">Status</th>
+        </tr>
+      </thead>
+      <tbody>${trs}</tbody>
+    </table>
+  </div>`;
+}
+
+export function renderExpansionRoiTableHtml(expRows?: unknown[]): string {
+  if (!Array.isArray(expRows) || expRows.length <= 1) return '';
+  const dataRows = expRows.slice(1).filter((r): r is unknown[] => Array.isArray(r) && r.length >= 7);
+  if (dataRows.length === 0) return '';
+  const trs = dataRows
+    .map((r) => {
+      const bldg = String(r[0] ?? '');
+      const costUsd = Number(r[1] ?? 0);
+      const hrs = Number(r[2] ?? 0);
+      const rem24 = Number(r[3] ?? Math.max(0, 24 - hrs));
+      const profHr = Number(r[4] ?? 0);
+      const paybackH = Number(r[5] ?? 0);
+      const afford = Number(r[6]) === 1;
+      const statusTag = afford
+        ? `<span class="tag good" style="font-size:10px;padding:1px 6px;">Ready</span>`
+        : `<span class="tag warn" style="font-size:10px;padding:1px 6px;">Need Cash</span>`;
+      const paybackCls = paybackH > 0 && paybackH <= 72 ? 'color:var(--soft-success-text);font-weight:700;' : paybackH > 0 && paybackH <= 180 ? 'font-weight:600;' : 'color:var(--text-2);';
+      return `<tr>
+        <td><strong>${esc(BUILDINGS[bldg]?.name ?? bldg)}</strong> <span class="tiny muted mono">${esc(bldg)}</span></td>
+        <td class="mono" style="text-align:right;">$${Math.round(costUsd).toLocaleString()}</td>
+        <td class="mono" style="text-align:right;">${hrs.toFixed(1)}h</td>
+        <td class="mono" style="text-align:right;">${rem24.toFixed(1)}h</td>
+        <td class="mono" style="text-align:right;">${profHr > 0 ? `+$${profHr.toFixed(2)}/h` : '—'}</td>
+        <td class="mono" style="text-align:right;${paybackCls}">${paybackH > 0 ? `${paybackH.toFixed(0)}h` : '—'}</td>
+        <td style="text-align:center;">${statusTag}</td>
+      </tr>`;
+    })
+    .join('');
+  return `<div class="table-wrap" style="overflow-x:auto;">
+    <table class="wiki-table" style="font-size:11.5px;">
+      <thead>
+        <tr>
+          <th>New Building (Lv.1)</th>
+          <th style="text-align:right;">Build Cost</th>
+          <th style="text-align:right;">Build Time</th>
+          <th style="text-align:right;">Post-Build Left</th>
+          <th style="text-align:right;">Est +Profit/h</th>
+          <th style="text-align:right;">Payback</th>
+          <th style="text-align:center;">Status</th>
+        </tr>
+      </thead>
+      <tbody>${trs}</tbody>
+    </table>
+  </div>`;
+}
+
+export function renderAiLoadingCardHtml(
+  title: string,
+  subtitle: string,
+  stages: string[] = ['Auditing 24h BOM', 'Evaluating Upgrades & Robots', 'Comparing A / B / C Routes', 'Building 1–4h Queue']
+): string {
+  return `<div class="ai-loading-card" role="status" aria-live="polite">
+    <div class="ai-loading-top">
+      <div class="ai-orb" aria-hidden="true">
+        <div class="ai-orb-ring-outer"></div>
+        <div class="ai-orb-ring-inner"></div>
+        <div class="ai-orb-core"></div>
+      </div>
+      <div style="min-width:0;flex:1;">
+        <div class="ai-loading-title">
+          <span>${esc(title)}</span>
+          <span class="ai-dots" aria-hidden="true"><span class="ai-dot"></span><span class="ai-dot"></span><span class="ai-dot"></span></span>
+        </div>
+        <div class="ai-loading-sub">${esc(subtitle)}</div>
+      </div>
+    </div>
+    <div class="ai-shimmer-track" aria-hidden="true"><div class="ai-shimmer-bar"></div></div>
+    <div class="ai-stage-pills">
+      ${stages.map((st) => `<span class="ai-stage-pill">${esc(st)}</span>`).join('')}
+    </div>
+  </div>`;
+}
+
+export function renderAiInsightHtml(
+  insight?: AiMessageInsight,
+  heading = 'Latest Deep Thoughts & Supply-Chain Calculations',
+  defaultOpen = true
+): string {
+  if (!insight) return '';
+  const metaParts: string[] = [];
+  if (insight.modelUsed) metaParts.push(insight.modelUsed);
+  if (insight.thinkingLevel) metaParts.push(`thinking:${insight.thinkingLevel}`);
+  if (insight.event) metaParts.push(insight.event);
+  if (insight.timestampMs) metaParts.push(new Date(insight.timestampMs).toLocaleTimeString());
+  const bomHtml = renderBomTableHtml(insight.bomRows);
+  const upgHtml = renderUpgradeRoiTableHtml(insight.upgRows);
+  const expHtml = renderExpansionRoiTableHtml(insight.expRows);
+  const optsHtml =
+    insight.optionsConsidered && insight.optionsConsidered.length > 0
+      ? `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--soft-info-bg);font-size:12px;">
+          <div style="font-weight:700;margin-bottom:4px;">Routes Compared (A / B / C / D)</div>
+          <ul style="margin:0 0 0 18px;padding:0;display:flex;flex-direction:column;gap:3px;">
+            ${insight.optionsConsidered.map((o) => `<li>${esc(o)}</li>`).join('')}
+          </ul>
+          ${insight.reasoningSummary ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);"><strong>Winner Rationale &amp; Math:</strong> ${esc(insight.reasoningSummary)}</div>` : ''}
+        </div>`
+      : insight.reasoningSummary
+      ? `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--soft-info-bg);font-size:12px;"><strong>Winner Rationale &amp; Math:</strong> ${esc(insight.reasoningSummary)}</div>`
+      : '';
+  const thoughtsHtml = insight.thoughts
+    ? `<div style="padding:10px 12px;background:var(--soft-warning-bg, #fff8e6);border:1px solid var(--warning-border, #e0a800);border-radius:6px;">
+        <div style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:5px;color:var(--text-1);">Deep Thoughts &amp; Step-by-Step Calculations</div>
+        <pre style="margin:0;font-family:inherit;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:var(--text-0);">${esc(insight.thoughts)}</pre>
+      </div>`
+    : `<div class="tiny muted" style="padding:6px 10px;border:1px dashed var(--border);border-radius:4px;">No separate thought summary text was returned by the model for this call — see Routes Compared &amp; BOM Calculations below.</div>`;
+  const toolsHtml =
+    insight.toolCalls && insight.toolCalls.length > 0
+      ? `<div style="display:flex;flex-direction:column;gap:3px;">
+          <div class="tiny muted" style="font-weight:700;text-transform:uppercase;">Tool Calls Executed (${insight.toolCalls.length})</div>
+          ${insight.toolCalls
+            .map(
+              (tc) => `<div style="font-size:11.5px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;background:var(--well-bg);display:flex;gap:6px;align-items:baseline;">
+                <span class="tag ${tc.ok ? 'good' : 'bad'}" style="font-size:10px;padding:0 5px;">${tc.ok ? 'OK' : 'ERR'}</span>
+                <strong class="mono">${esc(tc.name)}</strong>
+                <span style="word-break:break-word;">${esc(tc.summary)}</span>
+              </div>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  return `<details ${defaultOpen ? 'open' : ''} class="panel" style="margin:0;overflow:hidden;">
+    <summary class="panel-header" style="cursor:pointer;flex-wrap:wrap;gap:6px;list-style:none;">
+      <div class="panel-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${esc(heading)}</div>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+        ${metaParts.map((p) => `<span class="tag" style="font-size:10.5px;">${esc(p)}</span>`).join('')}
+      </div>
+    </summary>
+    <div style="padding:10px 14px;display:flex;flex-direction:column;gap:10px;">
+      ${thoughtsHtml}
+      ${bomHtml ? `<div><div class="tiny muted" style="font-weight:700;text-transform:uppercase;margin-bottom:4px;">24h Supply-Chain BOM &amp; Make-vs-Buy Math</div>${bomHtml}</div>` : ''}
+      ${upgHtml ? `<div><div class="tiny muted" style="font-weight:700;text-transform:uppercase;margin-bottom:4px;">Building Upgrade &amp; Robot ROI Analysis</div>${upgHtml}</div>` : ''}
+      ${expHtml ? `<div><div class="tiny muted" style="font-weight:700;text-transform:uppercase;margin-bottom:4px;">New-Plot Expansion ROI Analysis</div>${expHtml}</div>` : ''}
+      ${optsHtml}
+      ${toolsHtml}
+    </div>
+  </details>`;
+}
+
+export function renderDailyQueueTimelineHtml(company: AiCompanyState | null): string {
+  if (!company) return '';
+  const prodPlots = company.plots.filter(
+    (p) => p.buildingType && ((BUILDINGS[p.buildingType]?.recipes.length ?? 0) > 0 || Boolean(p.construction))
+  );
+  if (prodPlots.length === 0) return '';
+  const rows = prodPlots
+    .map((p) => {
+      const def = BUILDINGS[p.buildingType!];
+      const blocks: Array<{ label: string; hrs: number; color: string; title: string; style?: string }> = [];
+      if (p.construction) {
+        const remC = Math.max(0.1, p.construction.hoursTotal - p.construction.hoursElapsed);
+        const isUpg = p.construction.kind === 'upgrading';
+        const cLabel = isUpg ? `UPG Lv.${p.construction.targetLevel} (${remC.toFixed(1)}h)` : `BUILD Lv.${p.construction.targetLevel} (${remC.toFixed(1)}h)`;
+        blocks.push({
+          label: cLabel,
+          hrs: remC,
+          color: '#7c3aed',
+          style: 'background:repeating-linear-gradient(-45deg,#7c3aed,#7c3aed 6px,#6d28d9 6px,#6d28d9 12px);',
+          title: `${isUpg ? 'Upgrading' : 'Constructing'} to Lv.${p.construction.targetLevel} — ${remC.toFixed(1)}h remaining (cost $${Math.round(p.construction.costUsd).toLocaleString()}). Queued blocks start right after!`,
+        });
+      }
+      if (p.production) {
+        const rem = Math.max(0.1, (p.production.batchesTotal - p.production.batchesDone) * p.production.hoursPerBatch - p.production.hoursElapsed);
+        const isOv = p.production.source === 'dm_override';
+        blocks.push({
+          label: `${p.production.outputId} Q${p.production.quality} (${rem.toFixed(1)}h)`,
+          hrs: rem,
+          color: isOv ? '#d97706' : '#16a34a',
+          title: `${isOv ? 'DM Override · ' : ''}Running: ${p.production.outputId} Q${p.production.quality} (${rem.toFixed(1)}h left)`,
+        });
+      }
+      for (const q of p.productionQueue ?? []) {
+        const hrs = Math.max(0.1, q.batchesTotal * q.hoursPerBatch);
+        const isOv = q.source === 'dm_override';
+        const isTent = q.status === 'tentative';
+        const color = isOv ? '#d97706' : isTent ? '#64748b' : '#2563eb';
+        const tag = isOv ? 'DM Override' : isTent ? (p.construction ? 'Post-Build Tentative' : 'Tentative') : 'Committed';
+        blocks.push({
+          label: `${q.outputId} ${hrs.toFixed(0)}h`,
+          hrs,
+          color,
+          title: `${tag}: ${q.outputId} Q${q.quality} (${hrs.toFixed(1)}h, Lv.${q.batchLevel ?? p.level}, upfront $${Math.round(q.upfrontWagesPaid ?? 0)})`,
+        });
+      }
+      const totalHrs = blocks.reduce((a, b) => a + b.hrs, 0);
+      const barHtml =
+        blocks.length > 0
+          ? blocks
+              .map((b) => {
+                const pct = Math.max(4, Math.min(100, (b.hrs / 24) * 100));
+                return `<div title="${esc(b.title)}" style="width:${pct.toFixed(1)}%;${b.style ?? `background:${b.color};`}color:#fff;font-size:10px;font-weight:700;padding:3px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-right:1px solid rgba(255,255,255,0.28);box-sizing:border-box;">${esc(b.label)}</div>`;
+              })
+              .join('')
+          : `<div style="padding:3px 8px;font-size:11px;color:var(--text-2);">Idle — no blocks queued</div>`;
+      return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;">
+        <div style="width:142px;flex-shrink:0;font-size:12px;">
+          <strong>P${p.index} ${esc(def?.name ?? p.buildingType ?? '')}</strong>
+          <span class="muted mono" style="font-size:10.5px;"> Lv${p.level} · ${totalHrs.toFixed(1)}/24h</span>
+        </div>
+        <div style="flex:1;display:flex;align-items:stretch;min-height:22px;background:var(--well-bg);border:1px solid var(--border);border-radius:4px;overflow:hidden;">${barHtml}</div>
+      </div>`;
+    })
+    .join('');
+
+  const avgQueued =
+    prodPlots.reduce((sum, p) => {
+      const remC = p.construction ? Math.max(0, p.construction.hoursTotal - p.construction.hoursElapsed) : 0;
+      const rem = p.production
+        ? Math.max(0, (p.production.batchesTotal - p.production.batchesDone) * p.production.hoursPerBatch - p.production.hoursElapsed)
+        : 0;
+      const qHrs = (p.productionQueue ?? []).reduce((a, q) => a + q.batchesTotal * q.hoursPerBatch, 0);
+      return sum + remC + rem + qHrs;
+    }, 0) / prodPlots.length;
+  const fullBadge =
+    avgQueued >= 22
+      ? `<span class="tag" style="background:#dcfce7;color:#166534;font-weight:700;">Avg ${avgQueued.toFixed(1)}/24h</span>`
+      : `<span class="tag" style="background:#fef3c7;color:#92400e;font-weight:700;">Avg ${avgQueued.toFixed(1)}/24h</span>`;
+
+  return `<div class="panel">
+    <div class="panel-header" style="flex-wrap:wrap;gap:6px;">
+      <div class="panel-title" style="display:flex;align-items:center;gap:8px;">24h Daily Queue Timeline — ${esc(company.name)} ${fullBadge} <span class="tiny muted">(max 4h/block)</span></div>
+      <div style="display:flex;gap:10px;font-size:11px;align-items:center;flex-wrap:wrap;">
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#7c3aed;border-radius:2px;display:inline-block;"></span>Build / Upgrade</span>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#16a34a;border-radius:2px;display:inline-block;"></span>Running</span>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#2563eb;border-radius:2px;display:inline-block;"></span>Committed</span>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#64748b;border-radius:2px;display:inline-block;"></span>Tentative</span>
+        <span style="display:flex;align-items:center;gap:4px;"><span style="width:10px;height:10px;background:#d97706;border-radius:2px;display:inline-block;"></span>DM Override</span>
+      </div>
+    </div>
+    <div style="padding:10px 14px;display:flex;flex-direction:column;gap:4px;">${rows}</div>
+  </div>`;
+}
 
 function renderAllToolsTableHtml(): string {
   const byCategory = new Map<string, Array<(typeof AI_TOOL_DECLARATIONS)[number]>>();
@@ -526,9 +883,21 @@ function renderDividedPromptHtml(
   let briefText = userPrompt;
   let parsedSnapshot: Record<string, unknown> | null = null;
   const snapIdx = userPrompt.indexOf('\nSnapshot: ');
+  const dataIdx = userPrompt.indexOf('\nDATA:');
   if (snapIdx >= 0) {
     briefText = userPrompt.slice(0, snapIdx).trim();
     const jsonPart = userPrompt.slice(snapIdx + '\nSnapshot: '.length).trim();
+    try {
+      const obj = JSON.parse(jsonPart);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        parsedSnapshot = obj as Record<string, unknown>;
+      }
+    } catch {
+      // Leave raw if edited manually
+    }
+  } else if (dataIdx >= 0) {
+    briefText = userPrompt.slice(0, dataIdx).trim();
+    const jsonPart = userPrompt.slice(dataIdx + '\nDATA:'.length).trim();
     try {
       const obj = JSON.parse(jsonPart);
       if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
@@ -810,28 +1179,31 @@ export function buildLabPromptPreview(s: GameState, lab: AiLabState): LabPromptP
     };
   }
 
+  const hasEmptyPlots = simCompany.plots.some((p) => !p.buildingType);
   const isDm = lab.mode === 'dm' || lab.condition === 'PLAYER_DM_RECEIVED';
   if (isDm) {
     const routerInput = buildDmRouterInput(simState, simCompany, lab.dmMessage);
     const routerQs = buildDmRouterQuestions();
 
     const simpleSnap = buildGemmaSimpleSnapshot(simState, simCompany);
-    const simpleUser = `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nReply honestly in 1-3 sentences via send_dm(targetCompanyId="player", message=...).\nSnapshot: ${JSON.stringify(simpleSnap)}`;
+    const simpleUser = `EV:DM\nDM:"${lab.dmMessage}"\nDATA:${JSON.stringify(simpleSnap)}`;
+    const simpleTools = getToolsForIntent('simple_dm');
     const simpleTotalTok =
       estimateTokens(GEMMA_SIMPLE_SYSTEM_PROMPT) +
       estimateTokens(simpleUser) +
-      (lab.includeTools ? estimateTokens(GEMMA_SIMPLE_TOOL_DECLARATIONS) : 0);
+      (lab.includeTools ? estimateTokens(simpleTools) : 0);
 
-    const complexSnap = buildCompactAiSnapshot(simState, simCompany);
-    const complexUser = `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(complexSnap)}`;
+    const complexSnap = buildCompactAiSnapshotForGemma4(simState, simCompany);
+    const complexUser = `EV:DM_REPLAN\nDM:"${lab.dmMessage}"\nDATA:${JSON.stringify(complexSnap)}`;
+    const complexTools = getToolsForIntent('complex_dm');
     const complexTotalTok =
-      estimateTokens(GENERAL_GAME_MECHANICS_PROMPT) +
+      estimateTokens(UNIFIED_PLANNER_SYSTEM_PROMPT) +
       estimateTokens(complexUser) +
-      (lab.includeTools ? estimateTokens(AI_TOOL_DECLARATIONS) : 0);
+      (lab.includeTools ? estimateTokens(complexTools) : 0);
 
     const showSimple = lab.dmRouteMode === 'force_simple_gemma' || (lab.dmRouteMode === 'auto' && isGemma4Model(effectiveModel));
     return {
-      systemPrompt: showSimple ? GEMMA_SIMPLE_SYSTEM_PROMPT : GENERAL_GAME_MECHANICS_PROMPT,
+      systemPrompt: showSimple ? GEMMA_SIMPLE_SYSTEM_PROMPT : UNIFIED_PLANNER_SYSTEM_PROMPT,
       userPrompt: showSimple ? simpleUser : complexUser,
       routerPreview: {
         input: routerInput,
@@ -840,22 +1212,20 @@ export function buildLabPromptPreview(s: GameState, lab: AiLabState): LabPromptP
         complexCompareTokens: complexTotalTok,
       },
       isSimpleGemmaPreview: showSimple,
-      activeTools: showSimple ? GEMMA_SIMPLE_TOOL_DECLARATIONS : AI_TOOL_DECLARATIONS,
+      activeTools: showSimple ? simpleTools : complexTools,
     };
   }
 
   const useGemma4 = isGemma4Model(effectiveModel);
-  const snapshot = useGemma4
-    ? buildCompactAiSnapshotForGemma4(simState, simCompany)
-    : buildCompactAiSnapshot(simState, simCompany);
-  const systemPrompt = useGemma4 ? GEMMA4_COMPACT_SYSTEM_PROMPT : GENERAL_GAME_MECHANICS_PROMPT;
-  const userPrompt = `Events: ${eventName}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches)${useGemma4 ? '' : ', call lookup_building_library ONLY if constructing an unowned building'}, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
+  const snapshot = buildCompactAiSnapshotForGemma4(simState, simCompany);
+  const systemPrompt = UNIFIED_PLANNER_SYSTEM_PROMPT;
+  const userPrompt = `EV:${eventName}\nDO:audit bom(need24/make vs buy/deficit cost)->compare 2-3 routes->update_long_term_plan+set_daily_queue(varied 1-4h blocks=24h, max 4h, diversify plots)\nDATA:${JSON.stringify(snapshot)}`;
 
   return {
     systemPrompt,
     userPrompt,
     isGemma4CompactPreview: useGemma4,
-    activeTools: useGemma4 ? GEMMA_PLANNER_TOOL_DECLARATIONS : AI_TOOL_DECLARATIONS,
+    activeTools: useGemma4 ? getToolsForIntent('pass2') : getToolsForIntent('plan_review', { hasEmptyPlots }),
   };
 }
 
@@ -1079,23 +1449,22 @@ async function runSingleCondition(
   const effectiveModel = lab.preferFallback ? targetFallbackModel : targetPlannerModel;
   const useGemma4 = !isSimpleGemma && isGemma4Model(effectiveModel);
 
+  const hasEmptyPlots = simCompany.plots.some((p) => !p.buildingType);
   const snapshot = isSimpleGemma
     ? buildGemmaSimpleSnapshot(simState, simCompany)
-    : useGemma4
-    ? buildCompactAiSnapshotForGemma4(simState, simCompany)
-    : buildCompactAiSnapshot(simState, simCompany);
+    : buildCompactAiSnapshotForGemma4(simState, simCompany);
 
   const defaultSystem = isSimpleGemma
     ? GEMMA_SIMPLE_SYSTEM_PROMPT
-    : useGemma4
-    ? GEMMA4_COMPACT_SYSTEM_PROMPT
-    : GENERAL_GAME_MECHANICS_PROMPT;
+    : UNIFIED_PLANNER_SYSTEM_PROMPT;
 
-  const defaultUser = isDm
+  const snapStr = JSON.stringify(snapshot);
+  const wrapHeader = isDm
     ? isSimpleGemma
-      ? `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nReply honestly in 1-3 sentences via send_dm(targetCompanyId="player", message=...).\nSnapshot: ${JSON.stringify(snapshot)}`
-      : `Event: PLAYER_DM_RECEIVED\nPlayer DM: "${lab.dmMessage}"\nCheck inventory, activeForecast8h, plots, evaluatedContracts, recentDms (last 14 turns), and olderDmMemory FIRST. Reply honestly in-character via send_dm(targetCompanyId="player", message=...) — NEVER promise quantities/timelines you do not have or cannot produce now, and quote profit STRICTLY from activeForecast8h.\nSnapshot: ${JSON.stringify(snapshot)}`
-    : `Events: ${eventName}\nExecute your full coordinated 4–6h plan in ONE request: audit cash/plots/activeForecast8h/contracts, compare 2–3 strategic options, verify exact cost2h/cost4h/cost6h via idleRunQuotes[plot.quoteKey] on IDLE plots only, batch all tool calls (NEVER tiny 1-min batches)${useGemma4 ? '' : ', call lookup_building_library ONLY if constructing an unowned building'}, and record optionsConsidered + reasoningSummary in update_long_term_plan.\nSnapshot: ${JSON.stringify(snapshot)}`;
+      ? `EV:DM\nDM:"${lab.dmMessage}"\nDATA:`
+      : `EV:DM_REPLAN\nDM:"${lab.dmMessage}"\nDATA:`
+    : `EV:${eventName}\nDO:audit bom(need24/make vs buy/deficit cost)->compare 2-3 routes->update_long_term_plan+set_daily_queue(varied 1-4h blocks=24h, max 4h, diversify plots)\nDATA:`;
+  const defaultUser = `${wrapHeader}${snapStr}`;
 
   const systemInstruction = opts.useCustomPrompt && lab.customSystemPrompt.trim()
     ? lab.customSystemPrompt.trim()
@@ -1105,10 +1474,12 @@ async function runSingleCondition(
     : defaultUser;
 
   const activeToolDecls = isSimpleGemma
-    ? GEMMA_SIMPLE_TOOL_DECLARATIONS
+    ? getToolsForIntent('simple_dm')
+    : isDm
+    ? getToolsForIntent('complex_dm')
     : useGemma4
-    ? GEMMA_PLANNER_TOOL_DECLARATIONS
-    : AI_TOOL_DECLARATIONS;
+    ? getToolsForIntent('pass2')
+    : getToolsForIntent('plan_review', { hasEmptyPlots });
   const toolsPayload = lab.includeTools ? activeToolDecls : undefined;
   const stepThinkingLevel = isSimpleGemma ? 'minimal' : lab.thinkingLevel;
 
@@ -1124,6 +1495,8 @@ async function runSingleCondition(
   if (toolsPayload) reqPayload.tools = toolsPayload;
 
   const sysTok = estimateTokens(systemInstruction);
+  const wrapTok = estimateTokens(wrapHeader);
+  const snapTok = estimateTokens(snapStr);
   const inputTok = estimateTokens(userInput);
   const toolsTok = toolsPayload ? estimateTokens(toolsPayload) : 0;
 
@@ -1216,16 +1589,15 @@ async function runSingleCondition(
         pass1Executed: pass1Summaries,
         lookupResult: { buildings: lookupBuildings, notFound: lookupNotFound },
       };
-      const followupPrompt =
-        `Pass 2 (finish plan — do NOT repeat pass1Executed actions and do NOT call lookup_building_library again).\n` +
-        `Use lookupResult to construct any chosen unowned building(s), fill remaining idle plots for 2–6h, or update_long_term_plan.\n` +
-        `Context: ${JSON.stringify(followupContext)}`;
+      const pass2Sys = 'Pass 2: finish the 1-turn plan using lookupResult. Do not repeat pass1Executed.';
+      const pass2Tools = lab.includeTools ? getToolsForIntent('pass2') : undefined;
+      const followupPrompt = `DATA:${JSON.stringify(followupContext)}`;
       followupInputTok = estimateTokens(followupPrompt);
       const pass2T0 = performance.now();
       const res2 = await callPlannerBrain({
         input: followupPrompt,
-        system_instruction: systemInstruction,
-        tools: toolsPayload,
+        system_instruction: pass2Sys,
+        tools: pass2Tools,
         thinking_level: stepThinkingLevel,
         planner_model: targetPlannerModel,
         fallback_model: targetFallbackModel,
@@ -1236,7 +1608,7 @@ async function runSingleCondition(
         pass: requestBreakdown.length + 1,
         endpoint: '/api/ai/plan',
         model: res2.modelUsed ?? effectiveModel,
-        inputTokens: sysTok + followupInputTok + toolsTok,
+        inputTokens: estimateTokens(pass2Sys) + followupInputTok + (pass2Tools ? estimateTokens(pass2Tools) : 0),
         durationMs: pass2DurationMs,
         purpose: `Building Library Follow-up (${Object.keys(lookupBuildings).length} dossier(s))`,
       });
@@ -1333,6 +1705,8 @@ async function runSingleCondition(
       input: inputTok,
       tools: toolsTok,
       total: step2Tok,
+      wrap: wrapTok,
+      snapshot: snapTok,
       followupInput: followupInputTok > 0 ? followupInputTok : undefined,
     },
     libraryLookup:
@@ -1744,7 +2118,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         <!-- 1. EXACT PROMPT SENT -->
         <div class="wiki-section" style="margin-top:0;">
           <div class="wiki-section-title">
-            <span>1. Exact Prompt Sent to AI${selectedRun.tokens ? ` <span class="mono tiny muted" style="font-weight:500;">(~${selectedRun.tokens.total.toLocaleString()} tokens: sys ${selectedRun.tokens.system.toLocaleString()} · input ${selectedRun.tokens.input.toLocaleString()}${selectedRun.tokens.tools > 0 ? ` · tools ${selectedRun.tokens.tools.toLocaleString()}` : ''}${selectedRun.tokens.followupInput ? ` · pass2 ${selectedRun.tokens.followupInput.toLocaleString()}` : ''})</span>` : ''}</span>
+            <span>1. Exact Prompt Sent to AI${selectedRun.tokens ? ` <span class="mono tiny muted" style="font-weight:500;">(~${selectedRun.tokens.total.toLocaleString()} tok: sys ${selectedRun.tokens.system.toLocaleString()}${selectedRun.tokens.tools > 0 ? ` · tools ${selectedRun.tokens.tools.toLocaleString()}` : ''}${selectedRun.tokens.wrap !== undefined ? ` · wrap ${selectedRun.tokens.wrap.toLocaleString()} · snap ${(selectedRun.tokens.snapshot ?? 0).toLocaleString()}` : ` · input ${selectedRun.tokens.input.toLocaleString()}`}${selectedRun.tokens.followupInput ? ` · pass2 ${selectedRun.tokens.followupInput.toLocaleString()}` : ''})</span>` : ''}</span>
             <button class="btn btn-xs" data-action="ailab-toggle-tools">${lab.showToolsJson ? 'Hide' : 'Show'} Tools JSON (${selectedRunToolCount})</button>
           </div>
           ${
@@ -1785,8 +2159,8 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
             selectedRun.mode !== 'decision' && selectedRun.mode !== 'smoke'
               ? selectedRun.reply.thoughts
                 ? `<div style="margin-bottom:10px;padding:12px 14px;background:var(--soft-warning-bg, #fff8e6);border:1px solid var(--warning-border, #e0a800);border-radius:6px;">
-                    <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-1);">AI Thought Process (Before Replying)</div>
-                    <div style="font-size:13.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;color:var(--text-0);">${esc(selectedRun.reply.thoughts)}</div>
+                    <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-1);">AI Thought Process &amp; Calculations (Full)</div>
+                    <div style="font-size:13.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word;color:var(--text-0);">${esc(selectedRun.reply.thoughts)}</div>
                   </div>`
                 : selectedRun.ok
                 ? `<div style="margin-bottom:10px;padding:8px 12px;background:var(--well-bg);border:1px dashed var(--border-strong);border-radius:6px;font-size:12.5px;color:var(--text-2);">
@@ -1864,6 +2238,21 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
           </div>
           ${selectedRun.result.effects ? `<div style="margin-bottom:8px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--well-bg);">${renderMessageEffectsHtml(selectedRun.result.effects)}</div>` : ''}
           ${(() => {
+            const rawIn = typeof selectedRun.promptSent.payload.input === 'string' ? selectedRun.promptSent.payload.input : '';
+            const idx = rawIn.indexOf('\nDATA:');
+            if (idx >= 0) {
+              try {
+                const parsed = JSON.parse(rawIn.slice(idx + '\nDATA:'.length)) as { bom?: unknown[] };
+                if (Array.isArray(parsed.bom) && parsed.bom.length > 1) {
+                  return `<div style="margin-bottom:10px;"><div class="tiny muted" style="font-weight:700;text-transform:uppercase;margin-bottom:4px;">24h Supply-Chain BOM &amp; Make-vs-Buy Calculations</div>${renderBomTableHtml(parsed.bom)}</div>`;
+                }
+              } catch {
+                // ignore
+              }
+            }
+            return '';
+          })()}
+          ${(() => {
             const planCall = selectedRun.reply.toolCalls?.find((tc) => tc.name === 'update_long_term_plan');
             const rs = typeof planCall?.arguments?.reasoningSummary === 'string' ? planCall.arguments.reasoningSummary : '';
             const opts = Array.isArray(planCall?.arguments?.optionsConsidered)
@@ -1933,6 +2322,12 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         </div>
       </div>
       ${lab.showAllToolsTable ? renderAllToolsTableHtml() : ''}
+      ${renderDailyQueueTimelineHtml(s.aiCompanies?.[lab.partnerId] ?? null)}
+      ${renderAiInsightHtml(
+        s.aiCompanies?.[lab.partnerId]?.lastInsight,
+        `Live Deep Thoughts & 24h Calculations — ${s.aiCompanies?.[lab.partnerId]?.name ?? lab.partnerId}`,
+        true
+      )}
 
       <!-- Main Split Layout -->
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 340px), 1fr));gap:12px;align-items:start;">
@@ -2109,8 +2504,19 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
                   : `<div class="tiny muted" style="padding:8px;background:var(--well-bg);border-radius:4px;">Batch runs 5 sequential tests: Idle Plot, Fair Contract, Overpriced Contract, Decision Triage (Fair Contract), and Player DM.</div>`
               }
 
+              ${
+                lab.running
+                  ? renderAiLoadingCardHtml(
+                      'Running AI Analysis',
+                      `${lab.statusMessage || `Thinking with ${lab.plannerModel} (${lab.thinkingLevel})...`}`,
+                      lab.mode === 'decision'
+                        ? ['Reading Live State', 'Evaluating Questions', 'Scoring Route Confidence']
+                        : ['Auditing 24h BOM', 'Evaluating Upgrades & Robots', 'Comparing A / B / C Routes', 'Building 1–4h Queue']
+                    )
+                  : ''
+              }
               <button class="btn btn-primary" data-action="ailab-run" ${lab.running ? 'disabled' : ''} style="width:100%;height:42px;font-weight:700;font-size:14px;">
-                ${lab.running ? 'Running Experiment...' : lab.mode === 'batch' ? 'Run All 5 Conditions' : 'Run Experiment'}
+                ${lab.running ? '<span class="ai-btn-spinner"></span>Running Experiment...' : lab.mode === 'batch' ? 'Run All 5 Conditions' : 'Run Experiment'}
               </button>
               <div style="text-align:center;font-size:13px;color:var(--text-2);">${esc(lab.statusMessage)}</div>
             </div>
@@ -2135,8 +2541,17 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
               <textarea data-ailab-input="dmMessage" rows="2" placeholder="Write a direct message to test Step 1 Decision-2 routing + Step 2 reply..." style="width:100%;font-size:14px;line-height:1.45;padding:9px 11px;border-radius:6px;border:1px solid var(--border-strong);background:var(--input-bg);color:var(--text-0);resize:vertical;">${esc(lab.dmMessage)}</textarea>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn" data-action="ailab-test-dm-route" ${lab.running ? 'disabled' : ''} style="flex:1;min-width:160px;height:38px;font-weight:700;font-size:13px;">Test Route (Decision-2)</button>
-                <button class="btn btn-primary" data-action="ailab-send-dm" ${lab.running ? 'disabled' : ''} style="flex:1;min-width:150px;height:38px;font-weight:700;font-size:13.5px;">Send Test DM</button>
+                <button class="btn btn-primary" data-action="ailab-send-dm" ${lab.running ? 'disabled' : ''} style="flex:1;min-width:150px;height:38px;font-weight:700;font-size:13.5px;">${lab.running ? '<span class="ai-btn-spinner"></span>Thinking...' : 'Send Test DM'}</button>
               </div>
+              ${
+                lab.running
+                  ? renderAiLoadingCardHtml(
+                      `${partners.find((p) => p.id === lab.partnerId)?.name ?? 'AI'} is thinking`,
+                      lab.statusMessage || 'Analyzing BOM, upgrade ROI, and crafting reply...',
+                      ['Reading DM Context', 'Auditing BOM & Upgrades', 'Drafting Action Plan']
+                    )
+                  : ''
+              }
               ${
                 lab.dmTranscript.length > 0
                   ? `<div style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;padding:8px;background:var(--well-bg);border:1px solid var(--border);border-radius:6px;">
@@ -2182,7 +2597,16 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
           <div class="panel-header">
             <div class="panel-title">Trace Inspector — Prompt, Reply &amp; Result</div>
           </div>
-          <div style="padding:12px;">
+          <div style="padding:12px;display:flex;flex-direction:column;gap:12px;">
+            ${
+              lab.running
+                ? renderAiLoadingCardHtml(
+                    'Analyzing Live Experiment Trace',
+                    lab.statusMessage || `Executing ${lab.mode} request with ${lab.plannerModel}...`,
+                    ['Sending Unified Prompt', 'Auditing 24h BOM', 'Evaluating Upgrade ROI', 'Collecting Tool Actions']
+                  )
+                : ''
+            }
             ${inspectorHtml}
           </div>
         </div>

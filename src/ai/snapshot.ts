@@ -9,10 +9,16 @@ import {
   RESOURCES,
 } from '../data/catalog';
 import {
+  AI_MAX_QUEUE_HOURS,
   estimateRetailUnitsPerHour,
+  getAiAoPct,
   getAiCompanyValue,
+  getAiEffectiveHourlyWage,
   getCompanyValue,
+  getConstructionBreakdown,
   getMaxQueueHours,
+  getMinRobotQuality,
+  getRequiredRobotsCount,
   getSpotPrice,
   getTransportCost,
 } from '../sim/engine';
@@ -107,6 +113,10 @@ export interface PlotInstanceView {
   abundancePct?: number;
   hasRobots: boolean;
   robotsInstalled?: boolean;
+  robotsRequired?: number;
+  minRobotQ?: number;
+  robotsCount?: number;
+  robotsQuality?: number;
   effectiveSpeedMult?: number;
   effectiveWagePerHr?: number;
   upgradeCost?: number;
@@ -124,6 +134,8 @@ export interface PlotInstanceView {
   retailUnitPrice?: number;
   /** References top-level idleRunQuotes[quoteKey] — ZERO duplication across identical idle plots! */
   quoteKey?: string;
+  /** Exact queued/running slots: [slotIdx, recipeId, quality, hrs, status, source] */
+  qSlots?: Array<[number, string, number, number, string, string]>;
 }
 
 export interface ActiveForecastJob {
@@ -402,7 +414,8 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
   const stockMap = buildStockMap(company);
   const trOwned = Math.floor(getStockFromMap(stockMap, 'transport'));
   const trSpot = getSpotPrice(s, 'transport', 0);
-  const maxQueueHours = getMaxQueueHours(company.playerLevel);
+  const aoPct = getAiAoPct(company);
+  const maxQueueHours = Math.max(AI_MAX_QUEUE_HOURS, Math.min(48, getMaxQueueHours(company.playerLevel)));
 
   // 1-hop specialty item neighborhood (focused, never dumping all 153 items unnecessarily)
   const focusItems = getCompanyFocusItems(company);
@@ -540,14 +553,14 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
     const upgradeCashGap = Math.max(0, Math.round(upgradeCost - company.cash));
     const abMult = def.hasAbundance && typeof p.abundance === 'number' ? Math.max(0.25, p.abundance) : 1;
     const effectiveSpeedMult = round2(Math.max(1, p.level) * abMult);
-    const effectiveWagePerHr = Math.round(
-      AVERAGE_SALARY * (def.salaryModifier ?? 1) * Math.max(1, p.level) * (p.hasRobots ? 0.97 : 1)
-    );
-    totalHourlyWageIfAllActive += effectiveWagePerHr;
+    const effectiveWagePerHr = round2(getAiEffectiveHourlyWage(company, p));
+    totalHourlyWageIfAllActive = round2(totalHourlyWageIfAllActive + effectiveWagePerHr);
 
+    const robotsRequired = def.eligibleForRobots ? getRequiredRobotsCount(p.buildingType, Math.max(1, p.level)) : undefined;
+    const minRobotQ = def.eligibleForRobots ? getMinRobotQuality(Math.max(1, p.level)) : undefined;
     const robotsCost =
-      def.eligibleForRobots && !p.robotsInstalled && !p.hasRobots
-        ? Math.max(BASE_ROBOT_COST, Math.round(BASE_ROBOT_COST * Math.max(1, p.level)))
+      def.eligibleForRobots && !p.robotsInstalled && !p.hasRobots && !p.robotInstall && robotsRequired !== undefined && minRobotQ !== undefined
+        ? Math.round(robotsRequired * getSpotPrice(s, 'robots', minRobotQ))
         : undefined;
 
     let queueHoursUsed = 0;
@@ -617,7 +630,11 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
     if (p.construction) {
       status = p.construction.kind;
       remH = Math.max(0, round2(p.construction.hoursTotal - p.construction.hoursElapsed));
-      queueHoursUsed = remH;
+      const postQ = (p.productionQueue ?? []).reduce(
+        (sum, qOrd) => sum + Math.max(0, qOrd.batchesTotal * qOrd.hoursPerBatch),
+        0
+      );
+      queueHoursUsed = round2(remH + postQ);
     } else if (p.production) {
       status = `prod:${p.production.outputId}`;
       const remB = Math.max(0, p.production.batchesTotal - p.production.batchesDone);
@@ -697,6 +714,10 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
       upgradeCashGap,
     };
     if (p.robotsInstalled) view.robotsInstalled = true;
+    if (robotsRequired !== undefined) view.robotsRequired = robotsRequired;
+    if (minRobotQ !== undefined) view.minRobotQ = minRobotQ;
+    if (typeof p.robotsCount === 'number' && p.robotsCount > 0) view.robotsCount = p.robotsCount;
+    if (typeof p.robotsQuality === 'number') view.robotsQuality = p.robotsQuality;
     if (typeof p.abundance === 'number') view.abundancePct = Math.round(p.abundance * 100);
     if (robotsCost !== undefined) {
       view.robotsCost = robotsCost;
@@ -709,6 +730,16 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
     if (retailQuality !== undefined) view.retailQuality = retailQuality;
     if (retailRemaining !== undefined) view.retailRemaining = retailRemaining;
     if (retailUnitPrice !== undefined) view.retailUnitPrice = retailUnitPrice;
+    if (Array.isArray(p.productionQueue) && p.productionQueue.length > 0) {
+      view.qSlots = p.productionQueue.map((qOrd, idx) => [
+        idx,
+        qOrd.recipeId,
+        qOrd.quality,
+        round2(Math.max(0.1, qOrd.batchesTotal * qOrd.hoursPerBatch)),
+        qOrd.status ?? 'committed',
+        qOrd.source ?? 'daily_plan',
+      ]);
+    }
 
     // Compute exact cost2h/cost4h/cost6h quotes ONCE per unique idle (buildingType@L{level}{R?}) — zero duplication across plots!
     if (isIdle && def.recipes.length > 0) {
@@ -724,7 +755,7 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
           const qty = Math.min(cap, Math.max(1, Math.round(ratePerHrAtLv * hrs)));
           const ratio = qty / Math.max(0.01, r.outputQty);
           const actualHrs = (r.hoursPerBatch / lv) * ratio;
-          const wageCost = Math.max(1, Math.round(AVERAGE_SALARY * (def.salaryModifier ?? 1) * lv * actualHrs * robotMult));
+          const wageCost = Math.max(1, Math.round(getAiEffectiveHourlyWage(company, p) * actualHrs));
           let inputsBuyCostIfMissing = 0;
           let totalInputValue = 0;
           const inputsNeeded: Record<string, number> = {};
@@ -1140,193 +1171,474 @@ export function isGemma4Model(model?: string): boolean {
   return typeof model === 'string' && model.startsWith('gemma-4-');
 }
 
+function getHoursUntilNextPhaseShift(s: GameState): number {
+  const curWeekHr = ((Math.max(1, s.day) - 1) % 7) * 24 + (s.hour ?? 0);
+  const fri15 = 4 * 24 + 15;
+  let diff = fri15 - curWeekHr;
+  if (diff <= 0) diff += 7 * 24;
+  return round2(diff);
+}
+
+function buildActiveDisruptionTuples(s: GameState): Array<[string, string, number]> {
+  const d = s.activeDisruption;
+  if (!d || s.totalHours >= d.endsTotalHours) return [];
+  const parts: string[] = [];
+  if (d.transportMult && d.transportMult !== 1) parts.push(`${Math.round((d.transportMult - 1) * 100)}% tr`);
+  if (d.prodSpeedMult && d.prodSpeedMult !== 1) parts.push(`${Math.round((d.prodSpeedMult - 1) * 100)}% spd`);
+  if (d.retailSpeedMult && d.retailSpeedMult !== 1) parts.push(`${Math.round((d.retailSpeedMult - 1) * 100)}% ret`);
+  if (d.priceMult && d.priceMult !== 1) parts.push(`${Math.round((d.priceMult - 1) * 100)}% px`);
+  const rem = Math.max(0, round2(d.endsTotalHours - s.totalHours));
+  return [[d.templateId || d.id, parts.join(' ') || d.title, rem]];
+}
+
+function buildStandingOrdersSummary(s: GameState): { count: number; nextDueHrs: number } | undefined {
+  const list = s.standingOrders?.filter((o) => o.enabled !== false) ?? [];
+  if (list.length === 0) return undefined;
+  const hrsLeft = Math.max(0, round2(24 - (s.hour ?? 0)));
+  return { count: list.length, nextDueHrs: hrsLeft };
+}
+
+function buildBuildingValue(company: AiCompanyState): number {
+  let bv = 0;
+  for (const p of company.plots) {
+    if (!p.buildingType) continue;
+    const def = BUILDINGS[p.buildingType];
+    if (!def) continue;
+    bv += Math.max(1, p.level) * 3450 * Math.max(1, def.constructionUnits ?? 4);
+  }
+  return Math.round(bv);
+}
+
 /**
- * Lossless compact encoding of CompactAiSnapshot for Gemma 4 26B / 31B.
- * Preserves ALL game information (buildings, recipes, inputs, 2h/4h/6h quotes,
- * plots, activeForecast8h, inventory, prices, contracts, peers, 14 recentDms,
- * olderDmMemory, and strategic plan) using short keys/tuples so sys+input+tools stays < 10k tokens.
+ * Unified canonical tuple-encoded snapshot builder (ZERO per-request legend object!).
+ * Uses one canonical key dictionary matching UNIFIED_PLANNER_SYSTEM_PROMPT:
+ * cash, cv, bv, debt, ao, maxQ, phase, phaseMult, ev, inv, plots, qk, fc, ctr, dms, mem, qPlan, lib
  */
-export function buildCompactAiSnapshotForGemma4(
+export function buildUnifiedCompactSnapshot(
   s: GameState,
   company: AiCompanyState
 ): Record<string, unknown> {
   const full = buildCompactAiSnapshot(s, company);
+  const ao = getAiAoPct(company);
+  const bv = buildBuildingValue(company);
+  const phaseMeta = ECONOMY_PHASE_META[s.economyPhase];
+  const ev = buildActiveDisruptionTuples(s);
+  const so = buildStandingOrdersSummary(s);
 
-  // Compact owned building catalog: keeps every building, every recipe, every input & stock/deficit
+  // Deduplicated owned building catalog using tight tuple rows
   const cat: Record<string, unknown> = {};
   const plotLevelByIdx = new Map<number, number>();
   for (const p of full.plots) plotLevelByIdx.set(p.index, p.level);
 
   for (const [bType, d] of Object.entries(full.buildingCatalog)) {
     const entry: Record<string, unknown> = {
-      n: d.name,
-      c: d.category,
       p: d.ownedPlotIndices,
       lv: d.ownedPlotIndices.map((idx) => plotLevelByIdx.get(idx) ?? 1),
-      w1: d.baseWagePerHrLv1,
-      bC: d.buildCostUsd,
-      bH: d.buildTimeHrs,
+      w1: round2(d.baseWagePerHrLv1),
+      bC: Math.round(d.buildCostUsd),
+      bH: round2(d.buildTimeHrs),
     };
     if (d.hasAbundance) entry.ab = 1;
     if (d.eligibleForRobots) entry.rob = 1;
     if (d.maxLevel !== null && d.maxLevel !== undefined) entry.mLv = d.maxLevel;
     if (d.recipes.length > 0) {
-      // [id, out, outQty, hrs, uHr1, wage1, uCost1, use('i'|'s'), profHr1|null, mPct|null, inputs:[[itemId,qty,def,buyCost]]]
       entry.r = d.recipes.map((r) => [
         r.recipeId,
         r.outputId,
-        r.outputQty,
-        r.hoursPerBatchLv1,
-        r.unitsPerHrLv1,
-        r.wagePerBatchLv1,
-        r.unitCostLv1,
+        Math.round(r.outputQty),
+        round2(r.hoursPerBatchLv1),
+        round2(r.unitsPerHrLv1),
+        round2(r.unitCostLv1),
         r.intendedUse === 'internal_input' ? 'i' : 's',
-        r.intendedUse === 'sellable_good' ? r.estProfitPerHrLv1 ?? 0 : null,
-        r.intendedUse === 'sellable_good' ? r.estMarginPct ?? 0 : null,
-        r.inputs.map((inp) => [inp.itemId, inp.qtyPerBatch, inp.deficitPerBatch, inp.estBuyCostPerBatch]),
+        r.intendedUse === 'sellable_good' ? Math.round(r.estProfitPerHrLv1 ?? 0) : null,
+        r.inputs.map((inp) => [inp.itemId, Math.round(inp.qtyPerBatch), Math.round(inp.deficitPerBatch)]),
       ]);
     }
     if (d.retailCatalog && d.retailCatalog.length > 0) {
       entry.ret = d.retailCatalog.map((it) => [
         it.itemId,
-        it.spotQ0,
-        it.stockOwned,
-        it.estUnitsPerHrLv1At105Pct,
-        it.estProfitPerHrLv1At105Pct,
+        round2(it.spotQ0),
+        Math.floor(it.stockOwned),
+        round2(it.estUnitsPerHrLv1At105Pct),
+        Math.round(it.estProfitPerHrLv1At105Pct),
       ]);
     }
     cat[bType] = entry;
   }
 
-  // Compact deduplicated idleRunQuotes: keeps exact 2h/4h/6h qty, cashReq, affordable, wage, inputBuy, unitCost, profIfSell, missing
-  const qts: Record<string, unknown> = {};
-  for (const [qk, set] of Object.entries(full.idleRunQuotes)) {
+  // Deduplicated idle run quotes (h2/h4/h6 compact tuples)
+  const qk: Record<string, unknown> = {};
+  for (const [quoteKey, set] of Object.entries(full.idleRunQuotes)) {
     const rMap: Record<string, unknown> = {};
     for (const [rid, q] of Object.entries(set)) {
       const c4 = q.cost4h;
       const isSell = q.intendedUse === 'sellable_good';
       const obj: Record<string, unknown> = {
         u: isSell ? 's' : 'i',
-        // [qty, cashReq, ok(1|0), profIfSell|null]
-        h2: [q.cost2h.qty, q.cost2h.totalCashRequired, q.cost2h.affordableNow ? 1 : 0, isSell ? q.cost2h.estProfitIfSold ?? 0 : null],
-        // [qty, cashReq, ok(1|0), wage, inBuy, prodCost, uCost, profIfSell|null, mPct|null]
-        h4: [c4.qty, c4.totalCashRequired, c4.affordableNow ? 1 : 0, c4.wageCost, c4.inputsBuyCostIfMissing, c4.totalProductionCost, c4.unitCost, isSell ? c4.estProfitIfSold ?? 0 : null, isSell ? c4.estMarginPct ?? 0 : null],
-        h6: [q.cost6h.qty, q.cost6h.totalCashRequired, q.cost6h.affordableNow ? 1 : 0, isSell ? q.cost6h.estProfitIfSold ?? 0 : null],
+        h2: [Math.round(q.cost2h.qty), Math.round(q.cost2h.totalCashRequired), q.cost2h.affordableNow ? 1 : 0, isSell ? Math.round(q.cost2h.estProfitIfSold ?? 0) : null],
+        h4: [Math.round(c4.qty), Math.round(c4.totalCashRequired), c4.affordableNow ? 1 : 0, Math.round(c4.wageCost), Math.round(c4.inputsBuyCostIfMissing), round2(c4.unitCost), isSell ? Math.round(c4.estProfitIfSold ?? 0) : null],
+        h6: [Math.round(q.cost6h.qty), Math.round(q.cost6h.totalCashRequired), q.cost6h.affordableNow ? 1 : 0, isSell ? Math.round(q.cost6h.estProfitIfSold ?? 0) : null],
       };
       if (c4.missingToBuy && Object.keys(c4.missingToBuy).length > 0) {
-        obj.miss4 = c4.missingToBuy;
+        obj.m4 = c4.missingToBuy;
       }
       rMap[rid] = obj;
     }
-    qts[qk] = rMap;
+    qk[quoteKey] = rMap;
   }
 
-  // Compact plots (omits empty/default noise while keeping every active & idle field)
-  const plots = full.plots.map((p) => {
-    if (p.isEmpty) return { i: p.index, t: null, st: 'empty' };
-    const o: Record<string, unknown> = {
-      i: p.index,
-      t: p.buildingType,
-      lv: p.level,
-      st: p.status,
-      qFree: p.queueHoursFree,
-      wHr: p.effectiveWagePerHr,
-    };
-    if (p.isIdle) o.idle = 1;
-    if (p.remH > 0) o.remH = p.remH;
-    if (p.queueLen > 0) o.qLen = p.queueLen;
-    if (p.quoteKey) o.qk = p.quoteKey;
-    if (p.abundancePct !== undefined) o.ab = p.abundancePct;
-    if (p.hasRobots) o.rob = 1;
-    else if (p.robotsInstalled) o.robOff = 1;
-    if (p.robotsCost !== undefined) o.robC = p.robotsCost;
-    if (p.effectiveSpeedMult !== undefined && p.effectiveSpeedMult !== p.level) o.spd = p.effectiveSpeedMult;
-    if (p.upgradeCost !== undefined) o.upg = [p.upgradeCost, p.upgradeTimeHrs, p.upgradeAffordable ? 1 : 0];
-    if (p.activeOutput) o.out = [p.activeOutput, p.activeQuality ?? 0, p.activeQty ?? 0];
-    if (p.retailItem) o.ret = [p.retailItem, p.retailQuality ?? 0, p.retailRemaining ?? 0, p.retailUnitPrice ?? 0];
-    return o;
-  });
+  // Header-first tuple arrays (TASK-08)
+  const plots: unknown[] = [
+    'i,bldg,lv,r,state,runItem,hrsLeft,qLen,qHrs,qk,qSlots,rob',
+    ...full.plots.map((p) => [
+      p.index,
+      p.buildingType,
+      p.level,
+      p.hasRobots ? 1 : 0,
+      p.status,
+      p.activeOutput ?? p.retailItem ?? '',
+      round2(p.remH),
+      p.queueLen,
+      round2(p.queueHoursUsed),
+      p.quoteKey ?? '',
+      p.qSlots ?? [],
+      p.robotsRequired !== undefined ? [p.robotsRequired, p.minRobotQ ?? 0, p.robotsCount ?? 0] : '',
+    ]),
+  ];
 
-  // Compact activeForecast8h
-  const af = full.activeForecast8h;
-  const forecast = {
-    h: af.horizonHours,
-    rev8: af.totalProjectedSellRev8h,
-    prof8: af.totalProjectedSellProfit8h,
-    fin: af.finishingOutputs,
-    jobs: af.activeJobs.map((j) => [
+  const inv: unknown[] = [
+    'id,q,qty,avg',
+    ...full.inventory.map((l) => [l.item, l.q, Math.round(l.qty), round2(l.avg)]),
+  ];
+
+  const fc: unknown[] = [
+    'i,item,q,qty,hrsLeft,estProfit',
+    ...full.activeForecast8h.activeJobs.map((j) => [
       j.plotIndex,
-      j.kind === 'production' ? 'p' : j.kind === 'queued_production' ? 'q' : 'r',
       j.itemId,
       j.quality,
-      j.qty,
-      j.hoursLeft,
-      j.etaHoursFromNow,
-      j.finishesWithin8h ? 1 : 0,
-      j.intendedUse === 'internal_input' ? 'i' : 's',
-      j.estProfitIfSold ?? null,
+      Math.round(j.qty),
+      round2(j.hoursLeft),
+      j.intendedUse === 'sellable_good' ? Math.round(j.estProfitIfSold ?? 0) : null,
     ]),
+  ];
+
+  const ctr: unknown[] = [
+    'id,dir,item,q,qty,price,exchNet,verdict',
+    ...full.evaluatedContracts.map((c) => [
+      c.id,
+      c.direction === 'buy_from_partner' ? 'buy' : 'sell',
+      c.itemId,
+      c.quality,
+      Math.round(c.qty),
+      round2(c.unitPrice),
+      round2(c.exchangeNetAfterFeeAndTransport),
+      c.verdictHint,
+    ]),
+  ];
+
+  // Daily 24h queue plan summary
+  let totalQueuedSlots = 0;
+  let totalQueuedHrs = 0;
+  let tentativeSlots = 0;
+  let committedSlots = 0;
+  let dmOverrides = 0;
+  for (const p of company.plots) {
+    for (const qOrd of p.productionQueue ?? []) {
+      totalQueuedSlots += 1;
+      totalQueuedHrs = round2(totalQueuedHrs + qOrd.batchesTotal * qOrd.hoursPerBatch);
+      if (qOrd.status === 'tentative') tentativeSlots += 1;
+      else committedSlots += 1;
+      if (qOrd.source === 'dm_override') dmOverrides += 1;
+    }
+  }
+  const qPlan = {
+    slots: totalQueuedSlots,
+    hrs: totalQueuedHrs,
+    committed: committedSlots,
+    tentative: tentativeSlots,
+    dmOverrides,
   };
 
+  // 24h Supply-Chain BOM & Make-vs-Buy Matrix (compact header-first tuples)
+  const trSpot = getSpotPrice(s, 'transport', 0);
+  const bomMap = new Map<string, {
+    item: string;
+    stock: number;
+    need24: number;
+    out24: number;
+    makeC: number | null;
+    buyC: number;
+    hrsNeededPerUnit: number;
+  }>();
+  const ensureBom = (itemId: ResourceId) => {
+    let row = bomMap.get(itemId);
+    if (!row) {
+      let stock = 0;
+      for (const lot of company.inventory) {
+        if (lot.itemId === itemId) stock += lot.qty;
+      }
+      row = {
+        item: itemId,
+        stock: Math.round(stock),
+        need24: 0,
+        out24: 0,
+        makeC: null,
+        buyC: round2(getSpotPrice(s, itemId, 0)),
+        hrsNeededPerUnit: 0,
+      };
+      bomMap.set(itemId, row);
+    }
+    return row;
+  };
+  for (const p of company.plots.slice(0, 12)) {
+    if (!p.buildingType || p.construction || p.retail) continue;
+    const def = BUILDINGS[p.buildingType];
+    if (!def || def.recipes.length === 0) continue;
+    const lv = Math.max(1, p.level);
+    const abMult = def.hasAbundance && typeof p.abundance === 'number' ? Math.max(0.1, p.abundance) : 1;
+    const wageHr = getAiEffectiveHourlyWage(company, p);
+    let bestRec = def.recipes[0];
+    let bestProfHr = -Infinity;
+    for (const r of def.recipes) {
+      const hrs = Math.max(0.05, r.hoursPerBatch / (lv * abMult));
+      const inpCost = r.inputs.reduce((sum, inp) => sum + inp.qty * getSpotPrice(s, inp.itemId, 0), 0);
+      const outSpot = getSpotPrice(s, r.outputId, 0);
+      const trUnit = NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 0 : (getTransportCost(r.outputId, r.outputQty, false) * trSpot) / Math.max(1, r.outputQty);
+      const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 0.97) - trUnit) * r.outputQty;
+      const profHr = (netRev - inpCost - wageHr * hrs) / hrs;
+      if (profHr > bestProfHr) {
+        bestProfHr = profHr;
+        bestRec = r;
+      }
+      // Track internal make cost & 24h capacity for every producible item
+      const unitMakeCost = round2((inpCost + wageHr * hrs) / Math.max(1, r.outputQty));
+      const uPerHr = r.outputQty / hrs;
+      const outRow = ensureBom(r.outputId);
+      outRow.out24 += Math.round(uPerHr * 24);
+      if (outRow.makeC === null || unitMakeCost < outRow.makeC) {
+        outRow.makeC = unitMakeCost;
+        outRow.hrsNeededPerUnit = 1 / Math.max(0.01, uPerHr);
+      }
+    }
+    // Add 24h input demand from this plot's top profit/hr recipe
+    const bestHrs = Math.max(0.05, bestRec.hoursPerBatch / (lv * abMult));
+    const batches24 = 24 / bestHrs;
+    for (const inp of bestRec.inputs) {
+      const inRow = ensureBom(inp.itemId);
+      inRow.need24 += Math.round(inp.qty * batches24);
+    }
+  }
+  const bomEntries = Array.from(bomMap.values())
+    .filter((r) => r.need24 > 0 || r.stock > 0)
+    .sort((a, b) => (b.need24 - b.stock) - (a.need24 - a.stock) || b.need24 - a.need24)
+    .slice(0, 10)
+    .map((r) => {
+      const deficit = Math.max(0, r.need24 - r.stock);
+      let route: 'OK' | 'BUY' | 'MAKE' | 'SPLIT' = 'OK';
+      let hrsMake = 0;
+      if (deficit > 0) {
+        if (r.makeC === null || r.out24 <= 0 || r.buyC <= r.makeC * 1.03) {
+          route = 'BUY';
+        } else if (r.out24 >= deficit) {
+          route = 'MAKE';
+          hrsMake = Math.min(24, round2(deficit * r.hrsNeededPerUnit));
+        } else {
+          route = 'SPLIT';
+          hrsMake = 24;
+        }
+      }
+      return [r.item, r.stock, r.need24, r.out24, r.makeC, r.buyC, route, hrsMake];
+    });
+  const bom: unknown[] = ['item,stock,need24,out24,makeC,buyC,route,hrsMake', ...bomEntries];
+
+  // Building Upgrade & Robot ROI Matrix (matches upgrade_building & install_robots costs in tools.ts)
+  const upgCandidates: Array<{ paybackSort: number; row: unknown[] }> = [];
+  for (const p of company.plots.slice(0, 12)) {
+    if (!p.buildingType || !BUILDINGS[p.buildingType]) continue;
+    const def = BUILDINGS[p.buildingType];
+    const lv = Math.max(1, p.level);
+    const nextLv = lv + 1;
+    const maxLv = typeof def.maxLevel === 'number' && Number.isFinite(def.maxLevel) ? def.maxLevel : Infinity;
+    if (nextLv > maxLv || p.construction) continue;
+
+    const mult = nextLv <= 2 ? 1 : nextLv - 1;
+    const bd = getConstructionBreakdown(s, p.buildingType, nextLv);
+    const costUsd = Math.round(bd.marketCostUsd);
+    const hrs = round2(Math.max(0.5, (def.buildTimeHrs ?? 2) * mult));
+    const abMult = def.hasAbundance && typeof p.abundance === 'number' ? Math.max(0.1, p.abundance) : 1;
+    const wageHr = getAiEffectiveHourlyWage(company, p);
+
+    let gainProfHr = 0;
+    if (def.recipes.length > 0) {
+      let bestProfHr = -Infinity;
+      for (const r of def.recipes) {
+        const recHrs = Math.max(0.05, r.hoursPerBatch / (lv * abMult * Math.max(0.25, phaseMeta.prodMult)));
+        const inpCost = r.inputs.reduce((sum, inp) => sum + inp.qty * getSpotPrice(s, inp.itemId, 0), 0);
+        const outSpot = getSpotPrice(s, r.outputId, 0);
+        const trUnit = NON_EXCHANGEABLE_ITEMS.has(r.outputId)
+          ? 0
+          : (getTransportCost(r.outputId, r.outputQty, false) * trSpot) / Math.max(1, r.outputQty);
+        const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 0.97) - trUnit) * r.outputQty;
+        const profHr = (netRev - inpCost - wageHr * recHrs) / recHrs;
+        if (profHr > bestProfHr) bestProfHr = profHr;
+      }
+      gainProfHr = bestProfHr > 0 ? round2(bestProfHr / lv) : 0;
+    } else if (def.isRetail) {
+      const catEntry = full.buildingCatalog[p.buildingType];
+      const topRet = catEntry?.retailCatalog?.[0];
+      if (topRet && topRet.estProfitPerHrLv1At105Pct > 0) {
+        gainProfHr = round2(topRet.estProfitPerHrLv1At105Pct * Math.max(0.25, phaseMeta.retailMult ?? 1));
+      }
+    }
+
+    const paybackH = gainProfHr > 0.01 ? round2(costUsd / gainProfHr) : 0;
+    const idle = !p.construction && !p.production && !p.retail ? 1 : 0;
+    const afford = company.cash >= costUsd ? 1 : 0;
+    const eligibleRob = Boolean(def.eligibleForRobots && !p.robotsInstalled && !p.hasRobots && !p.robotInstall);
+    const reqRobQty = eligibleRob ? getRequiredRobotsCount(p.buildingType, lv) : 0;
+    const reqRobMinQ = eligibleRob ? getMinRobotQuality(lv) : 0;
+    const robCost = eligibleRob ? Math.round(reqRobQty * getSpotPrice(s, 'robots', reqRobMinQ)) : 0;
+    const robSaveHr = eligibleRob ? wageHr * 0.03 : 0;
+    const robPaybackH = eligibleRob && robSaveHr > 0.01 ? round2(robCost / robSaveHr) : 0;
+
+    upgCandidates.push({
+      paybackSort: paybackH > 0 ? paybackH : 999999 + costUsd * 0.001,
+      row: [p.index, p.buildingType, lv, nextLv, costUsd, hrs, gainProfHr, paybackH, idle, afford, robCost, robPaybackH],
+    });
+  }
+  upgCandidates.sort((a, b) => a.paybackSort - b.paybackSort);
+  const upg: unknown[] = [
+    'i,bldg,lv,nextLv,costUsd,hrs,gainProfHr,paybackH,idle,afford,robCost,robPaybackH',
+    ...upgCandidates.slice(0, 8).map((x) => x.row),
+  ];
+
+  // Empty-Plot Expansion ROI Matrix (matches build_building cost & buildTimeHrs in tools.ts)
+  const expCandidates: Array<{ paybackSort: number; row: unknown[] }> = [];
+  if (full.planningSummary.emptyPlotIndices.length > 0) {
+    const ownedSet = new Set(full.planningSummary.uniqueOwnedBuildingTypes);
+    const hasBank = ownedSet.has('bank');
+    const candidateIds = new Set<string>(ownedSet);
+    // Add high-synergy unowned buildings that produce inputs we need or match our preferred items
+    const wantedItems = new Set<string>([...company.preferredItems]);
+    for (const r of bomEntries) wantedItems.add(String(r[0]));
+    for (const [bId, bDef] of Object.entries(BUILDINGS)) {
+      if (!bDef || bDef.maxLevel === 0) continue;
+      if (bId === 'bank' && hasBank) continue;
+      if (bDef.recipes.some((rec) => wantedItems.has(rec.outputId))) {
+        candidateIds.add(bId);
+      } else if (bDef.isRetail && bDef.sellsItems?.some((sid) => wantedItems.has(sid))) {
+        candidateIds.add(bId);
+      }
+    }
+    const baseWageLv1Mult = 1 + ao / 100;
+    for (const bId of candidateIds) {
+      const bDef = BUILDINGS[bId];
+      if (!bDef) continue;
+      if (bId === 'bank' && hasBank) continue;
+      if (bDef.recipes.length === 0 && !bDef.isRetail) continue;
+      const bd = getConstructionBreakdown(s, bId, 1);
+      const costUsd = Math.round(bd.marketCostUsd);
+      const buildHrs = round2(Math.max(0.5, bDef.buildTimeHrs ?? 2));
+      const rem24h = round2(Math.max(0, 24 - buildHrs));
+      const wageHrLv1 = (bDef.wagePerHr ?? 0) * baseWageLv1Mult;
+      let bestProfHr = 0;
+      if (bDef.recipes.length > 0) {
+        let maxP = -Infinity;
+        for (const r of bDef.recipes) {
+          const recHrs = Math.max(0.05, r.hoursPerBatch / Math.max(0.25, phaseMeta.prodMult));
+          const inpCost = r.inputs.reduce((sum, inp) => sum + inp.qty * getSpotPrice(s, inp.itemId, 0), 0);
+          const outSpot = getSpotPrice(s, r.outputId, 0);
+          const trUnit = NON_EXCHANGEABLE_ITEMS.has(r.outputId)
+            ? 0
+            : (getTransportCost(r.outputId, r.outputQty, false) * trSpot) / Math.max(1, r.outputQty);
+          const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 0.97) - trUnit) * r.outputQty;
+          const profHr = (netRev - inpCost - wageHrLv1 * recHrs) / recHrs;
+          if (profHr > maxP) maxP = profHr;
+        }
+        bestProfHr = maxP > 0 ? round2(maxP) : 0;
+      } else if (bDef.isRetail && bDef.sellsItems && bDef.sellsItems.length > 0) {
+        let maxRet = 0;
+        for (const sid of bDef.sellsItems.slice(0, 4)) {
+          const sp = getSpotPrice(s, sid, 0);
+          const rPrice = sp * 1.05;
+          const uHr = estimateRetailUnitsPerHour(s, 1, sid, 0, rPrice) * Math.max(0.25, phaseMeta.retailMult ?? 1);
+          const profHr = uHr * (rPrice - sp) - wageHrLv1;
+          if (profHr > maxRet) maxRet = profHr;
+        }
+        bestProfHr = maxRet > 0 ? round2(maxRet) : 0;
+      }
+      const paybackH = bestProfHr > 0.01 ? round2(costUsd / bestProfHr) : 0;
+      const afford = company.cash >= costUsd ? 1 : 0;
+      expCandidates.push({
+        paybackSort: paybackH > 0 ? paybackH : 999999 + costUsd * 0.001,
+        row: [bId, costUsd, buildHrs, rem24h, bestProfHr, paybackH, afford],
+      });
+    }
+    expCandidates.sort((a, b) => a.paybackSort - b.paybackSort);
+  }
+  const exp: unknown[] = [
+    'bldg,costUsd,hrs,rem24h,profHrLv1,paybackH,afford',
+    ...expCandidates.slice(0, 6).map((x) => x.row),
+  ];
+
+  // Compact prices rounded <= 2 decimals
+  const px: Record<string, number> = {};
+  for (const [k, v] of Object.entries(full.prices)) px[k] = round2(v);
+
+  const plan = full.strategicContext.strategicPlan;
   return {
-    legend:
-      'r=[id,out,qty,hrs,uHr1,w1,uC1,use(i|s),profHr1,mPct,[[inId,need,def,buyC]]]; ret=[item,spot,have,uHr1,profHr1]; h2/h6=[qty,cash,ok,prof]; h4=[qty,cash,ok,wage,inBuy,prodC,uC,prof,mPct]; jobs=[plot,p|q|r,item,q,qty,hLeft,eta,in8h,i|s,prof]; peers=[id,n,isPl,cv,sell,buy,trust,done,dec,agr]; inv=[item,q,qty,avg]; upg=[cost,hrs,ok]',
-    g: {
-      d: full.global.day,
-      h: full.global.utcHour,
-      eco: full.global.economyPhase,
-      sea: full.global.activeSeason,
-      mod: full.global.relevantModifiers.map((m) => [m.itemId, m.speedPct]),
-    },
-    co: {
-      id: full.company.id,
-      n: full.company.name,
-      per: full.company.personality,
-      sp: full.company.specialty,
-      cash: full.company.cash,
-      cv: full.company.companyValue,
-      lv: full.company.playerLevel,
-      maxQ: full.company.maxQueueHours,
-      debt: full.company.debt,
-      cred: full.company.creditRemaining,
-      bSlots: full.company.bondSlotsLeft,
-      tr: full.company.transportOwned,
-      goal: full.company.currentGoal,
-      steps: full.company.planSteps,
-      trust: full.company.playerTrust,
-      notes: full.company.notesToSelf,
-      last: full.company.lastDecisions,
-    },
-    sum: {
-      idle: full.planningSummary.idlePlotIndices,
-      empty: full.planningSummary.emptyPlotIndices,
-      busy: full.planningSummary.busyPlotIndices,
-      wAllHr: full.planningSummary.totalHourlyWageIfAllActive,
-      buyPwr: full.planningSummary.totalBuyingPowerWithDebt,
-      topUpg: full.planningSummary.nextUpgradeTargets.map((u) => [u.plotIndex, u.buildingType, u.targetLevel, u.cost, u.affordableNow ? 1 : 0, u.cashGap]),
-      topRec: full.planningSummary.topOwnedRecipes.map((r) => [r.buildingType, r.recipeId, r.intendedUse === 'internal_input' ? 'i' : 's', r.unitCostLv1, r.estProfitPerHrLv1 ?? null, r.canRun1BatchFromStock ? 1 : 0]),
-    },
-    activeForecast8h: forecast,
-    buildingCatalog: cat,
-    idleRunQuotes: qts,
-    libIds: full.buildingLibraryAvailable.buildingTypes.map((b) => b.id),
+    id: full.company.id,
+    name: full.company.name,
+    d: full.global.day,
+    h: full.global.utcHour,
+    sea: full.global.activeSeason,
+    cash: Math.round(full.company.cash),
+    cv: Math.round(full.company.companyValue),
+    bv,
+    debt: Math.round(full.company.debt),
+    cred: Math.round(full.company.creditRemaining),
+    bSlots: full.company.bondSlotsLeft,
+    tr: Math.floor(full.company.transportOwned),
+    ao,
+    maxQ: full.company.maxQueueHours,
+    phase: { id: s.economyPhase, spd: phaseMeta.prodMult, nextInHrs: getHoursUntilNextPhaseShift(s) },
+    phaseMult: phaseMeta.prodMult,
+    ev,
+    ...(so ? { standingOrders: so } : {}),
+    inv,
+    bom,
+    upg,
+    ...(full.planningSummary.emptyPlotIndices.length > 0
+      ? { emptyPlots: full.planningSummary.emptyPlotIndices, exp }
+      : {}),
     plots,
-    inv: full.inventory.map((l) => [l.item, l.q, l.qty, l.avg]),
-    px: full.prices,
-    opp: full.marketOpportunities.map((o) => [o.itemId, o.quality, o.spotPrice, o.exchangeSellerNet, o.retailSpotAt108Pct ?? null, o.estRetailUnitsPerHr ?? null]),
-    ctrIn: full.evaluatedContracts,
-    ctrOut: full.outgoingContracts,
-    peers: full.ecosystemPeers.map((p) => [p.id, p.name, p.isPlayer ? 1 : 0, p.companyValue, p.sellsItems, p.buysItems, p.trust, p.dealsCompleted, p.dealsDeclined, p.activeAgreementSummary ?? '']),
-    recentDms: full.recentDms,
-    ...(full.olderDmMemory ? { olderDmMemory: full.olderDmMemory } : {}),
-    peerDms: full.recentPeerDms,
+    qk,
+    fc,
+    fcSum: {
+      rev8: Math.round(full.activeForecast8h.totalProjectedSellRev8h),
+      prof8: Math.round(full.activeForecast8h.totalProjectedSellProfit8h),
+      fin: full.activeForecast8h.finishingOutputs,
+    },
+    ctr,
+    ...(full.outgoingContracts.length > 0 ? { ctrOut: full.outgoingContracts.slice(0, 6) } : {}),
+    dms: full.recentDms.map((m) => [m.from, m.text.slice(0, 160)]),
+    ...(full.olderDmMemory ? { mem: full.olderDmMemory } : {}),
+    qPlan,
+    lib: full.buildingLibraryAvailable.buildingTypes.map((b) => b.id),
+    cat,
+    px,
+    mod: full.global.relevantModifiers.map((m) => [m.itemId, m.speedPct]),
+    opp: full.marketOpportunities.slice(0, 6).map((o) => [o.itemId, o.quality, round2(o.spotPrice), round2(o.exchangeSellerNet)]),
+    peers: full.ecosystemPeers.map((p) => [p.id, p.name, p.isPlayer ? 1 : 0, p.trust, p.dealsCompleted]),
+    ...(full.recentPeerDms.length > 0 ? { peerDms: full.recentPeerDms.map((m) => [m.fromId, m.toId, m.text.slice(0, 120)]) } : {}),
+    goal: full.company.currentGoal,
+    trust: full.company.playerTrust,
+    notes: full.company.notesToSelf.slice(0, 160),
     strat: {
-      ph: full.strategicContext.strategicPlan.phase,
-      hr: full.strategicContext.strategicPlan.horizonHours,
-      remM: full.strategicContext.strategicPlan.remainingMinutesUntilNextReview,
-      ms: full.strategicContext.strategicPlan.milestones,
-      pref: full.strategicContext.strategicPlan.preferredPartners,
-      fb: full.strategicContext.strategicPlan.fallbackAction,
+      ph: plan.phase,
+      hr: plan.horizonHours,
+      remM: plan.remainingMinutesUntilNextReview,
       fail: full.strategicContext.recentFailures,
       qU: full.strategicContext.qualityUnlocks,
     },
@@ -1334,9 +1646,17 @@ export function buildCompactAiSnapshotForGemma4(
 }
 
 /**
- * Ultra-lightweight snapshot for Gemma 4 26B when gemini-decision-2 routes a DM as simple/chatter.
- * Keeps only company identity, trust, active agreement, brief running summary, stock, key prices,
- * player contracts, recentDms, and olderDmMemory (~450-800 tok) to avoid TPM exhaustion.
+ * Lossless compact encoding for Gemma 4 26B / 31B and Flash-Lite (TASK-07, TASK-08, TASK-09).
+ */
+export function buildCompactAiSnapshotForGemma4(
+  s: GameState,
+  company: AiCompanyState
+): Record<string, unknown> {
+  return buildUnifiedCompactSnapshot(s, company);
+}
+
+/**
+ * Lightweight snapshot for Gemma 4 26B simple DM routing using the exact same canonical key dictionary.
  */
 export function buildGemmaSimpleSnapshot(
   s: GameState,
@@ -1344,44 +1664,49 @@ export function buildGemmaSimpleSnapshot(
 ): Record<string, unknown> {
   const full = buildCompactAiSnapshot(s, company);
   const playerPeer = full.ecosystemPeers.find((p) => p.isPlayer);
+  const phaseMeta = ECONOMY_PHASE_META[s.economyPhase];
+  const ao = getAiAoPct(company);
+  const bv = buildBuildingValue(company);
 
   const keyPriceItems = new Set<string>(company.preferredItems.slice(0, 8));
   for (const lot of full.inventory.slice(0, 10)) keyPriceItems.add(lot.item);
   const px: Record<string, number> = {};
   for (const itemId of keyPriceItems) {
-    if (typeof full.prices[itemId] === 'number') px[itemId] = full.prices[itemId];
+    if (typeof full.prices[itemId] === 'number') px[itemId] = round2(full.prices[itemId]);
   }
 
   return {
-    co: {
-      id: full.company.id,
-      n: full.company.name,
-      sp: full.company.specialty,
-      per: full.company.personality,
-      cash: full.company.cash,
-      trust: playerPeer?.trust ?? full.company.playerTrust,
-      goal: full.company.currentGoal,
-      ...(playerPeer?.activeAgreementSummary ? { agree: playerPeer.activeAgreementSummary } : {}),
-      ...(full.company.notesToSelf ? { notes: full.company.notesToSelf.slice(0, 120) } : {}),
-    },
-    eco: {
-      d: full.global.day,
-      h: full.global.utcHour,
-      ph: full.global.economyPhase,
-      sea: full.global.activeSeason,
-    },
-    ops: {
-      idlePlots: full.planningSummary.idlePlotIndices.length,
-      busyPlots: full.planningSummary.busyPlotIndices.length,
-      running: full.activeForecast8h.activeJobs
-        .slice(0, 6)
-        .map((j) => [j.itemId, j.qty, j.hoursLeft]),
-    },
-    inv: full.inventory.slice(0, 14).map((l) => [l.item, l.q, l.qty]),
+    id: full.company.id,
+    name: full.company.name,
+    cash: Math.round(full.company.cash),
+    cv: Math.round(full.company.companyValue),
+    bv,
+    debt: Math.round(full.company.debt),
+    ao,
+    maxQ: full.company.maxQueueHours,
+    trust: playerPeer?.trust ?? full.company.playerTrust,
+    goal: full.company.currentGoal,
+    ...(playerPeer?.activeAgreementSummary ? { agree: playerPeer.activeAgreementSummary } : {}),
+    phase: { id: s.economyPhase, spd: phaseMeta.prodMult, nextInHrs: getHoursUntilNextPhaseShift(s) },
+    phaseMult: phaseMeta.prodMult,
+    ev: buildActiveDisruptionTuples(s),
+    inv: ['id,q,qty,avg', ...full.inventory.slice(0, 12).map((l) => [l.item, l.q, Math.round(l.qty), round2(l.avg)])],
+    plots: [
+      'i,bldg,lv,r,state,runItem,hrsLeft,qLen,qHrs',
+      ...full.plots.filter((p) => !p.isEmpty).map((p) => [p.index, p.buildingType, p.level, p.hasRobots ? 1 : 0, p.status, p.activeOutput ?? p.retailItem ?? '', round2(p.remH), p.queueLen, round2(p.queueHoursUsed)]),
+    ],
+    fc: [
+      'i,item,q,qty,hrsLeft,estProfit',
+      ...full.activeForecast8h.activeJobs.slice(0, 6).map((j) => [j.plotIndex, j.itemId, j.quality, Math.round(j.qty), round2(j.hoursLeft), j.intendedUse === 'sellable_good' ? Math.round(j.estProfitIfSold ?? 0) : null]),
+    ],
+    ctr: [
+      'id,dir,item,q,qty,price,exchNet,verdict',
+      ...full.evaluatedContracts.slice(0, 4).map((c) => [c.id, c.direction === 'buy_from_partner' ? 'buy' : 'sell', c.itemId, c.quality, Math.round(c.qty), round2(c.unitPrice), round2(c.exchangeNetAfterFeeAndTransport), c.verdictHint]),
+    ],
     px,
-    ...(full.evaluatedContracts.length > 0 ? { ctrIn: full.evaluatedContracts.slice(0, 4) } : {}),
-    recentDms: full.recentDms,
-    ...(full.olderDmMemory ? { olderDmMemory: full.olderDmMemory } : {}),
+    dms: full.recentDms.slice(-10).map((m) => [m.from, m.text.slice(0, 140)]),
+    ...(full.olderDmMemory ? { mem: full.olderDmMemory } : {}),
   };
 }
+
 

@@ -80,6 +80,7 @@ export interface BuildingDef {
   notes?: string;
   hasAbundance?: boolean;
   eligibleForRobots?: boolean;
+  robotsPerLevel?: number;
   salaryModifier?: number;
   maxLevel?: number;
 }
@@ -103,6 +104,13 @@ export interface ConstructionJob {
   scrapValueLoss?: number;
 }
 
+export interface ReservedProductionInput {
+  itemId: ResourceId;
+  quality: number;
+  qty: number;
+  unitCost: number;
+}
+
 export interface ProductionOrder {
   recipeId: string;
   outputId: ResourceId;
@@ -116,6 +124,11 @@ export interface ProductionOrder {
   batchLevel?: number;
   targetUnits?: number;
   isUnitScaled?: boolean;
+  slotId?: string;
+  source?: 'daily_plan' | 'dm_override';
+  status?: 'active' | 'committed' | 'tentative';
+  buyMissingInputs?: boolean;
+  reservedInputs?: ReservedProductionInput[];
 }
 
 export interface RetailOrder {
@@ -142,6 +155,8 @@ export interface SalesOfficeState {
   searchHoursElapsed: number;
   searchHoursTotal: number;
   orders: SalesOfficeOrder[];
+  searchWageCostPerHr?: number;
+  searchWagesPaid?: number;
 }
 
 export interface RestaurantMenuConfig {
@@ -153,6 +168,13 @@ export interface RestaurantMenuConfig {
   autoRenew: boolean;
 }
 
+export interface RestaurantConsumedLot {
+  itemId: ResourceId;
+  quality: number;
+  qty: number;
+  unitCost: number;
+}
+
 export interface RestaurantState {
   style: 'economy' | 'luxury';
   rating: number; // starts at 0
@@ -162,6 +184,7 @@ export interface RestaurantState {
   expectedRevenue: number;
   lastOccupancyPct: number;
   menu: RestaurantMenuConfig;
+  consumedLots?: RestaurantConsumedLot[];
   reconstructingTo?: 'economy' | 'luxury' | null;
   reconstructHoursElapsed?: number;
   reconstructHoursTotal?: number;
@@ -181,6 +204,9 @@ export interface PlotState {
   level: number;
   hasRobots?: boolean;
   robotsInstalled?: boolean;
+  robotsCount?: number;
+  robotsQuality?: number;
+  robotInstall?: { endsAt: number; totalMs: number; count: number; quality: number } | null;
   abundance?: number | null; // 0.10..1.00 for Mine/Quarry/Oil Rig
   construction?: ConstructionJob | null;
   production: ProductionOrder | null;
@@ -190,6 +216,13 @@ export interface PlotState {
   restaurant?: RestaurantState | null;
   recreation?: RecreationState | null;
   seasonalLockedLevel?: number | null;
+  inAuction?: boolean;
+  recentOutputs?: Array<{
+    itemId: ResourceId;
+    qty: number;
+    quality: number;
+    totalHours: number;
+  }>;
 }
 
 export interface InventoryLot {
@@ -207,6 +240,8 @@ export interface OrderBookLevel {
   qty: number;
   seller?: string;
   quality?: number;
+  createdTotalHours?: number;
+  seq?: number;
 }
 
 export interface QualityOrderBook {
@@ -274,6 +309,8 @@ export interface B2BContract {
   isOutgoing: boolean;
   transportReserved?: number;
   transportUnitCostBasis?: number;
+  escrowedQty?: number;
+  escrowedUnitCost?: number;
 }
 
 export interface ActiveResearch {
@@ -311,6 +348,7 @@ export interface Executive {
   strikeDays?: number;
   isApprentice?: boolean;
   apprenticeRole?: ExecutiveRole | null;
+  trainingTimestamps?: number[]; // days when training completed (42d poach reimbursement window)
 }
 
 export interface ExchangeOrder {
@@ -403,6 +441,11 @@ export interface TransactionEntry {
   balanceAfterUsd: number;
   itemId?: ResourceId;
   qty?: number;
+  quality?: number;
+  unitPrice?: number;
+  buildingType?: BuildingType;
+  buildingName?: string;
+  buildingLevel?: number;
 }
 
 export interface DailyStatementSnapshot {
@@ -468,6 +511,10 @@ export interface RepositionQueueItem {
   addedDay?: number;
   acquiredDay?: number;
   source: string;
+  hasRobots?: boolean;
+  robotsInstalled?: boolean;
+  robotsCount?: number;
+  robotsQuality?: number;
 }
 
 export interface ContractTemplate {
@@ -633,6 +680,13 @@ export interface GameSettings {
     standingOrdersAutoRenew: boolean;
     restockSourcePriority: RestockSourcePriority;
     accountingDiffDefaultMode: AccountingDiffMode;
+    allowLegacyQualityResearch?: boolean;
+    allowResearchAutoBuy?: boolean;
+    allowProductionQueue?: boolean;
+    allowRobotToggle?: boolean;
+    allowBondSecondaryResale?: boolean;
+    classicNoStandardUpkeep?: boolean;
+    restaurantFoodSpoilage?: boolean;
   };
   timeline: {
     recordingEnabled: boolean;
@@ -651,6 +705,7 @@ export interface GameSettings {
     smartAlertsEnabled?: boolean;
     smartAlertSound?: boolean;
     accountingDiffDefaultMode?: AccountingDiffMode;
+    mobileMode?: boolean;
   };
   sim: {
     defaultPriceSource: SimCalcPriceSource;
@@ -700,6 +755,7 @@ export interface GovernmentOrder {
   bonusPctOverSpot: number;
   deadlineTotalHours: number;
   status: 'open' | 'fulfilled' | 'expired';
+  playerCommitted?: boolean;
 }
 
 export interface BondMarketListing {
@@ -731,6 +787,20 @@ export interface AiMessageEffect {
   actionsTaken: string[];
 }
 
+export interface AiMessageInsight {
+  modelUsed?: string;
+  thinkingLevel?: string;
+  event?: string;
+  timestampMs: number;
+  thoughts?: string;
+  bomRows?: unknown[];
+  upgRows?: unknown[];
+  expRows?: unknown[];
+  optionsConsidered?: string[];
+  reasoningSummary?: string;
+  toolCalls?: Array<{ name: string; ok: boolean; summary: string }>;
+}
+
 export interface PartnerMessage {
   id: string;
   partnerId: string;
@@ -741,6 +811,7 @@ export interface PartnerMessage {
   channel?: 'general' | 'trade' | 'help' | 'dms';
   authorName?: string;
   effects?: AiMessageEffect;
+  insight?: AiMessageInsight;
 }
 
 export interface PlayerChatMessage {
@@ -767,6 +838,7 @@ export interface AccountingLedger {
   rdExpense: number;
   cogs: number;
   recruitingFees: number;
+  trainingExpense?: number;
 }
 
 export interface NewsEntry {
@@ -807,7 +879,8 @@ export type TabId =
   | 'profile'
   | 'chat'
   | 'settings'
-  | 'ai_lab';
+  | 'ai_lab'
+  | 'exchange_lab';
 
 export type HqSubTab =
   | 'overview'
@@ -908,6 +981,8 @@ export interface GameState {
   aiSettings?: import('./ai/types').AiSettings;
   aiContracts?: import('./ai/types').AiPeerContract[];
   aiPeerMessages?: import('./ai/types').AiPeerMessage[];
+  roster200Seed?: number;
+  roster200Overrides?: Record<string, import('./ai/roster200').Roster200Override>;
   aiLabSave?: unknown;
   contractTemplates?: ContractTemplate[];
   pendingOfflineSummary?: OfflineSummary | null;
@@ -935,6 +1010,27 @@ export interface GameState {
   prodXpAccumHours?: number;
   rdXpAccumHours?: number;
   evaScore?: number;
+  // v6 Audit Parity Fields (all optional-safe on hydrate)
+  prodSpeedLevels?: number;
+  salesSpeedLevels?: number;
+  pendingSpeedChoices?: number;
+  tutorialFinishedAwarded?: boolean;
+  similarAuctionUnlocks?: Record<string, number>; // buildingType -> expiry totalHours
+  pendingPoachOffers?: Array<{
+    id: string;
+    targetCompanyId: string;
+    execRole: ExecutiveRole;
+    execName: string;
+    execSkill: number;
+    execAge: number;
+    currentSalary: number;
+    offeredSalary: number;
+    reimburseFee: number;
+    createdTotalHours: number;
+    expiresTotalHours: number;
+  }>;
+  lastRestaurantSpoilageHours?: number;
+  aiRetailUnitsSoldToday?: number;
 }
 
 export interface GameHandle {
