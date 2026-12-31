@@ -3335,8 +3335,7 @@
     html[data-mobile-mode="true"] textarea {
       font-family: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
-    html[data-mobile-mode="true"] .floating-go-map,
-    html[data-mobile-mode="true"] .mob-tb-avatar {
+    html[data-mobile-mode="true"] .floating-go-map {
       display: none !important;
     }
     html[data-mobile-mode="true"] #app {
@@ -4466,10 +4465,13 @@
       padding-bottom: calc(16px + env(safe-area-inset-bottom));
     }
     html[data-mobile-mode="true"] .mob-subnav-bar {
-      flex: 0 0 40px;
+      flex: 0 0 42px;
       display: grid;
-      background: #e4e7e9;
-      border-top: 1px solid rgba(0,0,0,0.08);
+      background: #eaecee;
+      border-top: 1px solid rgba(0,0,0,0.09);
+    }
+    html[data-mobile-mode="true"] .mob-subnav-3 {
+      grid-template-columns: repeat(3, 1fr);
     }
     html[data-mobile-mode="true"] .mob-subnav-5 {
       grid-template-columns: repeat(5, 1fr);
@@ -4492,10 +4494,18 @@
       width: 20px;
       height: 20px;
     }
+    html[data-mobile-mode="true"] .mob-subnav-btn .mob-ui-ico-subnav {
+      opacity: 0.55;
+      transition: opacity 0.12s ease;
+    }
     html[data-mobile-mode="true"] .mob-subnav-btn.active {
-      background: #f6f8f9;
+      background: #ffffff;
       color: #1f2326;
-      clip-path: polygon(0 0, 100% 0, 90% 100%, 10% 100%);
+      clip-path: polygon(4% 0, 96% 0, 88% 100%, 12% 100%);
+      box-shadow: 0 -1px 0 rgba(0,0,0,0.06);
+    }
+    html[data-mobile-mode="true"] .mob-subnav-btn.active .mob-ui-ico-subnav {
+      opacity: 0.96;
     }
 
     /* Mobile Exchange Ticker Bar (Compact) */
@@ -6172,6 +6182,725 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    /* === MOBILE UI ICON SYSTEM (Monochrome #262C34 transparent PNGs) === */
+    .mob-ui-ico {
+      display: inline-block;
+      width: 18px;
+      height: 18px;
+      object-fit: contain;
+      vertical-align: middle;
+      flex-shrink: 0;
+      user-select: none;
+      pointer-events: none;
+    }
+    .mob-ui-ico-inv {
+      filter: brightness(0) invert(1);
+    }
+    .mob-ui-ico-muted {
+      opacity: 0.56;
+    }
+    .mob-ui-ico-lg { width: 22px; height: 22px; }
+    .mob-ui-ico-tb { width: 15px; height: 15px; filter: brightness(0) invert(1); opacity: 0.92; }
+    .mob-ui-ico-bell { width: 16px; height: 16px; }
+    .mob-ui-ico-boost-star { width: 11px; height: 11px; opacity: 0.9; }
+    .mob-ui-ico-nav { width: 22px; height: 22px; filter: brightness(0) invert(0.84); }
+    html[data-mobile-mode="true"] .mob-nav-tab.active .mob-ui-ico-nav {
+      filter: brightness(0) invert(1);
+    }
+    .mob-ui-ico-drawer { width: 19px; height: 19px; opacity: 0.72; }
+    .mob-ui-ico-subnav { width: 20px; height: 20px; }
+    .mob-ui-ico-sq { width: 20px; height: 20px; }
+    .mob-ui-ico-btn { width: 16px; height: 16px; }
+    .mob-ui-ico-sm { width: 15px; height: 15px; }
+    .mob-ui-ico-xs { width: 13px; height: 13px; }
+    .mob-ui-ico-fab { width: 24px; height: 24px; filter: brightness(0) invert(1); }
+    .mob-ui-ico-swap { width: 16px; height: 16px; opacity: 0.85; }
+    .mob-ui-ico-blue-sm {
+      width: 14px;
+      height: 14px;
+      filter: brightness(0) saturate(100%) invert(39%) sepia(69%) saturate(713%) hue-rotate(174deg) brightness(94%) contrast(92%);
+    }
+    .mob-ui-ico-amber {
+      width: 16px;
+      height: 16px;
+      opacity: 0.6;
+    }
+    .mob-ui-ico-amber-fill {
+      width: 16px;
+      height: 16px;
+      filter: brightness(0) saturate(100%) invert(68%) sepia(83%) saturate(850%) hue-rotate(355deg) brightness(98%) contrast(96%);
+    }
+    .mob-ui-ico-chev {
+      width: 13px;
+      height: 13px;
+      opacity: 0.65;
+      transition: transform 0.14s ease;
+    }
+    .mob-ui-ico-chev.rot90 {
+      transform: rotate(90deg);
+    }
+    .mob-ui-ico-ach-ok {
+      width: 24px;
+      height: 24px;
+      filter: brightness(0) saturate(100%) invert(54%) sepia(47%) saturate(663%) hue-rotate(61deg) brightness(95%) contrast(90%);
+    }
+    .mob-ui-ico-ach-star {
+      width: 12px;
+      height: 12px;
+      filter: brightness(0) saturate(100%) invert(50%) sepia(74%) saturate(862%) hue-rotate(183deg) brightness(94%) contrast(94%);
+    }
+
+    /* Mobile Topbar Tutorial Variant (Image 1) */
+    html[data-mobile-mode="true"] .mob-tb-tutorial {
+      justify-content: space-between;
+    }
+    .mob-tb-fin-tut {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+    .mob-tb-fin-tut .mob-tb-cash {
+      width: auto;
+      min-width: 78px;
+      height: 20px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+    .mob-tb-tut-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 20px;
+      padding: 0 10px;
+      border-radius: 10px;
+      background: #6c4ea8;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    /* Chat Bottom-Nav Red Unread Badge (Images 42-46) */
+    .mob-nav-ico-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mob-nav-badge {
+      position: absolute;
+      top: -4px;
+      right: -8px;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      border-radius: 999px;
+      background: #e53935;
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 16px;
+      text-align: center;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.35);
+    }
+
+    /* Mobile Tutorial Drawer Height (Image 2) */
+    html[data-mobile-mode="true"] .mob-drawer-tut {
+      max-height: 64dvh;
+      height: auto;
+      border-bottom-right-radius: 12px;
+    }
+
+    /* Mobile Map Tutorial Banner & CTA (Image 1) */
+    .mob-tut-banner {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      z-index: 12;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid rgba(0, 0, 0, 0.14);
+      border-radius: 8px;
+      padding: 6px 10px;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+      cursor: pointer;
+    }
+    .mob-tut-pa {
+      flex: 0 0 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      overflow: hidden;
+      background: #dce7ef;
+      border: 2px solid #8fa9bc;
+    }
+    .mob-tut-copy {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-size: 13px;
+      font-weight: 700;
+      color: #1f2428;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mob-tut-item-ico {
+      width: 28px;
+      height: 28px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+    .mob-tut-exchange-cta {
+      position: absolute;
+      bottom: 14px;
+      right: 72px;
+      z-index: 12;
+      border: none;
+      border-radius: 18px;
+      background: #2f7bb5;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 9px 14px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    /* Mobile Warehouse Accordion, Warning Line, Help Icon & PA Card */
+    .mob-acc-toggle {
+      width: 100%;
+      border: none;
+      cursor: pointer;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .mob-acc-hdr-l {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mob-warn-line {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .mob-cfg-help-btn,
+    .mob-mkt-help-ico-btn {
+      border: none;
+      background: transparent;
+      padding: 2px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .mob-pa-card {
+      background: #ffffff;
+      border: 1px solid #d5dade;
+      border-radius: 4px;
+      margin-bottom: 10px;
+      overflow: hidden;
+    }
+    .mob-pa-body {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+    }
+    .mob-pa-msg {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border: none;
+      background: #f3f5f7;
+      border-radius: 6px;
+      padding: 9px 12px;
+      font-size: 13px;
+      color: #464e56;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    /* === MOBILE ACHIEVEMENTS (Images 28-32) === */
+    html[data-mobile-mode="true"] .mob-ach-scroll {
+      background: #eaecee;
+      padding: 0 0 18px;
+    }
+    .mob-ach-header {
+      background: #bfc4c6;
+      color: #202428;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .mob-ach-hdr-count {
+      font-size: 12px;
+      font-weight: 700;
+      color: #3c4248;
+      font-variant-numeric: tabular-nums;
+    }
+    .mob-ach-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 8px;
+    }
+    .mob-ach-card {
+      background: #ffffff;
+      border: 1px solid #d2d6d9;
+      border-radius: 3px;
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    }
+    .mob-ach-card-main {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .mob-ach-left {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .mob-ach-cat-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mob-ach-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #545b62;
+    }
+    .mob-ach-stars {
+      display: inline-flex;
+      gap: 1px;
+      font-size: 13px;
+      line-height: 1;
+    }
+    .mob-ach-star { color: #cfd5da; }
+    .mob-ach-star.on { color: #f5a623; }
+    .mob-ach-desc {
+      font-size: 14px;
+      font-weight: 700;
+      color: #1f2428;
+      margin-top: 2px;
+      line-height: 1.28;
+    }
+    .mob-ach-right {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mob-ach-reward-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+    .mob-ach-reward-amt {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #2e7bb5;
+      font-variant-numeric: tabular-nums;
+    }
+    .mob-ach-bar-wrap {
+      position: relative;
+      height: 18px;
+      border-radius: 3px;
+      background: #e1e5e8;
+      overflow: hidden;
+    }
+    .mob-ach-bar-fill {
+      height: 100%;
+      background-color: #f5a623;
+      background-image: repeating-linear-gradient(
+        -45deg,
+        rgba(255, 255, 255, 0.25) 0,
+        rgba(255, 255, 255, 0.25) 8px,
+        transparent 8px,
+        transparent 16px
+      );
+      transition: width 0.2s ease;
+    }
+    .mob-ach-bar-fill.done {
+      background-color: #70b044;
+    }
+    .mob-ach-bar-txt {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: #1f2428;
+      font-variant-numeric: tabular-nums;
+      text-shadow: 0 0 2px rgba(255, 255, 255, 0.7);
+    }
+    .mob-ach-foot {
+      display: flex;
+      justify-content: flex-end;
+    }
+    .mob-ach-display-btn {
+      border: none;
+      background: transparent;
+      color: #2e7bb5;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 2px 4px;
+    }
+    .mob-ach-display-btn.active {
+      color: #4d8a2d;
+    }
+
+    /* === MOBILE ENCYCLOPEDIA (Images 33-39) === */
+    html[data-mobile-mode="true"] .mob-enc-shell {
+      background: #eaecee;
+    }
+    .mob-enc-header {
+      flex: 0 0 auto;
+      background: #bfc4c6;
+      color: #1f2428;
+      height: 36px;
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mob-enc-hdr-back {
+      border: none;
+      background: transparent;
+      padding: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .mob-enc-hdr-title {
+      font-size: 13.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mob-enc-search-bar {
+      flex: 0 0 auto;
+      padding: 6px 8px;
+      background: #dcdfe2;
+      border-bottom: 1px solid #c6cbd0;
+    }
+    .mob-enc-search-input {
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid #c2c8ce;
+      border-radius: 3px;
+      background: #ffffff;
+      color: #1f2428;
+      font-size: 13px;
+      padding: 7px 10px;
+    }
+    .mob-enc-body {
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 8px;
+      display: block !important;
+      background: #eaecee;
+    }
+    .mob-enc-group {
+      margin-bottom: 12px;
+    }
+    .mob-enc-cat-title {
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #2f353b;
+      margin: 4px 2px 6px;
+    }
+    .mob-enc-res-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .mob-enc-res-card {
+      border: 1px solid #cfd4d8;
+      border-radius: 3px;
+      background: #dce1e5;
+      padding: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+    }
+    .mob-enc-res-img {
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+    }
+    .mob-enc-res-img img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
+    .mob-enc-res-lbl {
+      background: #ffffff;
+      color: #202428;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 3px 3px;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border-top: 1px solid #e1e5e8;
+    }
+    .mob-enc-bldg-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .mob-enc-bldg-card {
+      position: relative;
+      height: 92px;
+      border: 1px solid #c6ccd1;
+      border-radius: 3px;
+      background: linear-gradient(180deg, #b8ced4 0%, #8eb0b8 100%);
+      padding: 4px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .mob-enc-bldg-card img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
+    .mob-enc-bldg-pill {
+      position: absolute;
+      left: 3px;
+      bottom: 3px;
+      max-width: calc(100% - 6px);
+      background: rgba(255, 255, 255, 0.92);
+      color: #1f2428;
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 2px 5px;
+      border-radius: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mob-enc-misc-menu {
+      display: flex;
+      flex-direction: column;
+      background: #ffffff;
+      border: 1px solid #d1d6da;
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .mob-enc-misc-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 14px;
+      border: none;
+      border-bottom: 1px solid #e6eaed;
+      background: #ffffff;
+      color: #262c34;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-align: left;
+      cursor: pointer;
+    }
+    .mob-enc-misc-row:last-child { border-bottom: none; }
+    .mob-enc-misc-row:active { background: #f0f3f5; }
+    .mob-enc-subwrap {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .mob-enc-subtop {
+      display: flex;
+      align-items: center;
+    }
+    .mob-enc-back-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid #b9c0c6;
+      background: #ffffff;
+      color: #1f2428;
+      border-radius: 4px;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    .mob-enc-note {
+      background: #ffffff;
+      border: 1px solid #d1d6da;
+      border-radius: 3px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: #363d44;
+      line-height: 1.38;
+    }
+    .mob-enc-tbl-wrap {
+      overflow-x: auto;
+      background: #ffffff;
+      border: 1px solid #d1d6da;
+      border-radius: 3px;
+    }
+    .mob-enc-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    .mob-enc-tbl th {
+      background: #dcdfe2;
+      color: #262c34;
+      font-weight: 700;
+      text-align: left;
+      padding: 6px 7px;
+      border-bottom: 1px solid #c2c8ce;
+      white-space: nowrap;
+    }
+    .mob-enc-tbl td {
+      padding: 6px 7px;
+      border-bottom: 1px solid #eceff1;
+      color: #1f2428;
+    }
+    .mob-enc-tbl tr.mob-enc-row-cur td {
+      background: #c96d12;
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .mob-enc-unlock-cell {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .mob-enc-info-card {
+      background: #ffffff;
+      border: 1px solid #d1d6da;
+      border-radius: 3px;
+      padding: 9px 11px;
+    }
+    .mob-enc-info-card.active {
+      border-color: #62b144;
+      background: #f5fbf2;
+    }
+    .mob-enc-info-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+    }
+    .mob-enc-info-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #1f2428;
+    }
+    .mob-enc-info-sub {
+      font-size: 12px;
+      color: #4f575f;
+      margin-top: 2px;
+    }
+
+    /* Mobile Community / Notes Modals */
+    .mob-comm-dialog {
+      max-width: 92vw;
+      width: 360px;
+    }
+    .mob-comm-body {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .mob-comm-sub {
+      font-size: 12.5px;
+      color: var(--text-1);
+      line-height: 1.4;
+    }
+    .mob-comm-card {
+      border: 1px solid var(--border);
+      background: var(--well-bg);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .mob-comm-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mob-comm-code-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .mob-comm-code {
+      flex: 1 1 auto;
+      background: var(--well-bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 7px 10px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .mob-comm-input {
+      flex: 1 1 auto;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+    .mob-notes-area {
+      width: 100%;
+      min-height: 160px;
+      box-sizing: border-box;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 10px;
+      font-size: 13.5px;
+      line-height: 1.45;
+      resize: vertical;
+    }
+    .mob-comm-hint {
+      font-size: 11px;
+      color: var(--text-2);
     }
 
     /* Stage-1 200-Company Room Router diagnostic card (desktop & mobile) */

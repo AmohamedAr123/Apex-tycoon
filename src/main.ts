@@ -829,8 +829,16 @@ document.addEventListener('click', (e) => {
     }
     case 'mob-open-levels-guide': {
       draft.viewingCompanyId = null;
-      state.selectedTab = 'library';
-      draft.librarySelectedGuide = 'index';
+      if (isMobileMode(state)) {
+        state.selectedTab = 'encyclopedia';
+        draft.encMode = 'misc';
+        draft.encMiscView = 'levels';
+        draft.encSelectedType = null;
+        draft.encSelectedId = null;
+      } else {
+        state.selectedTab = 'library';
+        draft.librarySelectedGuide = 'index';
+      }
       draft.drawerOpen = false;
       playSfx('click');
       break;
@@ -838,6 +846,92 @@ document.addEventListener('click', (e) => {
     case 'mob-wh-sub': {
       draft.mobileWarehouseSubTab = (target.dataset.sub as UiDraft['mobileWarehouseSubTab'] | undefined) ?? 'total';
       playSfx('click');
+      break;
+    }
+    case 'mob-wh-toggle-cat': {
+      const cat = target.dataset.cat ?? '';
+      if (cat) {
+        draft.whCollapsedCats[cat] = !draft.whCollapsedCats[cat];
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-hq-bond-sold-sort': {
+      draft.hqBondsSoldSort = target.dataset.sort === 'interest' ? 'interest' : 'time';
+      playSfx('click');
+      break;
+    }
+    case 'mob-hq-bond-owned-sort': {
+      draft.hqBondsOwnedSort = target.dataset.sort === 'value' ? 'value' : 'rating';
+      playSfx('click');
+      break;
+    }
+    case 'mob-open-exch-bonds': {
+      draft.viewingCompanyId = null;
+      state.selectedTab = 'market';
+      draft.mobileMarketSubTab = 'bonds';
+      draft.mobileMarketItemOpen = false;
+      playSfx('click');
+      break;
+    }
+    case 'mob-ach-display': {
+      const key = target.dataset.key ?? '';
+      if (key) {
+        draft.displayedAchievementKey = draft.displayedAchievementKey === key ? null : key;
+        try {
+          if (draft.displayedAchievementKey) {
+            localStorage.setItem('apex_disp_ach_v1', draft.displayedAchievementKey);
+          } else {
+            localStorage.removeItem('apex_disp_ach_v1');
+          }
+        } catch {
+          // ignore storage errors
+        }
+        playSfx('click');
+      }
+      break;
+    }
+    case 'enc-misc-open': {
+      const v = target.dataset.view as UiDraft['encMiscView'] | undefined;
+      if (v) {
+        draft.encMode = 'misc';
+        draft.encMiscView = v;
+        draft.encSelectedType = null;
+        draft.encSelectedId = null;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'enc-misc-back': {
+      draft.encMiscView = 'menu';
+      playSfx('click');
+      break;
+    }
+    case 'mob-community-modal': {
+      const kind = target.dataset.kind as UiDraft['mobCommunityModal'] | undefined;
+      if (kind) {
+        draft.drawerOpen = false;
+        draft.modal = null;
+        draft.mobCommunityModal = kind;
+        playSfx('click');
+      }
+      break;
+    }
+    case 'mob-community-close': {
+      draft.mobCommunityModal = null;
+      playSfx('click');
+      break;
+    }
+    case 'mob-redeem-submit': {
+      const inp = document.getElementById('mob-redeem-input') as HTMLInputElement | null;
+      const code = (inp?.value ?? '').trim().toUpperCase();
+      if (!code) {
+        pushToast('Please enter a code first.', 'warn');
+        playSfx('error');
+      } else {
+        pushToast(`Code "${code}" is not active or has already been redeemed.`, 'info');
+        playSfx('click');
+      }
       break;
     }
     case 'mob-ctr-sort': {
@@ -2109,7 +2203,17 @@ document.addEventListener('click', (e) => {
     }
     case 'enc-mode': {
       const m = target.dataset.mode;
-      draft.encMode = m === 'buildings' ? 'buildings' : m === 'companies' ? 'companies' : 'items';
+      draft.encMode =
+        m === 'buildings'
+          ? 'buildings'
+          : m === 'companies'
+            ? 'companies'
+            : m === 'misc'
+              ? 'misc'
+              : 'items';
+      if (draft.encMode === 'misc') {
+        draft.encMiscView = 'menu';
+      }
       draft.encSelectedType = null;
       draft.encSelectedId = null;
       draft.rosterSelectedCompanyId = null;
@@ -3389,6 +3493,15 @@ document.addEventListener('input', (e) => {
   if (di === 'mobileMarketQty') {
     draft.mobileMarketQty = el.value;
     updateMobileMarketQtyUi();
+    return;
+  }
+  if (di === 'mobScratchpadText') {
+    draft.mobScratchpadText = el.value;
+    try {
+      localStorage.setItem('apex_mob_notes_v1', el.value);
+    } catch {
+      // ignore storage errors
+    }
     return;
   }
   if (di === 'prodSmartInput' || di === 'encSearch' || di === 'rosterSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft' || di === 'timeSkipInput' || di === 'marketSearch') {

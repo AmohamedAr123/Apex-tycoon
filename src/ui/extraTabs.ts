@@ -18,6 +18,7 @@ import {
 import type { RoomRouteDiagnostic } from '../ai/roomRouter';
 import type { GameState } from '../types';
 import { renderAiInsightHtml, renderAiLoadingCardHtml, renderDailyQueueTimelineHtml } from './aiLab';
+import { isMobileMode, uiIcon } from './mobile';
 import type { UiDraft } from './render';
 
 function esc(v: string): string {
@@ -145,9 +146,65 @@ export function renderHqStatementsSubTab(s: GameState): string {
   `;
 }
 
-export function renderHqAchievementsSubTab(s: GameState): string {
+export function renderHqAchievementsSubTab(s: GameState, draft?: UiDraft): string {
   const unlockedCount = ACHIEVEMENT_DEFS.filter((d) => Boolean(s.achievements?.[d.key])).length;
   const pct = Math.round((unlockedCount / ACHIEVEMENT_DEFS.length) * 100);
+  const mob = isMobileMode(s);
+  const displayedKey = draft?.displayedAchievementKey ?? null;
+
+  if (mob) {
+    const billSvg = `<svg viewBox="0 0 28 20" width="26" height="19" aria-hidden="true"><rect x="2" y="5" width="24" height="13" rx="2" fill="#4e8f35" stroke="#2d5a1c" stroke-width="1"/><rect x="1" y="2" width="24" height="13" rx="2" fill="#6ab547" stroke="#2d5a1c" stroke-width="1"/><circle cx="13" cy="8.5" r="3" fill="#4e8f35"/><path d="M4 5h2M20 12h2" stroke="#d9f2c7" stroke-width="1.2"/></svg>`;
+    return `
+      <div class="mob-ach-header">
+        <span>Achievements</span>
+        <span class="mob-ach-hdr-count">${unlockedCount}/${ACHIEVEMENT_DEFS.length}</span>
+      </div>
+      <div class="mob-ach-list">
+        ${ACHIEVEMENT_DEFS.map((def) => {
+          const prog = getAchievementProgress(s, def.key);
+          const barPct = prog.unlocked ? 100 : Math.min(100, Math.round((prog.current / Math.max(1, prog.target)) * 100));
+          const starsFilled = prog.unlocked ? 5 : Math.min(4, Math.floor((barPct / 100) * 5));
+          const starsHtml = Array.from({ length: 5 }, (_, idx) => `<span class="mob-ach-star ${idx < starsFilled ? 'on' : ''}">★</span>`).join('');
+          const isDisplayed = displayedKey === def.key;
+          return `
+            <div class="mob-ach-card ${prog.unlocked ? 'unlocked' : ''}">
+              <div class="mob-ach-card-main">
+                <div class="mob-ach-left">
+                  <div class="mob-ach-cat-row">
+                    <span class="mob-ach-title">${esc(def.title)}</span>
+                    <span class="mob-ach-stars" aria-label="${starsFilled} of 5 stars">${starsHtml}</span>
+                  </div>
+                  <div class="mob-ach-desc">${esc(def.description)}</div>
+                </div>
+                <div class="mob-ach-right">
+                  ${
+                    prog.unlocked
+                      ? `<div class="mob-ach-done-ico">${uiIcon('util_check_circle', 'mob-ui-ico-ach-ok', 'Completed')}</div>`
+                      : `<div class="mob-ach-reward-stack">
+                           ${billSvg}
+                           <div class="mob-ach-reward-amt">${uiIcon('star_outline', 'mob-ui-ico-ach-star')} ${def.boostReward}</div>
+                         </div>`
+                  }
+                </div>
+              </div>
+              <div class="mob-ach-bar-wrap">
+                <div class="mob-ach-bar-fill ${prog.unlocked ? 'done' : ''}" style="width:${Math.max(prog.unlocked ? 100 : 2, barPct)}%;"></div>
+                <div class="mob-ach-bar-txt">${prog.current.toLocaleString()} out of ${prog.target.toLocaleString()}</div>
+              </div>
+              ${
+                prog.unlocked
+                  ? `<div class="mob-ach-foot">
+                       <button class="mob-ach-display-btn ${isDisplayed ? 'active' : ''}" data-action="mob-ach-display" data-key="${esc(def.key)}">${isDisplayed ? 'Displayed on profile ✓' : 'Put on display'}</button>
+                     </div>`
+                  : ''
+              }
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap;">
       <div>

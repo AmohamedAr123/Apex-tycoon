@@ -71,12 +71,14 @@ import {
 import { renderSettingsTab } from './settingsTab';
 import {
   isMobileMode,
+  isMobileTutorialActive,
   renderMobileBuildingInspectorHtml,
   renderMobileConstructionModalHtml,
   renderMobileDrawerHtml,
   renderMobileMapTabShell,
   renderMobileNavbarHtml,
   renderMobileTopbarHtml,
+  uiIcon,
   updateMobileInspectorBarsInPlace,
 } from './mobile';
 import {
@@ -205,7 +207,18 @@ export interface UiDraft {
   marketQty: number;
   rdCategory: string;
   rdSearch: string;
-  encMode: 'items' | 'buildings' | 'companies';
+  encMode: 'items' | 'buildings' | 'companies' | 'misc';
+  encMiscView:
+    | 'menu'
+    | 'levels'
+    | 'ratings'
+    | 'ranking_cv'
+    | 'ranking_eva'
+    | 'events'
+    | 'seasons'
+    | 'certificates'
+    | 'collectors'
+    | 'supporters';
   encSearch: string;
   encCategory: string;
   rosterSearch: string;
@@ -300,6 +313,12 @@ export interface UiDraft {
   mobAuctionFilterType: string;
   mobAuctionBookmarks: string[];
   mobAuctionBidOpenId: string | null;
+  whCollapsedCats: Record<string, boolean>;
+  hqBondsSoldSort: 'time' | 'interest';
+  hqBondsOwnedSort: 'rating' | 'value';
+  displayedAchievementKey: string | null;
+  mobCommunityModal: null | 'notes' | 'creators' | 'skins' | 'referral' | 'redeem';
+  mobScratchpadText: string;
 }
 
 export function createInitialDraft(): UiDraft {
@@ -332,6 +351,7 @@ export function createInitialDraft(): UiDraft {
     rdCategory: 'all',
     rdSearch: '',
     encMode: 'items',
+    encMiscView: 'menu',
     encSearch: '',
     encCategory: 'all',
     rosterSearch: '',
@@ -434,6 +454,24 @@ export function createInitialDraft(): UiDraft {
       }
     })(),
     mobAuctionBidOpenId: null,
+    whCollapsedCats: {},
+    hqBondsSoldSort: 'time',
+    hqBondsOwnedSort: 'rating',
+    displayedAchievementKey: (() => {
+      try {
+        return typeof localStorage !== 'undefined' ? localStorage.getItem('apex_disp_ach_v1') : null;
+      } catch {
+        return null;
+      }
+    })(),
+    mobCommunityModal: null,
+    mobScratchpadText: (() => {
+      try {
+        return typeof localStorage !== 'undefined' ? (localStorage.getItem('apex_mob_notes_v1') ?? '') : '';
+      } catch {
+        return '';
+      }
+    })(),
   };
 }
 
@@ -781,7 +819,8 @@ export function renderTopbar(
   const unreadNews = Math.max(0, s.newsFeed.length - s.notificationsRead);
   const isDev = Boolean(s.devMode);
   const mob = isMobileMode(s);
-  const structKey = `${mob ? 'M' : 'D'}:${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.economyPhase}:${s.theme}:${s.playerLevel}:${s.companyName}:${unreadNews > 0 ? 1 : 0}:${isDev ? 1 : 0}:${s.companyLogoIcon ?? ''}`;
+  const mobTut = mob && isMobileTutorialActive(s) ? 1 : 0;
+  const structKey = `${mob ? 'M' : 'D'}:${mobTut}:${muted ? 1 : 0}:${musicMuted ? 1 : 0}:${s.economyPhase}:${s.theme}:${s.playerLevel}:${s.companyName}:${unreadNews > 0 ? 1 : 0}:${isDev ? 1 : 0}:${s.companyLogoIcon ?? ''}`;
   if (lastTopbarKey === structKey && el.querySelector('#tb-cash')) {
     const cashEl = el.querySelector('#tb-cash');
     const boostEl = el.querySelector('#tb-boosts');
@@ -2565,7 +2604,7 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
   } else if (s.selectedHqSubTab === 'statements') {
     body = renderHqStatementsSubTab(s);
   } else if (s.selectedHqSubTab === 'achievements') {
-    body = renderHqAchievementsSubTab(s);
+    body = renderHqAchievementsSubTab(s, draft);
   } else if (s.selectedHqSubTab === 'bonds') {
     const cr = getCreditRating(s);
     const bv = getBuildingValue(s);
@@ -2691,11 +2730,16 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
     } else if (s.selectedHqSubTab === 'bonds') {
       mobBody = renderMobileHqBondsHtml(s, draft);
     }
+    const isFullMobView =
+      s.selectedHqSubTab === 'statements' ||
+      s.selectedHqSubTab === 'transactions' ||
+      s.selectedHqSubTab === 'bonds' ||
+      s.selectedHqSubTab === 'achievements';
     return `
       <div class="mob-page-shell">
         <div class="mob-page-body">
-          <div class="mob-sheet-scroll mob-hq-scroll">
-            ${s.selectedHqSubTab === 'statements' || s.selectedHqSubTab === 'transactions' || s.selectedHqSubTab === 'bonds' ? mobBody : `<div class="mob-hq-card">${mobBody}</div>`}
+          <div class="mob-sheet-scroll mob-hq-scroll ${s.selectedHqSubTab === 'achievements' ? 'mob-ach-scroll' : ''}">
+            ${isFullMobView ? mobBody : `<div class="mob-hq-card">${mobBody}</div>`}
           </div>
         </div>
         ${renderMobileHqSubNavHtml(s.selectedHqSubTab)}
@@ -3092,7 +3136,76 @@ function renderChatTab(s: GameState, draft: UiDraft): string {
 
 export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void {
   const m = draft.modal;
+  const mob = isMobileMode(s);
   if (!m) {
+    if (mob && draft.mobCommunityModal) {
+      const ck = `mob-comm:${draft.mobCommunityModal}:${s.theme}:${s.companyName}`;
+      if (ck === lastModalKey) return;
+      lastModalKey = ck;
+      el.classList.remove('hidden');
+      const kind = draft.mobCommunityModal;
+      const titleMap: Record<NonNullable<UiDraft['mobCommunityModal']>, string> = {
+        notes: 'Notes',
+        creators: 'Creators Club',
+        skins: 'Skin Shop',
+        referral: 'Referral Program',
+        redeem: 'Redeem Code',
+      };
+      let inner = '';
+      if (kind === 'notes') {
+        inner = `
+          <div class="mob-comm-sub">Personal scratchpad saved locally on this device.</div>
+          <textarea class="mob-notes-area" data-draft-input="mobScratchpadText" placeholder="Write price targets, contract plans, or building goals...">${String(draft.mobScratchpadText ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</textarea>
+          <div class="mob-comm-hint">Changes save automatically.</div>
+        `;
+      } else if (kind === 'creators') {
+        inner = `
+          <div class="mob-comm-sub">Share guides, balance sheets, and supply-chain builds with other Apex Supply Tycoon players.</div>
+          <div class="mob-comm-card">
+            <strong>Community Showcase</strong>
+            <div class="mob-comm-hint">Company: ${String(s.companyName).replace(/&/g, '&amp;').replace(/</g, '&lt;')} · Level ${s.playerLevel}</div>
+          </div>
+        `;
+      } else if (kind === 'skins') {
+        inner = `
+          <div class="mob-comm-sub">Switch your interface appearance theme.</div>
+          <div class="mob-comm-row">
+            <button class="btn ${s.theme === 'light' ? 'btn-primary' : ''}" data-action="set-theme" data-theme="light">Light Theme</button>
+            <button class="btn ${s.theme === 'dark' ? 'btn-primary' : ''}" data-action="set-theme" data-theme="dark">Dark Theme</button>
+          </div>
+        `;
+      } else if (kind === 'referral') {
+        const refCode = `APEX-${String(s.companyName || 'CO').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'TYCOON'}`;
+        inner = `
+          <div class="mob-comm-sub">Invite friends to Apex Supply Tycoon with your company code.</div>
+          <div class="mob-comm-code-row">
+            <code class="mob-comm-code">${refCode}</code>
+            <button class="btn btn-xs btn-primary" data-action="mob-copy-tx" data-copy-text="${refCode}">${uiIcon('util_copy', 'mob-ui-ico-xs mob-ui-ico-inv')} Copy</button>
+          </div>
+        `;
+      } else if (kind === 'redeem') {
+        inner = `
+          <div class="mob-comm-sub">Enter a promotional or event code below.</div>
+          <div class="mob-comm-code-row">
+            <input type="text" id="mob-redeem-input" class="mob-comm-input" placeholder="e.g. APEX2026" maxlength="24" />
+            <button class="btn btn-xs btn-primary" data-action="mob-redeem-submit">Redeem</button>
+          </div>
+        `;
+      }
+      el.innerHTML = `
+        <div class="modal-dialog mob-comm-dialog" role="dialog" aria-modal="true">
+          <div class="modal-header">
+            <strong>${titleMap[kind]}</strong>
+            <button class="btn btn-xs" data-action="mob-community-close" aria-label="Close">✕</button>
+          </div>
+          <div class="modal-body mob-comm-body">${inner}</div>
+          <div class="modal-footer">
+            <button class="btn btn-sm" data-action="mob-community-close">Done</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
     if (lastModalKey !== 'none') {
       el.classList.add('hidden');
       el.innerHTML = '';
@@ -3101,7 +3214,6 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
     return;
   }
 
-  const mob = isMobileMode(s);
   const key = `${mob ? 'M' : 'D'}:${m.kind}:${m.plotIndex}:${m.buildingType ?? ''}:${m.targetLevel ?? ''}:${m.partnerId ?? ''}:${draft.showAiLogInProfile ? 1 : 0}:${draft.auctionStartBid}:${draft.auctionDurationHrs}:${draft.aiServerConfigured ? 1 : 0}:${loadSlotRegistry().slots.length}:${Math.floor(s.cash)}:${Math.floor(getStockQty(s, 'reinforced_concrete'))}:${Math.floor(getStockQty(s, 'bricks'))}:${Math.floor(getStockQty(s, 'planks'))}:${Math.floor(getStockQty(s, 'construction_units'))}`;
   if (key === lastModalKey) return;
   lastModalKey = key;
@@ -3604,8 +3716,14 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
   const devFlag = s.devMode ? 1 : 0;
   const mob = isMobileMode(s) ? 'M' : 'D';
   switch (s.selectedTab) {
-    case 'warehouse':
-      return `${mob}:wh:${draft.mobileWarehouseSubTab}:${draft.mobileContractSort}:${s.contracts.length}:${s.contractHistory.length}:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whShowBlockedOnly ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}:${l.isBlocked ? 1 : 0}:${l.isLocked ? 1 : 0}:${l.displayOnProfile ? 1 : 0}`).join(',')}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 50)}`;
+    case 'warehouse': {
+      const whColKey = Object.entries(draft.whCollapsedCats ?? {})
+        .filter(([, v]) => v)
+        .map(([k]) => k)
+        .sort()
+        .join(',');
+      return `${mob}:wh:${draft.mobileWarehouseSubTab}:${draft.mobileContractSort}:${whColKey}:${s.contracts.length}:${s.contractHistory.length}:${draft.whCategory}:${draft.whSearch}:${draft.whShowAll ? 1 : 0}:${draft.whShowBlockedOnly ? 1 : 0}:${draft.whSelectedKey ?? ''}:${draft.whSellQty}:${draft.whSellPrice}:${s.inventory.map((l) => `${l.itemId}:${l.quality}:${Math.floor(l.qty)}:${l.isBlocked ? 1 : 0}:${l.isLocked ? 1 : 0}:${l.displayOnProfile ? 1 : 0}`).join(',')}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}:${Math.floor(s.cash / 50)}`;
+    }
     case 'market': {
       // IMPORTANT: exclude volatile prices and mobileMarketQty from structural key so scrolling/typing never teleports or drops focus!
       const aucKey = mob
@@ -3625,14 +3743,14 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
         .filter(([, v]) => v !== undefined)
         .map(([k, v]) => `${k}:${v ? 1 : 0}`)
         .join(',');
-      return `${mob}:hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${txExpKey}:${Math.floor(s.cash / 50)}:${s.day}:${draft.accountingDiffMode}:${draft.timelineScrubIdx}:${(s.timelineSnapshots ?? []).length}:${s.simBoostCashToday ?? 0}`;
+      return `${mob}:hq:${s.selectedHqSubTab}:${s.economyPhase}:${s.realm}:${s.theme}:${devFlag}:${s.playerLevel}:${Math.floor(s.playerXp)}:${totalPatents}:${s.activeResearch ? `${s.activeResearch.itemId}:${Math.floor(s.activeResearch.hoursElapsed)}` : 'none'}:${draft.rdCategory}:${draft.rdSearch}:${s.issuedBonds.length}:${s.purchasedBonds.length}:${(s.bondMarketListings ?? []).length}:${draft.hqBondsSoldSort}:${draft.hqBondsOwnedSort}:${draft.displayedAchievementKey ?? ''}:${draft.bondCustomPrincipal}:${draft.bondCustomRatePct}:${draft.bondCustomMaturityDays}:${draft.txFilterCategory}:${draft.txSearch}:${(s.transactions ?? []).length}:${(s.statementHistory ?? []).length}:${txExpKey}:${Math.floor(s.cash / 50)}:${s.day}:${draft.accountingDiffMode}:${draft.timelineScrubIdx}:${(s.timelineSnapshots ?? []).length}:${s.simBoostCashToday ?? 0}`;
     }
     case 'contracts':
       return `${mob}:ctr:${s.contracts.length}:${s.contracts.map((c) => c.id).join(',')}:${s.contractHistory.length}:${(s.contractTemplates ?? []).length}:${(s.standingOrders ?? []).map((o) => `${o.id}:${o.enabled ? 1 : 0}`).join(',')}:${draft.standingOrderQty}:${draft.standingOrderPrice}:${draft.contractPartner}:${draft.contractDirection}:${draft.contractItem}:${draft.contractQuality}:${draft.contractQty}:${draft.contractPrice}:${Math.floor(s.cash / 50)}`;
     case 'executives':
       return `${mob}:exec:${devFlag}:${s.execCompetingOffer ? s.execCompetingOffer.role : 'none'}:${s.extraStaffSlots}:${s.apprentices.map((a) => `${a.id}:${a.skill}:${a.trainingsUsed ?? 0}`).join(',')}:${Object.values(s.executives).map((e) => (e ? `${e.id}:${e.skill}:${e.trainingsUsed ?? 0}:${Math.floor(e.trainingHoursLeft ?? 0)}:${e.onStrike ? 1 : 0}` : '0')).join(',')}:${s.candidates.map((c) => c.id).join(',')}:${Math.floor(s.cash / 100)}`;
     case 'encyclopedia':
-      return `enc:${draft.encMode}:${s.roster200Seed ?? 0}:${draft.rosterSelectedCompanyId ?? ''}:${draft.encCategory}:${draft.encSearch}:${draft.rosterSearch}:${draft.rosterTagFilter}:${draft.rosterTagSide}:${draft.rosterSpecialtyFilter}:${draft.encSelectedType ?? ''}:${draft.encSelectedId ?? ''}:${draft.encHistoryIdx}:${draft.encCalcLevel}:${draft.encCalcQuality}:${draft.encCalcRobots ? 1 : 0}:${draft.encCalcSourceMode}:${draft.encCalcChannel}:${draft.encCalcSpeedBonusPct ?? 'auto'}:${draft.encCalcAoPct ?? 'auto'}:${draft.encShowPriceChart ? 1 : 0}:${s.inventory.length}:${Math.floor(s.cash / 100)}`;
+      return `${mob}:enc:${draft.encMode}:${draft.encMiscView}:${s.roster200Seed ?? 0}:${draft.rosterSelectedCompanyId ?? ''}:${draft.encCategory}:${draft.encSearch}:${draft.rosterSearch}:${draft.rosterTagFilter}:${draft.rosterTagSide}:${draft.rosterSpecialtyFilter}:${draft.encSelectedType ?? ''}:${draft.encSelectedId ?? ''}:${draft.encHistoryIdx}:${draft.encCalcLevel}:${draft.encCalcQuality}:${draft.encCalcRobots ? 1 : 0}:${draft.encCalcSourceMode}:${draft.encCalcChannel}:${draft.encCalcSpeedBonusPct ?? 'auto'}:${draft.encCalcAoPct ?? 'auto'}:${draft.encShowPriceChart ? 1 : 0}:${s.inventory.length}:${Math.floor(s.cash / 100)}`;
     case 'library':
       return `lib:${draft.librarySelectedGuide}:${(s.newspaperArchive ?? []).length}`;
     case 'auctions':

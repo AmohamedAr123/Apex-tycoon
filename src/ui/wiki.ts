@@ -1,21 +1,28 @@
 import { getBuildingArtworkUrl, getItemArtworkUrl, hasCustomTierSprites } from '../config';
 import {
   AVERAGE_SALARY,
+  BASE_STARTING_SLOTS,
   BUILDING_LIST,
   BUILDINGS,
+  CREDIT_RATINGS,
+  ECONOMY_PHASE_META,
   EXCHANGE_MARKET_FEE_RATE,
   LEGACY_ITEM_IDS,
   MATERIALS_PER_COST_UNIT,
+  MAX_BUILDING_PLOTS,
   REF_PRICES_Q0,
   RESOURCE_LIST,
   RESOURCES,
+  SEASONAL_CALENDAR,
   itemSupportsQuality,
   sanitizeItemQuality,
 } from '../data/catalog';
 import {
   getBuildingVisualTier,
   getConstructionBreakdown,
+  getCreditRating,
   getEffectiveAoPct,
+  getLeaderboardEntries,
   getLotQty,
   getProductionSpeedMult,
   getRetailMarginBonus,
@@ -23,8 +30,10 @@ import {
   getStockQty,
   getWikiBuildingDetails,
   getWikiItemDetails,
+  xpForNextLevel,
 } from '../sim/engine';
 import type { GameState } from '../types';
+import { isMobileMode, uiIcon } from './mobile';
 import type { UiDraft } from './render';
 import { renderRoster200Browser } from './rosterBrowser';
 
@@ -764,7 +773,253 @@ function renderBuildingDetail(s: GameState, draft: UiDraft, buildingType: string
   `;
 }
 
+function renderEncMiscView(s: GameState, draft: UiDraft): string {
+  const view = draft.encMiscView ?? 'menu';
+  const backBtn = `<button class="mob-enc-back-pill" data-action="enc-misc-back">${uiIcon('util_chevron_left', 'mob-ui-ico-xs')} BACK</button>`;
+
+  if (view === 'menu') {
+    const rows: Array<{ id: UiDraft['encMiscView']; label: string; icon: string; badge?: string }> = [
+      { id: 'ranking_cv', label: 'RANKING (CV)', icon: 'wh_summary_bars' },
+      { id: 'ranking_eva', label: 'RANKING (EVA)', icon: 'wh_summary_bars' },
+      { id: 'levels', label: 'LEVELS', icon: 'bld_upgrade' },
+      { id: 'ratings', label: 'RATINGS', icon: 'star_outline' },
+      { id: 'events', label: 'EVENTS', icon: 'util_guide_news' },
+      { id: 'seasons', label: 'SEASONS', icon: 'enc_seasons' },
+      { id: 'certificates', label: 'CERTIFICATES', icon: 'enc_certificates' },
+      { id: 'collectors', label: 'COLLECTIBLES', icon: 'ex_diamond' },
+      { id: 'collectors', label: 'COLLECTORS', icon: 'enc_collectors' },
+      { id: 'supporters', label: 'SUPPORTERS', icon: 'enc_supporters' },
+    ];
+    return `
+      <div class="mob-enc-misc-menu">
+        <button class="mob-enc-misc-row" data-action="enc-mode" data-mode="companies">
+          ${uiIcon('hq_executives', 'mob-ui-ico-sq mob-ui-ico-muted')}
+          <span>COMPANIES (400)</span>
+        </button>
+        ${rows
+          .map(
+            (r) => `
+          <button class="mob-enc-misc-row" data-action="enc-misc-open" data-view="${r.id}">
+            ${uiIcon(r.icon, 'mob-ui-ico-sq mob-ui-ico-muted')}
+            <span>${r.label}</span>
+          </button>`
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  if (view === 'levels') {
+    const levelRows: string[] = [];
+    for (let lv = 1; lv <= 30; lv++) {
+      const xpReq = xpForNextLevel(lv);
+      const slotsAtLv = Math.min(MAX_BUILDING_PLOTS, BASE_STARTING_SLOTS + Math.floor(lv / 5) * 2);
+      const unlockLabel =
+        lv === 1
+          ? `Base (${BASE_STARTING_SLOTS} plots)`
+          : lv === 5
+            ? 'Execs / +2 plots'
+            : lv === 10
+              ? 'Bonds / +2 plots'
+              : lv % 5 === 0 && slotsAtLv <= MAX_BUILDING_PLOTS
+                ? `+2 plots (${slotsAtLv}/${MAX_BUILDING_PLOTS})`
+                : lv === 15
+                  ? 'Auctions'
+                  : '—';
+      const isCur = lv === s.playerLevel;
+      const locked = lv > s.playerLevel;
+      levelRows.push(`
+        <tr class="${isCur ? 'mob-enc-row-cur' : ''}">
+          <td class="mono"><b>${lv}</b></td>
+          <td class="mono">${xpReq.toLocaleString()}</td>
+          <td class="mono">${slotsAtLv}</td>
+          <td class="mob-enc-unlock-cell">${locked ? uiIcon('util_lock', 'mob-ui-ico-xs mob-ui-ico-muted') : ''} ${esc(unlockLabel)}</td>
+        </tr>
+      `);
+    }
+    return `
+      <div class="mob-enc-subwrap">
+        <div class="mob-enc-subtop">${backBtn}</div>
+        <div class="mob-enc-note">Apex Supply Tycoon starts with <b>${BASE_STARTING_SLOTS}</b> building plots and expands up to <b>${MAX_BUILDING_PLOTS}</b> plots (+2 every 5 levels or via Boost unlocks).</div>
+        <div class="mob-enc-tbl-wrap">
+          <table class="mob-enc-tbl">
+            <thead><tr><th>Lvl</th><th>XP Next</th><th>Plots</th><th>Unlocks</th></tr></thead>
+            <tbody>${levelRows.join('')}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  if (view === 'ratings') {
+    const cur = getCreditRating(s).rating;
+    const descMap: Record<string, string> = {
+      AAA: 'Prime Apex Tycoon credit',
+      'AA+': 'Highest investment grade',
+      AA: 'Very strong capacity',
+      'AA-': 'Strong investment grade',
+      'A+': 'Upper medium credit',
+      A: 'Solid repayment capacity',
+      'A-': 'Stable commercial grade',
+      'BBB+': 'Good investment grade',
+      BBB: 'Adequate protection',
+      'BBB-': 'Lower investment grade',
+      'BB+': 'Moderate credit risk',
+      BB: 'Speculative grade',
+      'BB-': 'Elevated leverage risk',
+      'B+': 'High yield, risky',
+      B: 'Substantial credit risk',
+      'B-': 'Fragile repayment',
+      C: 'Near default watch',
+      D: 'Restructuring / default',
+    };
+    return `
+      <div class="mob-enc-subwrap">
+        <div class="mob-enc-subtop">${backBtn}</div>
+        <div class="mob-enc-note">Apex Supply Tycoon bond ratings depend on your building value, cash reserves, debt ratio, and repayment history.</div>
+        <div class="mob-enc-tbl-wrap">
+          <table class="mob-enc-tbl">
+            <thead><tr><th>Rating</th><th>Description</th><th>Rate</th><th>Restruct.</th></tr></thead>
+            <tbody>
+              ${CREDIT_RATINGS.map((r) => {
+                const isCur = r.rating === cur;
+                return `
+                  <tr class="${isCur ? 'mob-enc-row-cur' : ''}">
+                    <td class="mono"><b>${r.rating}</b></td>
+                    <td>${esc(descMap[r.rating] ?? 'Credit tier')}</td>
+                    <td class="mono">${r.fairRatePct.toFixed(2)}%</td>
+                    <td class="mono">${Math.round(r.recoveryPct * 100)}%</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  if (view === 'ranking_cv' || view === 'ranking_eva') {
+    const entries = getLeaderboardEntries(s).slice(0, 25);
+    return `
+      <div class="mob-enc-subwrap">
+        <div class="mob-enc-subtop">${backBtn}</div>
+        <div class="mob-enc-tbl-wrap">
+          <table class="mob-enc-tbl">
+            <thead><tr><th>#</th><th>Company</th><th>Rating</th><th>${view === 'ranking_eva' ? 'Est. EVA' : 'CV'}</th></tr></thead>
+            <tbody>
+              ${entries
+                .map(
+                  (e) => `
+                <tr class="${e.isPlayer ? 'mob-enc-row-cur' : ''}">
+                  <td class="mono"><b>${e.rank}</b></td>
+                  <td>${esc(e.name)}</td>
+                  <td class="mono">${esc(e.rating)}</td>
+                  <td class="mono">${moneyCompact(view === 'ranking_eva' ? e.cv * 0.045 : e.cv)}</td>
+                </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  if (view === 'events') {
+    const pm = ECONOMY_PHASE_META[s.economyPhase];
+    return `
+      <div class="mob-enc-subwrap">
+        <div class="mob-enc-subtop">${backBtn}</div>
+        <div class="mob-enc-info-card">
+          <div class="mob-enc-info-title" style="color:${pm.color};">${esc(pm.label)} Economy</div>
+          <div class="mob-enc-info-sub">${esc(pm.summary)}</div>
+        </div>
+        ${(s.activeModifiers ?? [])
+          .map(
+            (m) => `
+          <div class="mob-enc-info-card mob-enc-info-row">
+            <span><b>${esc(m.itemName)}</b></span>
+            <span class="mono ${m.speedModifierPct >= 0 ? 'pos' : 'neg'}">${m.speedModifierPct > 0 ? '+' : ''}${m.speedModifierPct}% (D${m.untilDay})</span>
+          </div>`
+          )
+          .join('') || `<div class="mob-enc-note">No active production speed modifiers.</div>`}
+      </div>
+    `;
+  }
+
+  if (view === 'seasons') {
+    return `
+      <div class="mob-enc-subwrap">
+        <div class="mob-enc-subtop">${backBtn}</div>
+        ${SEASONAL_CALENDAR.map(
+          (sc) => `
+          <div class="mob-enc-info-card ${s.activeSeason === sc.id ? 'active' : ''}">
+            <div class="mob-enc-info-title">${esc(sc.label)} ${s.activeSeason === sc.id ? '<span class="tag good">ACTIVE</span>' : ''}</div>
+            <div class="mob-enc-info-sub">${esc(sc.market)} · ${sc.items.map((id) => esc(RESOURCES[id]?.name ?? id)).join(', ')}</div>
+          </div>`
+        ).join('')}
+      </div>
+    `;
+  }
+
+  if (view === 'certificates') {
+    const certs = s.certificates ?? [];
+    return `
+      <div class="mob-enc-subwrap">
+        <div class="mob-enc-subtop">${backBtn}</div>
+        ${
+          certs.length === 0
+            ? `<div class="mob-enc-note">No certificates earned yet. Complete major production and trading milestones to earn certificates.</div>`
+            : certs
+                .map(
+                  (c) => `
+              <div class="mob-enc-info-card">
+                <div class="mob-enc-info-title">${esc(c.title)} <span class="tag">${esc(c.tier.toUpperCase())}</span></div>
+                <div class="mob-enc-info-sub">Day ${c.awardedDay} · ${esc(c.description)}</div>
+              </div>`
+                )
+                .join('')
+        }
+      </div>
+    `;
+  }
+
+  if (view === 'collectors') {
+    const items = s.collectibles ?? [];
+    return `
+      <div class="mob-enc-subwrap">
+        <div class="mob-enc-subtop">${backBtn}</div>
+        ${
+          items.length === 0
+            ? `<div class="mob-enc-note">No seasonal collectibles owned yet. Participate in seasonal events and auctions to collect trophies.</div>`
+            : items
+                .map(
+                  (it) => `
+              <div class="mob-enc-info-card">
+                <div class="mob-enc-info-title">${esc(it.name)} <span class="tag">${esc(it.rarity.toUpperCase())}</span></div>
+                <div class="mob-enc-info-sub">Owned: ${it.ownedQty} · ${esc(it.description)}</div>
+              </div>`
+                )
+                .join('')
+        }
+      </div>
+    `;
+  }
+
+  return `
+    <div class="mob-enc-subwrap">
+      <div class="mob-enc-subtop">${backBtn}</div>
+      <div class="mob-enc-info-card">
+        <div class="mob-enc-info-title">Apex Supply Tycoon Supporters</div>
+        <div class="mob-enc-info-sub">Thank you for building thriving supply chains across all 400 companies.</div>
+      </div>
+    </div>
+  `;
+}
+
 export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
+  const mob = isMobileMode(s);
   const canBack = draft.encHistoryIdx > 0;
   const canFwd = draft.encHistoryIdx < draft.encHistory.length - 1;
   const selectedName =
@@ -800,6 +1055,27 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
     if (groups.size === 0) {
       return `<div class="muted" style="text-align:center;padding:24px;">No resources match "${esc(draft.encSearch)}".</div>`;
     }
+    if (mob) {
+      return [...groups.entries()]
+        .map(
+          ([category, items]) => `
+          <div class="mob-enc-group">
+            <div class="mob-enc-cat-title">${esc(category)}</div>
+            <div class="mob-enc-res-grid">
+              ${items
+                .map(
+                  (r) => `
+                <button class="mob-enc-res-card" data-action="enc-open-item" data-item="${esc(r.id)}">
+                  <div class="mob-enc-res-img"><img src="${getItemArtworkUrl(r.id)}" alt="${esc(r.name)}" loading="lazy" decoding="async" /></div>
+                  <div class="mob-enc-res-lbl">${esc(r.name)}</div>
+                </button>`
+                )
+                .join('')}
+            </div>
+          </div>`
+        )
+        .join('');
+    }
     return [...groups.entries()]
       .map(
         ([category, items]) => `
@@ -834,6 +1110,27 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
     if (groups.size === 0) {
       return `<div class="muted" style="text-align:center;padding:24px;">No buildings match "${esc(draft.encSearch)}".</div>`;
     }
+    if (mob) {
+      return [...groups.entries()]
+        .map(
+          ([category, list]) => `
+          <div class="mob-enc-group">
+            <div class="mob-enc-cat-title">${esc(category)}</div>
+            <div class="mob-enc-bldg-grid">
+              ${list
+                .map(
+                  (b) => `
+                <button class="mob-enc-bldg-card" data-action="enc-open-building" data-building="${esc(b.type)}">
+                  <img src="${getBuildingArtworkUrl(b.type, 1)}" alt="${esc(b.name)}" loading="lazy" decoding="async" />
+                  <span class="mob-enc-bldg-pill">${esc(b.name)}</span>
+                </button>`
+                )
+                .join('')}
+            </div>
+          </div>`
+        )
+        .join('');
+    }
     return [...groups.entries()]
       .map(
         ([category, list]) => `
@@ -859,6 +1156,73 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
 
   const isDetail = Boolean(draft.encSelectedType && draft.encSelectedId);
 
+  if (mob) {
+    const miscTitleMap: Record<UiDraft['encMiscView'], string> = {
+      menu: 'MISCELLANEOUS',
+      levels: 'LEVELS',
+      ratings: 'COMPANY INVESTMENT RATING',
+      ranking_cv: 'RANKING (CV)',
+      ranking_eva: 'RANKING (EVA)',
+      events: 'EVENTS',
+      seasons: 'SEASONS',
+      certificates: 'CERTIFICATES',
+      collectors: 'COLLECTIBLES',
+      supporters: 'SUPPORTERS',
+    };
+    const headerTitle = isDetail
+      ? selectedName ?? ''
+      : draft.encMode === 'companies'
+        ? 'COMPANIES (400)'
+        : draft.encMode === 'items'
+          ? 'RESOURCES'
+          : draft.encMode === 'misc'
+            ? miscTitleMap[draft.encMiscView ?? 'menu']
+            : 'BUILDINGS';
+    return `
+      <div class="mob-page-shell mob-enc-shell">
+        <div class="mob-enc-header">
+          ${
+            isDetail
+              ? `<button class="mob-enc-hdr-back" data-action="enc-clear" aria-label="Back">${uiIcon('util_chevron_left', 'mob-ui-ico-sm')}</button>`
+              : ''
+          }
+          <span class="mob-enc-hdr-title">${esc(headerTitle)}</span>
+        </div>
+        ${
+          !isDetail && (draft.encMode === 'items' || draft.encMode === 'buildings')
+            ? `<div class="mob-enc-search-bar">
+                 <input type="text" class="mob-enc-search-input" placeholder="Search encyclopedia" value="${esc(draft.encSearch)}" data-draft-input="encSearch" />
+               </div>`
+            : !isDetail && draft.encMode === 'companies' && !draft.rosterSelectedCompanyId
+              ? `<div class="mob-enc-search-bar">
+                   <input type="text" class="mob-enc-search-input" placeholder="Search name, #id, line, building, or tag..." value="${esc(draft.rosterSearch ?? '')}" data-draft-input="rosterSearch" />
+                 </div>`
+              : ''
+        }
+        <div class="mob-page-body mob-enc-body" data-scroll-id="enc-body">
+          ${
+            draft.encSelectedType === 'item' && draft.encSelectedId
+              ? renderItemDetail(s, draft, draft.encSelectedId)
+              : draft.encSelectedType === 'building' && draft.encSelectedId
+                ? renderBuildingDetail(s, draft, draft.encSelectedId)
+                : draft.encMode === 'companies'
+                  ? renderRoster200Browser(s, draft)
+                  : draft.encMode === 'misc'
+                    ? renderEncMiscView(s, draft)
+                    : draft.encMode === 'items'
+                      ? renderGroupedItems()
+                      : renderGroupedBuildings()
+          }
+        </div>
+        <div class="mob-subnav-bar mob-subnav-3">
+          <button class="mob-subnav-btn ${draft.encMode === 'items' ? 'active' : ''}" data-action="enc-mode" data-mode="items" title="Resources" aria-label="Resources">${uiIcon('enc_resources', 'mob-ui-ico-subnav')}</button>
+          <button class="mob-subnav-btn ${draft.encMode === 'buildings' ? 'active' : ''}" data-action="enc-mode" data-mode="buildings" title="Buildings" aria-label="Buildings">${uiIcon('enc_buildings', 'mob-ui-ico-subnav')}</button>
+          <button class="mob-subnav-btn ${draft.encMode === 'misc' || draft.encMode === 'companies' ? 'active' : ''}" data-action="enc-mode" data-mode="misc" title="Miscellaneous" aria-label="Miscellaneous">${uiIcon('enc_misc', 'mob-ui-ico-subnav')}</button>
+        </div>
+      </div>
+    `;
+  }
+
   return `
     <div class="panel" style="padding:0;overflow:hidden;">
       <div class="wiki-nav-bar">
@@ -873,12 +1237,12 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
           }
         </div>
         <div style="font-family:var(--font-heading);font-size:16px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;">
-          ${isDetail ? esc(selectedName ?? '') : draft.encMode === 'companies' ? 'COMPANIES (200)' : draft.encMode === 'items' ? 'RESOURCES' : 'BUILDINGS'}
+          ${isDetail ? esc(selectedName ?? '') : draft.encMode === 'companies' ? 'COMPANIES (400)' : draft.encMode === 'misc' ? 'MISCELLANEOUS' : draft.encMode === 'items' ? 'RESOURCES' : 'BUILDINGS'}
         </div>
         <div style="display:flex;gap:4px;flex-wrap:wrap;">
           <button class="btn btn-xs ${draft.encMode === 'buildings' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="buildings">Buildings (${BUILDING_LIST.length})</button>
           <button class="btn btn-xs ${draft.encMode === 'items' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="items">Resources (${RESOURCE_LIST.filter((r) => !LEGACY_ITEM_IDS.has(r.id)).length})</button>
-          <button class="btn btn-xs ${draft.encMode === 'companies' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="companies">Companies (200)</button>
+          <button class="btn btn-xs ${draft.encMode === 'companies' && !isDetail ? 'btn-primary' : ''}" data-action="enc-mode" data-mode="companies">Companies (400)</button>
         </div>
       </div>
 
@@ -890,9 +1254,11 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
               : `<div style="padding:8px 10px 0;">
                   <input type="text" class="search-input" style="margin-bottom:4px;font-size:13px;padding:7px 10px;" placeholder="Search name, #id, line, building, or tag..." value="${esc(draft.rosterSearch ?? '')}" data-draft-input="rosterSearch" />
                 </div>`
-            : `<div style="padding:10px 12px 0;">
-                <input type="text" class="search-input" style="margin-bottom:4px;font-size:14px;padding:8px 12px;" placeholder="Search encyclopedia" value="${esc(draft.encSearch)}" data-draft-input="encSearch" />
-              </div>`
+            : draft.encMode === 'misc'
+              ? ''
+              : `<div style="padding:10px 12px 0;">
+                  <input type="text" class="search-input" style="margin-bottom:4px;font-size:14px;padding:8px 12px;" placeholder="Search encyclopedia" value="${esc(draft.encSearch)}" data-draft-input="encSearch" />
+                </div>`
           : ''
       }
 
@@ -904,9 +1270,11 @@ export function renderEncyclopediaWiki(s: GameState, draft: UiDraft): string {
               ? renderBuildingDetail(s, draft, draft.encSelectedId)
               : draft.encMode === 'companies'
                 ? renderRoster200Browser(s, draft)
-                : draft.encMode === 'items'
-                  ? renderGroupedItems()
-                  : renderGroupedBuildings()
+                : draft.encMode === 'misc'
+                  ? renderEncMiscView(s, draft)
+                  : draft.encMode === 'items'
+                    ? renderGroupedItems()
+                    : renderGroupedBuildings()
         }
       </div>
 

@@ -1,4 +1,4 @@
-import { getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
+import { getBuildingArtworkUrl, getItemArtworkUrl, getUiIconUrl } from '../config';
 import {
   BUILDING_LIST,
   BUILDINGS,
@@ -497,6 +497,36 @@ function matrixIconSvg(): string {
   </svg>`;
 }
 
+export function uiIcon(name: string, cls = '', alt = ''): string {
+  const safeCls = cls ? `mob-ui-ico ${cls}` : 'mob-ui-ico';
+  return `<img class="${safeCls}" src="${getUiIconUrl(name)}" alt="${esc(alt)}" aria-hidden="${alt ? 'false' : 'true'}" draggable="false" />`;
+}
+
+export function paPortraitSvg(size = 46): string {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" class="mob-pa-svg" aria-hidden="true">
+    <defs><clipPath id="pa-clip-${size}"><circle cx="32" cy="32" r="30"/></clipPath></defs>
+    <circle cx="32" cy="32" r="31" fill="#edf2f5" stroke="#2c3e50" stroke-width="2"/>
+    <g clip-path="url(#pa-clip-${size})">
+      <path d="M12 66c2-14 10-20 20-20s18 6 20 20z" fill="#3a4149"/>
+      <path d="M27 46l5 9 5-9z" fill="#e5e9ed"/>
+      <rect x="27" y="38" width="10" height="10" rx="3" fill="#e8b895"/>
+      <path d="M18 28c0-11 6-18 14-18s14 7 14 18v8c0 5-3 9-7 10v-8c-5 2-9 2-14 0v8c-4-1-7-5-7-10z" fill="#5e3a24"/>
+      <ellipse cx="32" cy="29" rx="11" ry="13" fill="#f2c8a7"/>
+      <path d="M20 25c2-9 7-13 13-13 6 0 11 4 12 12-4-4-8-5-13-5s-9 2-12 6z" fill="#5e3a24"/>
+      <rect x="22.5" y="25.5" width="7.5" height="5" rx="1.5" fill="none" stroke="#25282c" stroke-width="1.8"/>
+      <rect x="34" y="25.5" width="7.5" height="5" rx="1.5" fill="none" stroke="#25282c" stroke-width="1.8"/>
+      <line x1="30" y1="27.8" x2="34" y2="27.8" stroke="#25282c" stroke-width="1.6"/>
+      <circle cx="26.2" cy="28" r="1.2" fill="#25282c"/>
+      <circle cx="37.8" cy="28" r="1.2" fill="#25282c"/>
+      <path d="M28 35.2q4 3 8 0" fill="none" stroke="#a05a46" stroke-width="1.7" stroke-linecap="round"/>
+    </g>
+  </svg>`;
+}
+
+export function isMobileTutorialActive(s: GameState): boolean {
+  return Boolean(s.onboarding && !s.onboarding.dismissed && s.playerLevel < 1);
+}
+
 export function renderMobileTopbarHtml(s: GameState): string {
   const xpNeed = xpForNextLevel(s.playerLevel);
   const xpPct = Math.min(100, Math.round((s.playerXp / Math.max(1, xpNeed)) * 100));
@@ -504,31 +534,62 @@ export function renderMobileTopbarHtml(s: GameState): string {
   const isDev = Boolean(s.devMode);
   const cashLabel = isDev ? '$∞' : fmtMoney(s.cash);
   const boostLabel = isDev ? '∞' : `${s.simBoosts}`;
+  const tutActive = isMobileTutorialActive(s);
+  const initials = esc((s.companyName || 'A').trim().slice(0, 1).toUpperCase());
+
+  if (tutActive) {
+    return `
+      <div class="mob-tb-row mob-tb-tutorial">
+        <div class="mob-tb-left">
+          <button class="mob-tb-hamburger" data-action="toggle-drawer" aria-label="Menu">
+            ${uiIcon('menu_hamburger', 'mob-ui-ico-inv mob-ui-ico-lg', 'Menu')}
+          </button>
+        </div>
+        <div class="mob-tb-right">
+          <div class="mob-tb-fin mob-tb-fin-tut">
+            <button class="mob-tb-cash" data-action="jump-hq" data-sub="transactions" title="Cash Balance">
+              <span id="tb-cash">${cashLabel}</span>
+            </button>
+            <button class="mob-tb-level mob-tb-tut-pill" data-action="toggle-guide" title="Tutorial status">
+              <span id="tb-mob-lvl">TUTORIAL</span>
+            </button>
+          </div>
+          <button class="mob-tb-matrix-btn" data-action="toggle-mobile-mode" title="Switch back to Desktop Mode" aria-label="Switch to Desktop Mode">
+            ${matrixIconSvg()}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
   return `
     <div class="mob-tb-row">
       <div class="mob-tb-left">
         <button class="mob-tb-hamburger" data-action="toggle-drawer" aria-label="Menu">
-          <span></span><span></span><span></span>
+          ${uiIcon('menu_hamburger', 'mob-ui-ico-inv mob-ui-ico-lg', 'Menu')}
+        </button>
+        <button class="mob-tb-avatar" data-action="drawer-nav" data-tab="profile" aria-label="Company Profile" title="${esc(s.companyName)}">
+          <span>${initials}</span>
         </button>
       </div>
       <div class="mob-tb-right">
         <button class="mob-tb-pill-icon" data-action="jump-hq" data-sub="achievements" aria-label="Achievements" title="Achievements">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M19 4h-2V3H7v1H5a1 1 0 0 0-1 1v2c0 2.76 2.24 5 5 5h.17A5.01 5.01 0 0 0 11 14.9V18H8v2h8v-2h-3v-3.1A5.01 5.01 0 0 0 14.83 12H15c2.76 0 5-2.24 5-5V5a1 1 0 0 0-1-1zM6 7V6h1v3.87A3 3 0 0 1 6 7zm12 0a3 3 0 0 1-1 2.87V6h1v1z"/></svg>
+          ${uiIcon('trophy_outline', 'mob-ui-ico-inv mob-ui-ico-tb')}
         </button>
         <button class="mob-tb-pill-icon ${unreadNews === 0 ? 'muted' : ''}" data-action="select-tab" data-tab="chat" aria-label="Notifications" title="Notifications">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          ${uiIcon('bell_notification', 'mob-ui-ico-inv mob-ui-ico-bell')}
           <span id="tb-unread">${unreadNews}</span>
         </button>
         <div class="mob-tb-fin">
-          <button class="mob-tb-cash" data-action="jump-hq" data-sub="accounting" title="Cash Balance">
+          <button class="mob-tb-cash" data-action="jump-hq" data-sub="transactions" title="Cash Balance">
             <span id="tb-cash">${cashLabel}</span>
           </button>
           <div class="mob-tb-subrow">
             <button class="mob-tb-boosts" data-action="toggle-dev-mode" title="Sim Boosts (tap to toggle Dev)">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="#1580d6"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg>
+              ${uiIcon('star_outline', 'mob-ui-ico-boost-star')}
               <span id="tb-boosts">${boostLabel}</span>
             </button>
-            <button class="mob-tb-level" data-action="jump-hq" data-sub="overview" title="Company Level & XP">
+            <button class="mob-tb-level" data-action="mob-open-levels-guide" title="Company Level & XP">
               <span id="tb-mob-lvl">${s.playerLevel} (${xpPct}%)</span>
             </button>
           </div>
@@ -543,14 +604,15 @@ export function renderMobileTopbarHtml(s: GameState): string {
 
 export function renderMobileNavbarHtml(s: GameState): string {
   const isSearchActive = s.selectedTab === 'encyclopedia' || s.selectedTab === 'library';
-  const tabs: Array<{ id: string; label: string; active: boolean; action: string; tab: string; svg: string }> = [
+  const unreadNews = Math.max(0, s.newsFeed.length - s.notificationsRead);
+  const tabs: Array<{ id: string; label: string; active: boolean; action: string; tab: string; icon: string; badge?: number }> = [
     {
       id: 'map',
       label: 'Map',
       active: s.selectedTab === 'map',
       action: 'mob-nav-map',
       tab: 'map',
-      svg: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 3L3 5.5v15L9 18l6 3 6-2.5v-15L15 6 9 3zm0 2.24l5 2.5v11.02l-5-2.5V5.24z"/></svg>`,
+      icon: 'nav_map',
     },
     {
       id: 'warehouse',
@@ -558,7 +620,7 @@ export function renderMobileNavbarHtml(s: GameState): string {
       active: s.selectedTab === 'warehouse',
       action: 'select-tab',
       tab: 'warehouse',
-      svg: boxStackIconSvg(24),
+      icon: 'nav_warehouse',
     },
     {
       id: 'search',
@@ -566,7 +628,7 @@ export function renderMobileNavbarHtml(s: GameState): string {
       active: isSearchActive,
       action: 'select-tab',
       tab: 'encyclopedia',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>`,
+      icon: 'nav_search',
     },
     {
       id: 'chat',
@@ -574,7 +636,8 @@ export function renderMobileNavbarHtml(s: GameState): string {
       active: s.selectedTab === 'chat',
       action: 'select-tab',
       tab: 'chat',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 5h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-4 3v-3H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M10 15v1a2 2 0 0 0 2 2h4l4 3v-3h0a2 2 0 0 0 2-2v-5a2 2 0 0 0-2-2h-2"/></svg>`,
+      icon: 'nav_chat',
+      badge: s.selectedTab !== 'chat' ? unreadNews : 0,
     },
     {
       id: 'exchange',
@@ -582,7 +645,7 @@ export function renderMobileNavbarHtml(s: GameState): string {
       active: s.selectedTab === 'market',
       action: 'select-tab',
       tab: 'market',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="9" x2="19" y2="9"/><polyline points="15 5 19 9 15 13"/><line x1="19" y1="15" x2="5" y2="15"/><polyline points="9 11 5 15 9 19"/></svg>`,
+      icon: 'nav_exchange',
     },
   ];
 
@@ -590,7 +653,10 @@ export function renderMobileNavbarHtml(s: GameState): string {
     .map(
       (t) => `
       <button class="mob-nav-tab ${t.active ? 'active' : ''}" data-action="${t.action}" data-tab="${t.tab}">
-        ${t.svg}
+        <span class="mob-nav-ico-wrap">
+          ${uiIcon(t.icon, 'mob-ui-ico-nav')}
+          ${t.badge && t.badge > 0 ? `<span class="mob-nav-badge">${t.badge > 99 ? '99+' : t.badge}</span>` : ''}
+        </span>
         <span>${t.label}</span>
       </button>
     `
@@ -599,63 +665,68 @@ export function renderMobileNavbarHtml(s: GameState): string {
 }
 
 export function renderMobileDrawerHtml(s: GameState): string {
-  const row = (icon: string, label: string, attrs: string, active = false, meta = '') => `
+  const tutActive = isMobileTutorialActive(s);
+  const row = (iconName: string, label: string, attrs: string, active = false, meta = '') => `
     <button class="mob-drawer-item ${active ? 'active' : ''}" ${attrs}>
-      ${icon}
+      ${uiIcon(iconName, 'mob-ui-ico-drawer')}
       <span>${label}</span>
       ${meta ? `<span class="mob-drawer-meta">${meta}</span>` : ''}
     </button>
   `;
 
-  const icoMap = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 3L3 5.5v15L9 18l6 3 6-2.5v-15L15 6 9 3zm0 2.24l5 2.5v11.02l-5-2.5V5.24z"/></svg>`;
-  const icoBox = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="7" y="3" width="10" height="8" rx="1"/><rect x="2" y="12" width="9" height="8" rx="1"/><rect x="13" y="12" width="9" height="8" rx="1"/></svg>`;
-  const icoSwap = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="9" x2="19" y2="9"/><polyline points="15 5 19 9 15 13"/><line x1="19" y1="15" x2="5" y2="15"/><polyline points="9 11 5 15 9 19"/></svg>`;
-  const icoContract = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`;
-  const icoGavel = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M14.7 3.3l6 6-2 2-1.4-1.4-5.2 5.2 1.4 1.4-2 2-6-6 2-2 1.4 1.4 5.2-5.2-1.4-1.4 2-2zM3 19h10v2H3v-2z"/></svg>`;
-  const icoExec = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="4"/><path d="M5.5 21a6.5 6.5 0 0 1 13 0"/></svg>`;
-  const icoHq = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l7-4 7 4v14"/><path d="M9 21v-4h6v4"/></svg>`;
-  const icoTrophy = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 4h-2V3H7v1H5a1 1 0 0 0-1 1v2c0 2.76 2.24 5 5 5h.17A5.01 5.01 0 0 0 11 14.9V18H8v2h8v-2h-3v-3.1A5.01 5.01 0 0 0 14.83 12H15c2.76 0 5-2.24 5-5V5a1 1 0 0 0-1-1z"/></svg>`;
-  const icoBook = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 6.04C10.5 5 8.5 4.5 6 4.5c-1.4 0-2.7.2-4 .6V19.6c1.3-.4 2.6-.6 4-.6 2.5 0 4.5.5 6 1.54 1.5-1.04 3.5-1.54 6-1.54 1.4 0 2.7.2 4 .6V5.1c-1.3-.4-2.6-.6-4-.6-2.5 0-4.5.5-6 1.54z"/></svg>`;
-  const icoCap = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L1 9l11 6 9-4.91V17h2V9L12 3zm0 14.2L5 13.4V17c0 2.2 3.13 4 7 4s7-1.8 7-4v-3.6l-7 3.8z"/></svg>`;
-  const icoCalc = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="10" y2="11"/><line x1="14" y1="11" x2="16" y2="11"/><line x1="8" y1="16" x2="10" y2="16"/><line x1="14" y1="16" x2="16" y2="16"/></svg>`;
-  const icoFlask = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a1.5 1.5 0 0 0 1.3 2.2h12.4a1.5 1.5 0 0 0 1.3-2.2L14 9.5V3"/></svg>`;
-  const icoPulse = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
-  const icoProfile = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 4a3 3 0 1 1-3 3 3 3 0 0 1 3-3zm0 13.2a7.2 7.2 0 0 1-6-3.22c.03-1.99 4-3.08 6-3.08s5.97 1.09 6 3.08a7.2 7.2 0 0 1-6 3.22z"/></svg>`;
-  const icoGlobe = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><line x1="3" y1="12" x2="21" y2="12"/></svg>`;
-  const icoSave = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>`;
-  const icoBolt = `<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
-  const icoGear = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.14 12.94a7.7 7.7 0 0 0 .06-.94 7.7 7.7 0 0 0-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.61l-1.92-3.32a.5.5 0 0 0-.59-.22l-2.39.96a7.3 7.3 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.5-.41h-3.84a.5.5 0 0 0-.5.41l-.36 2.54a7.3 7.3 0 0 0-1.62.94l-2.39-.96a.5.5 0 0 0-.59.22L2.74 8.87a.5.5 0 0 0 .12.61l2.03 1.58a7.7 7.7 0 0 0-.06.94 7.7 7.7 0 0 0 .06.94l-2.03 1.58a.5.5 0 0 0-.12.61l1.92 3.32a.5.5 0 0 0 .59.22l2.39-.96c.5.38 1.04.7 1.62.94l.36 2.54a.5.5 0 0 0 .5.41h3.84a.5.5 0 0 0 .5-.41l.36-2.54c.58-.24 1.12-.56 1.62-.94l2.39.96a.5.5 0 0 0 .59-.22l1.92-3.32a.5.5 0 0 0-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 15.6 12 3.6 3.6 0 0 1 12 15.6z"/></svg>`;
-  const icoTheme = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
-  const icoDesktop = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`;
+  if (tutActive) {
+    return `
+      <div class="drawer-backdrop" data-action="close-drawer"></div>
+      <aside class="simco-drawer mob-drawer mob-drawer-tut" aria-label="Mobile Navigation Drawer">
+        <div class="mob-drawer-sec">GAME</div>
+        ${row('drawer_about', 'About', 'data-action="mob-community-modal" data-kind="creators"')}
+        ${row('drawer_realms', 'Realms', `data-action="switch-realm" data-realm="${s.realm === 0 ? 1 : 0}"`, false, `R${s.realm}`)}
+        ${row('drawer_achievements', 'Achievements', 'data-action="drawer-hq" data-sub="achievements"', s.selectedTab === 'hq' && s.selectedHqSubTab === 'achievements')}
+        ${row('drawer_library', 'Library', 'data-action="drawer-nav" data-tab="library"', s.selectedTab === 'library')}
+        ${row('drawer_encyclopedia', 'Encyclopedia', 'data-action="drawer-nav" data-tab="encyclopedia"', s.selectedTab === 'encyclopedia')}
+
+        <div class="mob-drawer-sec" style="margin-top:8px;">ACCOUNT</div>
+        ${row('drawer_settings', 'Settings', 'data-action="drawer-nav" data-tab="settings"', s.selectedTab === 'settings')}
+        ${row('drawer_logout', 'Stop tutorial', 'data-action="dismiss-guide"')}
+      </aside>
+    `;
+  }
 
   return `
     <div class="drawer-backdrop" data-action="close-drawer"></div>
     <aside class="simco-drawer mob-drawer" aria-label="Mobile Navigation Drawer">
       <div class="mob-drawer-sec">GAME</div>
-      ${row(icoMap, 'Map', 'data-action="mob-nav-map"', s.selectedTab === 'map')}
-      ${row(icoBox, 'Warehouse', 'data-action="drawer-nav" data-tab="warehouse"', s.selectedTab === 'warehouse')}
-      ${row(icoSwap, 'Exchange', 'data-action="drawer-nav" data-tab="market"', s.selectedTab === 'market')}
-      ${row(icoContract, 'Contracts', 'data-action="drawer-nav" data-tab="contracts"', s.selectedTab === 'contracts')}
-      ${row(icoHq, 'Headquarters', 'data-action="drawer-hq" data-sub="overview"', s.selectedTab === 'hq' && s.selectedHqSubTab !== 'achievements')}
-      ${row(icoExec, 'Executives', 'data-action="drawer-nav" data-tab="executives"', s.selectedTab === 'executives')}
-      ${row(icoGavel, 'Auctions & Gov', 'data-action="drawer-nav" data-tab="auctions"', s.selectedTab === 'auctions')}
-      ${row(icoTrophy, 'Achievements', 'data-action="drawer-hq" data-sub="achievements"', s.selectedTab === 'hq' && s.selectedHqSubTab === 'achievements')}
-      ${row(icoBook, 'Library', 'data-action="drawer-nav" data-tab="library"', s.selectedTab === 'library')}
-      ${row(icoCap, 'Encyclopedia', 'data-action="drawer-nav" data-tab="encyclopedia"', s.selectedTab === 'encyclopedia')}
-      ${row(icoExec, 'Companies (200)', 'data-action="open-roster-200"', false, '200')}
-      ${row(icoCalc, 'Simulator', 'data-action="drawer-nav" data-tab="simulator"', s.selectedTab === 'simulator')}
-      ${row(icoFlask, 'AI Testing Lab', 'data-action="drawer-nav" data-tab="ai_lab"', s.selectedTab === 'ai_lab')}
-      ${row(icoPulse, 'Experimental', 'data-action="drawer-nav" data-tab="exchange_lab"', s.selectedTab === 'exchange_lab', 'EXP')}
+      ${row('drawer_about', 'About', 'data-action="drawer-nav" data-tab="profile"', s.selectedTab === 'profile')}
+      ${row('drawer_realms', 'Realms', `data-action="switch-realm" data-realm="${s.realm === 0 ? 1 : 0}"`, false, `R${s.realm}`)}
+      ${row('drawer_achievements', 'Achievements', 'data-action="drawer-hq" data-sub="achievements"', s.selectedTab === 'hq' && s.selectedHqSubTab === 'achievements')}
+      ${row('drawer_library', 'Library', 'data-action="drawer-nav" data-tab="library"', s.selectedTab === 'library')}
+      ${row('drawer_encyclopedia', 'Encyclopedia', 'data-action="drawer-nav" data-tab="encyclopedia"', s.selectedTab === 'encyclopedia')}
+      ${row('nav_map', 'Campus Map', 'data-action="mob-nav-map"', s.selectedTab === 'map')}
+      ${row('nav_warehouse', 'Warehouse', 'data-action="drawer-nav" data-tab="warehouse"', s.selectedTab === 'warehouse')}
+      ${row('nav_exchange', 'Exchange', 'data-action="drawer-nav" data-tab="market"', s.selectedTab === 'market')}
+      ${row('hq_statements', 'Contracts', 'data-action="drawer-nav" data-tab="contracts"', s.selectedTab === 'contracts')}
+      ${row('hq_charts', 'Headquarters', 'data-action="drawer-hq" data-sub="overview"', s.selectedTab === 'hq' && s.selectedHqSubTab !== 'achievements')}
+      ${row('hq_executives', 'Executives', 'data-action="drawer-nav" data-tab="executives"', s.selectedTab === 'executives')}
+      ${row('ex_gavel', 'Auctions & Gov', 'data-action="drawer-nav" data-tab="auctions"', s.selectedTab === 'auctions')}
+      ${row('enc_collectors', 'Companies (400)', 'data-action="open-roster-200"', false, '400')}
+      ${row('wh_summary_bars', 'Simulator', 'data-action="drawer-nav" data-tab="simulator"', s.selectedTab === 'simulator')}
+      ${row('wh_research_flask', 'AI Testing Lab', 'data-action="drawer-nav" data-tab="ai_lab"', s.selectedTab === 'ai_lab')}
+      ${row('ex_candlestick', 'Experimental', 'data-action="drawer-nav" data-tab="exchange_lab"', s.selectedTab === 'exchange_lab', 'EXP')}
+
+      <div class="mob-drawer-divider"></div>
+      <div class="mob-drawer-sec">COMMUNITY</div>
+      ${row('drawer_creators', 'Creators Club', 'data-action="mob-community-modal" data-kind="creators"')}
+      ${row('drawer_skin_shop', 'Skin shop', 'data-action="mob-community-modal" data-kind="skins"')}
+      ${row('drawer_referral', 'Referral program', 'data-action="mob-community-modal" data-kind="referral"')}
+      ${row('drawer_redeem', 'Redeem Code', 'data-action="mob-community-modal" data-kind="redeem"')}
 
       <div class="mob-drawer-divider"></div>
       <div class="mob-drawer-sec">ACCOUNT</div>
-      ${row(icoProfile, 'Company Profile', 'data-action="drawer-nav" data-tab="profile"', s.selectedTab === 'profile')}
-      ${row(icoGlobe, 'Realms', `data-action="switch-realm" data-realm="${s.realm === 0 ? 1 : 0}"`, false, `R${s.realm}`)}
-      ${row(icoSave, 'Saves & New Start', 'data-action="open-saves-modal"', false)}
-      ${row(icoBolt, 'Dev Mode', 'data-action="toggle-dev-mode"', Boolean(s.devMode), s.devMode ? 'ON ∞' : 'OFF')}
-      ${row(icoGear, 'Settings', 'data-action="drawer-nav" data-tab="settings"', s.selectedTab === 'settings')}
-      ${row(icoTheme, `Theme: ${s.theme === 'dark' ? 'Dark' : 'Light'}`, 'data-action="toggle-theme"', false)}
-      ${row(icoDesktop, 'Desktop Mode', 'data-action="toggle-mobile-mode"', false)}
+      ${row('drawer_notes', 'Notes', 'data-action="mob-community-modal" data-kind="notes"')}
+      ${row('drawer_settings', 'Settings', 'data-action="drawer-nav" data-tab="settings"', s.selectedTab === 'settings')}
+      ${row('drawer_realms', 'Saves & New Start', 'data-action="open-saves-modal"')}
+      ${row('star_outline', 'Dev Mode', 'data-action="toggle-dev-mode"', Boolean(s.devMode), s.devMode ? 'ON ∞' : 'OFF')}
+      ${row('drawer_logout', 'Log out / Saves', 'data-action="open-saves-modal"')}
     </aside>
   `;
 }
@@ -718,7 +789,7 @@ function renderMobileProductGrid(s: GameState, plot: PlotState): string {
         <button class="mob-prod-tile ${isOwned ? 'owned' : ''}" data-action="mob-select-recipe" data-recipe="${rec.id}">
           <div class="mob-prod-tile-top">
             <div class="mob-prod-meta">
-              ${isOwned ? `<span class="mob-prod-owned">${boxStackIconSvg(14)} ${fmtCompactQty(owned)}</span>` : ''}
+              ${isOwned ? `<span class="mob-prod-owned">${uiIcon('nav_warehouse', 'mob-ui-ico-xs')} ${fmtCompactQty(owned)}</span>` : ''}
               <span class="mob-prod-batch">+ ${fmtCompactQty(isOwned && owned > 50 ? Math.min(100_000, Math.round(ratePerHr * 112)) : previewVal)}</span>
             </div>
             <img class="mob-prod-art" src="${getItemArtworkUrl(rec.outputId)}" alt="${out.name}" loading="lazy" />
@@ -772,11 +843,11 @@ function renderMobileProductConfigurator(
   return `
     <div class="mob-glass-card" style="padding-bottom:14px;">
       <div class="mob-cfg-head">
-        <button class="mob-cfg-back" data-action="mob-recipe-back" aria-label="Back to products">‹</button>
+        <button class="mob-cfg-back" data-action="mob-recipe-back" aria-label="Back to products">${uiIcon('util_chevron_left', 'mob-ui-ico-sm')}</button>
         <div class="mob-cfg-title">${out.name}</div>
         <div class="mob-cfg-icons">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" style="opacity:0.65;"><path d="M12 2a4 4 0 0 1 4 4c0 1.95-1.4 3.58-3.25 3.93V21l-.75 1-.75-1V9.93A4.002 4.002 0 0 1 12 2z"/></svg>
-          <button class="mob-q-help" data-action="enc-open-item" data-item="${rec.outputId}" style="border:none;cursor:pointer;" aria-label="Encyclopedia">?</button>
+          ${uiIcon('util_pin', 'mob-ui-ico-sm mob-ui-ico-muted')}
+          <button class="mob-cfg-help-btn" data-action="enc-open-item" data-item="${rec.outputId}" aria-label="Encyclopedia">${uiIcon('util_help_circle', 'mob-ui-ico-sm')}</button>
         </div>
       </div>
 
@@ -808,11 +879,11 @@ function renderMobileProductConfigurator(
         <div class="mob-time-row">
           <button class="mob-time-btn" data-action="mob-by-time" data-qty="${qty1h}" data-label="1h">1hr</button>
           <button class="mob-time-edit" data-action="mob-by-time" data-qty="${qty1h}" data-label="1h" aria-label="Set 1hr">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            ${uiIcon('bld_rename_edit', 'mob-ui-ico-xs')}
           </button>
           <button class="mob-time-btn" data-action="mob-by-time" data-qty="${qty2h}" data-label="2h">2hr</button>
           <button class="mob-time-edit" data-action="mob-by-time" data-qty="${qty2h}" data-label="2h" aria-label="Set 2hr">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            ${uiIcon('bld_rename_edit', 'mob-ui-ico-xs')}
           </button>
           <button class="mob-time-btn" data-action="mob-by-time" data-qty="${qtyMax}" data-label="max">MAX</button>
         </div>
@@ -916,14 +987,14 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
   const downgradeDisabled = plot.level <= 1 || isBusy || Boolean(plot.inAuction);
   const nextIdle = findNextIdlePlot(s, plot.index);
 
-  const icoControl = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 10v10"/><path d="M8.5 20h7"/><circle cx="12" cy="7" r="1.5" fill="currentColor"/><path d="M7.5 11.5a6.5 6.5 0 0 1 0-9"/><path d="M16.5 11.5a6.5 6.5 0 0 0 0-9"/></svg>`;
-  const icoRobot = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2"/><path d="M8 17l5-7 5 2"/><path d="M18 12l2-3"/><path d="M18 12l2 3"/><rect x="3" y="19" width="8" height="2" rx="1" fill="#d9a036" stroke="none"/></svg>`;
-  const icoRename = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>`;
-  const icoUp = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V7a2 2 0 0 1 2-2h1"/><polyline points="8 9 12 5 16 9"/></svg>`;
-  const icoDown = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v12a2 2 0 0 0 2 2h1"/><polyline points="8 15 12 19 16 15"/></svg>`;
-  const icoMove = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>`;
-  const icoAuction = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M14.7 3.3l6 6-2 2-1.4-1.4-5.2 5.2 1.4 1.4-2 2-6-6 2-2 1.4 1.4 5.2-5.2-1.4-1.4 2-2zM3 19h10v2H3v-2z"/></svg>`;
-  const icoScrap = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 6h16l1 4a2.5 2.5 0 0 1-2.5 2.5c-.6 0-1.1-.2-1.5-.6-.4.4-.9.6-1.5.6s-1.1-.2-1.5-.6c-.4.4-.9.6-1.5.6s-1.1-.2-1.5-.6c-.4.4-.9.6-1.5.6s-1.1-.2-1.5-.6c-.4.4-.9.6-1.5.6A2.5 2.5 0 0 1 3 10l1-4zm1 8h14v6H5v-6z"/></svg>`;
+  const icoControl = uiIcon('bld_control_radio', 'mob-ui-ico-btn');
+  const icoRobot = uiIcon('bld_robots', 'mob-ui-ico-btn');
+  const icoRename = uiIcon('bld_rename_edit', 'mob-ui-ico-btn');
+  const icoUp = uiIcon('bld_upgrade', 'mob-ui-ico-btn');
+  const icoDown = uiIcon('bld_downgrade', 'mob-ui-ico-btn');
+  const icoMove = uiIcon('bld_reposition', 'mob-ui-ico-btn');
+  const icoAuction = uiIcon('ex_gavel', 'mob-ui-ico-btn');
+  const icoScrap = uiIcon('bld_scrap_shop', 'mob-ui-ico-btn');
 
   const moreMenuHtml = draft.showBuildingMore
     ? `
@@ -1053,19 +1124,21 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
       <div class="mob-insp-top">
         <div class="mob-insp-left">
           <div class="mob-sq-row">
-            <button class="mob-sq-btn ${draft.showBuildingMore ? 'active' : ''}" data-action="toggle-building-more" aria-label="More actions">•••</button>
+            <button class="mob-sq-btn ${draft.showBuildingMore ? 'active' : ''}" data-action="toggle-building-more" aria-label="More actions">
+              ${uiIcon('bld_actions_dots', 'mob-ui-ico-sq')}
+            </button>
             <button class="mob-sq-btn" ${upgradeDisabled ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plot.index}" aria-label="Upgrade building">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V7a2 2 0 0 1 2-2h1"/><polyline points="8 9 12 5 16 9"/></svg>
+              ${uiIcon('bld_upgrade', 'mob-ui-ico-sq')}
             </button>
             <button class="mob-sq-btn" ${downgradeDisabled ? 'disabled' : ''} disabled aria-label="Downgrade building">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v12a2 2 0 0 0 2 2h1"/><polyline points="8 15 12 19 16 15"/></svg>
+              ${uiIcon('bld_downgrade', 'mob-ui-ico-sq')}
             </button>
             <button class="mob-sq-btn" ${scrapDisabled ? 'disabled' : ''} data-action="demolish" data-plot="${plot.index}" aria-label="Scrap building">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M4 6h16l1 4a2.5 2.5 0 0 1-2.5 2.5c-.6 0-1.1-.2-1.5-.6-.4.4-.9.6-1.5.6s-1.1-.2-1.5-.6c-.4.4-.9.6-1.5.6s-1.1-.2-1.5-.6c-.4.4-.9.6-1.5.6s-1.1-.2-1.5-.6c-.4.4-.9.6-1.5.6A2.5 2.5 0 0 1 3 10l1-4zm1 8h14v6H5v-6z"/></svg>
+              ${uiIcon('bld_scrap_shop', 'mob-ui-ico-sq')}
             </button>
           </div>
           <button class="mob-enc-link" data-action="enc-open-building" data-building="${def.type}">
-            <span class="mob-q-dot">?</span><span>Encyclopedia</span>
+            ${uiIcon('util_help_circle', 'mob-ui-ico-blue-sm')}<span>Encyclopedia</span>
           </button>
           <div class="mob-bldg-heading">
             <div class="mob-bldg-name">${displayName}</div>
@@ -1096,14 +1169,25 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
 export function renderMobileMapTabShell(s: GameState, draft: UiDraft): string {
   const inspectorOpen = Boolean(draft.mobileInspectorOpen);
   const selectedPlot = s.plots[s.selectedPlot] ?? s.plots[0];
+  const tutActive = isMobileTutorialActive(s);
+  const tutBannerHtml = tutActive
+    ? `<button type="button" class="mob-tut-banner" data-action="select-tab" data-tab="market">
+        <div class="mob-tut-pa">${paPortraitSvg(48)}</div>
+        <div class="mob-tut-text">
+          <span class="mob-tut-arrow">→</span>
+          <span class="mob-tut-label">Sell apples</span>
+        </div>
+        <img class="mob-tut-reward-ico" src="${getItemArtworkUrl('apples')}" alt="" aria-hidden="true" />
+      </button>
+      <button type="button" class="mob-tut-exchange-cta" data-action="select-tab" data-tab="market">↑ Go to the exchange</button>`
+    : '';
+
   return `
     <div class="mob-map-wrap">
+      ${tutBannerHtml}
       <canvas id="campus-canvas" aria-label="Isometric HQ Industrial Campus"></canvas>
       <button class="mob-map-fab" data-action="mob-open-inspector" title="Inspect selected slot" aria-label="Inspect selected slot">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="12" y1="3" x2="12" y2="9"/><line x1="9" y1="6" x2="15" y2="6"/>
-          <path d="M5 17l4-1 5.5 1.5c1 .3 1.5 1.5.7 2.2l-1 .8H6.5L3 19.5V16l2 1z"/>
-        </svg>
+        ${uiIcon('map_build_fab', 'mob-ui-ico-fab')}
       </button>
       ${
         inspectorOpen
@@ -1197,7 +1281,7 @@ export function renderMobileConstructionModalHtml(s: GameState, m: ActiveModal):
           ${
             !hasAll
               ? `<button class="mob-upg-buy-btn" ${canBuyMissing ? '' : 'disabled'} data-action="mob-buy-missing-build">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 2 21 6 17 10"/><line x1="3" y1="6" x2="21" y2="6"/><polyline points="7 14 3 18 7 22"/><line x1="21" y1="18" x2="3" y2="18"/></svg>
+                  ${uiIcon('ex_swap_toggle', 'mob-ui-ico-sm')}
                   <span>BUY MISSING</span>
                 </button>`
               : ''

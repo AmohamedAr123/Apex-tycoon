@@ -86,3 +86,11 @@ export function getItemArtworkUrl(itemId: string): string {
   const file = ITEM_ARTWORK_FILE_MAP[itemId] ?? itemId;
   return `${ITEM_ARTWORK_URL}/${encodeURIComponent(file)}.png`;
 }
+
+// Local 128x128 transparent monochrome PNG icons sliced from reference UI sheets
+export const UI_ICON_URL = '/assets/ui_icons';
+
+export function getUiIconUrl(name: string): string {
+  return `${UI_ICON_URL}/${encodeURIComponent(name)}.png`;
+}
+

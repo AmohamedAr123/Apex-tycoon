@@ -39,6 +39,7 @@ import {
 } from '../sim/engine';
 import type { B2BContract, BuildingAuction, GameState, HqSubTab, ResourceCategory, ResourceId, TransactionEntry } from '../types';
 import type { UiDraft } from './render';
+import { paPortraitSvg, uiIcon } from './mobile';
 
 function esc(str: string): string {
   return String(str ?? '')
@@ -403,55 +404,19 @@ export function renderMobileMarketTickerHtml(s: GameState): string {
 }
 
 function renderMobileExchangeSubNavHtml(active: UiDraft['mobileMarketSubTab']): string {
-  const items: Array<{ id: UiDraft['mobileMarketSubTab']; label: string; svg: string }> = [
-    {
-      id: 'resources',
-      label: 'Resources',
-      svg:
-        active === 'resources'
-          ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zM7.16 14.26l.03-.12.9-1.64h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49A1 1 0 0 0 20 3.5H5.21l-.94-2H1v2h2l3.6 7.59-1.35 2.44C4.52 15.37 5.48 17 7 17h12v-2H7.42c-.14 0-.25-.11-.26-.24z"/></svg>`
-          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>`,
-    },
-    {
-      id: 'orders',
-      label: 'My Orders',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="1.5"/><circle cx="12" cy="12" r="2.8"/><circle cx="6" cy="12" r="0.8" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="0.8" fill="currentColor" stroke="none"/></svg>`,
-    },
-    {
-      id: 'boosts',
-      label: 'Sim Boosts',
-      svg: `<svg viewBox="0 0 24 24" fill="${active === 'boosts' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><polygon points="6 3 18 3 22 9 12 21 2 9 6 3"/>${active === 'boosts' ? '' : '<line x1="2" y1="9" x2="22" y2="9"/><polyline points="6 3 12 21 18 3"/>'}</svg>`,
-    },
-    {
-      id: 'bonds',
-      label: 'Bonds',
-      svg:
-        active === 'bonds'
-          ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 14.5v1h-2v-1c-1-.15-1.8-.65-2.1-1.5l1.3-.55c.25.55.65.85 1.35.85.7 0 1.15-.3 1.15-.75 0-.45-.3-.7-1.2-.95-1.35-.35-2.25-.9-2.25-2.15 0-1.05.75-1.8 1.75-2V9.5h2v1c.85.15 1.45.55 1.85 1.25l-1.25.6c-.2-.4-.5-.7-1.1-.7-.65 0-1 .3-1 .65 0 .4.35.6 1.3.9 1.45.4 2.2.95 2.2 2.2 0 1.15-.75 1.9-1.95 2.1z"/></svg>`
-          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 10.5v7M13.8 12.1a1.8 1.8 0 0 0-1.8-1c-1 0-1.8.55-1.8 1.35s.7 1.15 1.8 1.4 1.8.65 1.8 1.45-0.8 1.4-1.8 1.4a2 2 0 0 1-1.85-1"/></svg>`,
-    },
-    {
-      id: 'gov_orders',
-      label: 'Government orders',
-      svg:
-        active === 'gov_orders'
-          ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L2 8.5V10h20V8.5L12 3zM4 11.5v7H2.5V21h19v-2.5H20v-7h-2.5v7h-3v-7h-5v7h-3v-7H4z"/></svg>`
-          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 18h14"/><path d="M6 18v-7"/><path d="M10 18v-7"/><path d="M14 18v-7"/><path d="M18 18v-7"/><path d="M3 10l9-6 9 6H3z"/></svg>`,
-    },
-    {
-      id: 'auctions',
-      label: 'Building auctions',
-      svg:
-        active === 'auctions'
-          ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13.9 2.6l7.5 7.5-2.1 2.1-1.4-1.4-4.7 4.7 1.4 1.4-2.1 2.1-7.5-7.5 2.1-2.1 1.4 1.4 4.7-4.7-1.4-1.4 2.1-2.1zM3 19.5h11V22H3v-2.5z"/></svg>`
-          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14.5 3.5l6 6-2.5 2.5-6-6 2.5-2.5z"/><path d="M9 9l6 6"/><path d="M4.5 18.5l6-6"/><path d="M2 21h10"/></svg>`,
-    },
+  const items: Array<{ id: UiDraft['mobileMarketSubTab']; label: string; icon: string }> = [
+    { id: 'resources', label: 'Resources', icon: 'ex_cart' },
+    { id: 'orders', label: 'My Orders', icon: 'ex_banknote' },
+    { id: 'boosts', label: 'Sim Boosts', icon: 'ex_diamond' },
+    { id: 'bonds', label: 'Bonds', icon: 'hq_statements' },
+    { id: 'gov_orders', label: 'Government orders', icon: 'ex_gov_orders' },
+    { id: 'auctions', label: 'Building auctions', icon: 'ex_gavel' },
   ];
   return `
     <div class="mob-subnav-bar mob-subnav-6">
       ${items
         .map(
-          (it) => `<button class="mob-subnav-btn ${active === it.id ? 'active' : ''}" data-action="mob-mkt-sub" data-sub="${it.id}" title="${it.label}" aria-label="${it.label}">${it.svg}</button>`
+          (it) => `<button class="mob-subnav-btn ${active === it.id ? 'active' : ''}" data-action="mob-mkt-sub" data-sub="${it.id}" title="${it.label}" aria-label="${it.label}">${uiIcon(it.icon, 'mob-ui-ico-subnav')}</button>`
         )
         .join('')}
     </div>
@@ -635,14 +600,14 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
   return `
     <div class="mob-mkt-detail">
       <div class="mob-mkt-subheader">
-        <button class="mob-mkt-back" data-action="mob-mkt-back">‹ Resources</button>
+        <button class="mob-mkt-back" data-action="mob-mkt-back">${uiIcon('util_chevron_left', 'mob-ui-ico-blue-sm')}<span>Resources</span></button>
         <div class="mob-mkt-item-mid">
           <button class="mob-mkt-nav-arr" data-action="mob-mkt-open-item" data-item="${prevItem.id}" aria-label="Previous item">«</button>
           <img class="mob-mkt-item-ico" src="${getItemArtworkUrl(item.id)}" alt="${esc(item.name)}" />
           <span class="mob-mkt-item-name">${esc(item.name)}${supportsQ && q > 0 ? ` Q${q}` : ''}</span>
-          <button class="mob-q-help mob-mkt-help-btn" data-action="enc-open-item" data-item="${item.id}" aria-label="Encyclopedia">?</button>
+          <button class="mob-mkt-help-ico-btn" data-action="enc-open-item" data-item="${item.id}" aria-label="Encyclopedia">${uiIcon('util_help_circle', 'mob-ui-ico-sm')}</button>
           <button class="mob-mkt-chart-btn" data-action="mob-mkt-toggle-chart" aria-label="Price Chart">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="10" width="3" height="10" rx="0.5"/><rect x="10.5" y="4" width="3" height="16" rx="0.5"/><rect x="17" y="13" width="3" height="7" rx="0.5"/></svg>
+            ${uiIcon('ex_candlestick', 'mob-ui-ico-blue-sm')}
           </button>
           <button class="mob-mkt-nav-arr" data-action="mob-mkt-open-item" data-item="${nextItem.id}" aria-label="Next item">»</button>
         </div>
@@ -667,7 +632,7 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
             value="${esc(draft.mobileMarketQty)}"
             data-draft-input="mobileMarketQty"
           />
-          <svg class="mob-mkt-pin" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>
+          <span class="mob-mkt-pin">${uiIcon('util_pin', 'mob-ui-ico-xs mob-ui-ico-muted')}</span>
         </div>
         <button
           id="mob-mkt-submit-btn"
@@ -681,7 +646,7 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
           title="${side === 'buy' ? 'Switch to Sell' : 'Switch to Buy'}"
           aria-label="Toggle Buy or Sell"
         >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="8" x2="19" y2="8"/><polyline points="15 4 19 8 15 12"/><line x1="19" y1="16" x2="5" y2="16"/><polyline points="9 12 5 16 9 20"/></svg>
+          ${uiIcon('ex_swap_toggle', 'mob-ui-ico-inv mob-ui-ico-swap')}
         </button>
       </div>
     </div>
@@ -889,11 +854,11 @@ function renderMobileExchangeBondsHtml(s: GameState, draft: UiDraft): string {
     <div class="mob-sheet-scroll mob-exch-page">
       <div class="mob-exch-hdr">
         <div class="mob-exch-hdr-left">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 14.5v1h-2v-1c-1-.15-1.8-.65-2.1-1.5l1.3-.55c.25.55.65.85 1.35.85.7 0 1.15-.3 1.15-.75 0-.45-.3-.7-1.2-.95-1.35-.35-2.25-.9-2.25-2.15 0-1.05.75-1.8 1.75-2V9.5h2v1c.85.15 1.45.55 1.85 1.25l-1.25.6c-.2-.4-.5-.7-1.1-.7-.65 0-1 .3-1 .65 0 .4.35.6 1.3.9 1.45.4 2.2.95 2.2 2.2 0 1.15-.75 1.9-1.95 2.1z"/></svg>
+          ${uiIcon('hq_statements', 'mob-ui-ico-sm')}
           <span>Bonds</span>
         </div>
         <button class="mob-exch-guide-link" data-action="drawer-nav" data-tab="library">
-          ${newspaperIconSvg()}
+          ${uiIcon('util_guide_news', 'mob-ui-ico-blue-sm')}
           <span>Bonds guide</span>
         </button>
       </div>
@@ -995,21 +960,21 @@ function renderMobileExchangeGovOrdersHtml(s: GameState): string {
       ${
         tooSmall
           ? `<div class="mob-warn-banner">
-              <div><span class="mob-warn-tri">▲</span> Your company is too small to participate in Government Orders.</div>
+              <div class="mob-warn-line">${uiIcon('util_warning', 'mob-ui-ico-xs')} <span>Your company is too small to participate in Government Orders.</span></div>
               <button class="mob-link-btn" data-action="mob-open-levels-guide">Levels</button>
             </div>
             <div class="mob-warn-banner">
-              <div><span class="mob-warn-tri">▲</span> Your company was not assigned a tier, you cannot bid and participate. Try again next week.</div>
+              <div class="mob-warn-line">${uiIcon('util_warning', 'mob-ui-ico-xs')} <span>Your company was not assigned a tier, you cannot bid and participate. Try again next week.</span></div>
             </div>`
           : ''
       }
       <div class="mob-exch-hdr">
         <div class="mob-exch-hdr-left">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L2 8.5V10h20V8.5L12 3zM4 11.5v7H2.5V21h19v-2.5H20v-7h-2.5v7h-3v-7h-5v7h-3v-7H4z"/></svg>
+          ${uiIcon('ex_gov_orders', 'mob-ui-ico-sm')}
           <span>Government orders</span>
         </div>
         <button class="mob-exch-guide-link" data-action="drawer-nav" data-tab="library">
-          ${newspaperIconSvg()}
+          ${uiIcon('util_guide_news', 'mob-ui-ico-blue-sm')}
           <span>Government orders guide</span>
         </button>
       </div>
@@ -1122,7 +1087,7 @@ function renderMobileAuctionCardHtml(auc: BuildingAuction, s: GameState, draft: 
   return `
     <div class="mob-auc-card ${isOpenBid ? 'open' : ''}">
       <button type="button" class="mob-auc-bookmark ${isBookmarked ? 'active' : ''}" data-action="mob-auc-bookmark" data-auction="${esc(auc.id)}" aria-label="Bookmark auction">
-        <svg width="13" height="16" viewBox="0 0 16 20" fill="${isBookmarked ? '#e69500' : '#f5a623'}"><path d="M2 1h12a1 1 0 0 1 1 1v17l-7-4.2L1 19V2a1 1 0 0 1 1-1z"/></svg>
+        ${uiIcon('ex_bookmark', isBookmarked ? 'mob-ui-ico-amber-fill' : 'mob-ui-ico-amber')}
       </button>
 
       <button type="button" class="mob-auc-main-tap" data-action="mob-auc-open-bid" data-auction="${esc(auc.id)}">
@@ -1189,11 +1154,11 @@ function renderMobileExchangeAuctionsHtml(s: GameState, draft: UiDraft): string 
     <div class="mob-sheet-scroll mob-exch-page">
       <div class="mob-exch-hdr">
         <div class="mob-exch-hdr-left">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M13.9 2.6l7.5 7.5-2.1 2.1-1.4-1.4-4.7 4.7 1.4 1.4-2.1 2.1-7.5-7.5 2.1-2.1 1.4 1.4 4.7-4.7-1.4-1.4 2.1-2.1zM3 19.5h11V22H3v-2.5z"/></svg>
+          ${uiIcon('ex_gavel', 'mob-ui-ico-sm')}
           <span>Building auctions</span>
         </div>
         <button class="mob-exch-guide-link" data-action="drawer-nav" data-tab="library">
-          ${newspaperIconSvg()}
+          ${uiIcon('util_guide_news', 'mob-ui-ico-blue-sm')}
           <span>Building auctions</span>
         </button>
       </div>
@@ -1201,7 +1166,7 @@ function renderMobileExchangeAuctionsHtml(s: GameState, draft: UiDraft): string 
       ${
         tooSmall
           ? `<div class="mob-warn-banner mob-auc-warn">
-              <div class="mob-auc-warn-txt"><span class="mob-warn-tri">▲</span> Your company is too small to participate in building auctions</div>
+              <div class="mob-auc-warn-txt mob-warn-line">${uiIcon('util_warning', 'mob-ui-ico-xs')} <span>Your company is too small to participate in building auctions</span></div>
               <button class="mob-auc-levels-btn" data-action="mob-open-levels-guide">ENCYCLOPEDIA LEVELS</button>
             </div>`
           : ''
@@ -1215,7 +1180,7 @@ function renderMobileExchangeAuctionsHtml(s: GameState, draft: UiDraft): string 
 
       <div class="mob-auc-filter-bar">
         <button class="mob-auc-filter-btn" data-action="mob-auc-toggle-filter">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M3 4h18l-7 8.5V19l-4 2v-8.5L3 4z"/></svg>
+          ${uiIcon('ex_filter', 'mob-ui-ico-xs')}
           <span>FILTER AUCTIONS${filterType !== 'all' ? `: ${esc(BUILDINGS[filterType]?.name ?? filterType)}` : ''}</span>
         </button>
       </div>
@@ -1278,52 +1243,24 @@ export function renderMobileMarketTabHtml(s: GameState, draft: UiDraft): string 
 // ================================================================
 
 function renderMobileWarehouseSubNavHtml(active: UiDraft['mobileWarehouseSubTab']): string {
-  const btns: Array<{ id: UiDraft['mobileWarehouseSubTab']; label: string; svg: string }> = [
-    {
-      id: 'total',
-      label: 'Overview',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 17 4 7"/><polyline points="4 17 20 17"/><polyline points="6 14 10 10 14 13 19 8"/></svg>`,
-    },
-    {
-      id: 'inventory',
-      label: 'Warehouse',
-      svg:
-        active === 'inventory'
-          ? `<svg viewBox="0 0 24 24" fill="currentColor"><rect x="7.5" y="3" width="9" height="7.5" rx="1.2"/><rect x="2.5" y="12" width="8.5" height="8" rx="1.2"/><rect x="13" y="12" width="8.5" height="8" rx="1.2"/><rect x="11.4" y="3" width="1.2" height="3" fill="#f6f8f9"/><rect x="6.15" y="12" width="1.2" height="3" fill="#f6f8f9"/><rect x="16.65" y="12" width="1.2" height="3" fill="#f6f8f9"/></svg>`
-          : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="7" y="3" width="10" height="8" rx="1"/><rect x="2" y="12" width="9" height="8" rx="1"/><rect x="13" y="12" width="9" height="8" rx="1"/></svg>`,
-    },
-    {
-      id: 'outgoing',
-      label: 'Outgoing',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M12 12l4-4"/><path d="M9 17h6"/></svg>`,
-    },
-    {
-      id: 'incoming',
-      label: 'Incoming',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="8" y1="10" x2="16" y2="10"/><line x1="8" y1="14" x2="16" y2="14"/><line x1="8" y1="18" x2="12" y2="18"/></svg>`,
-    },
-    {
-      id: 'stats',
-      label: 'Contracts',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 17 4 7"/><line x1="4" y1="17" x2="20" y2="17"/><line x1="8" y1="10" x2="18" y2="10"/><line x1="8" y1="13.5" x2="14" y2="13.5"/></svg>`,
-    },
-    {
-      id: 'rd',
-      label: 'R&D',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a1.5 1.5 0 0 0 1.3 2.2h12.4a1.5 1.5 0 0 0 1.3-2.2L14 9.5V3"/></svg>`,
-    },
+  // Matches Images 8, 9, 10, 45: Overview, Inventory, Incoming (3), Outgoing (4), Valuation (5), Research (6)
+  const btns: Array<{ id: UiDraft['mobileWarehouseSubTab']; label: string; icon: string }> = [
+    { id: 'total', label: 'Overview', icon: 'hq_charts' },
+    { id: 'inventory', label: 'Warehouse', icon: 'nav_warehouse' },
+    { id: 'incoming', label: 'Incoming', icon: 'wh_incoming' },
+    { id: 'outgoing', label: 'Outgoing', icon: 'hq_statements' },
+    { id: 'stats', label: 'Summary', icon: 'wh_summary_bars' },
+    { id: 'rd', label: 'R&D', icon: 'wh_research_flask' },
   ];
   return `
     <div class="mob-subnav-bar mob-subnav-6">
       ${btns
         .map((b) => {
           const action =
-            b.id === 'stats'
-              ? 'data-action="select-tab" data-tab="contracts"'
-              : b.id === 'rd'
-                ? 'data-action="jump-hq" data-sub="rd"'
-                : `data-action="mob-wh-sub" data-sub="${b.id}"`;
-          return `<button class="mob-subnav-btn ${active === b.id ? 'active' : ''}" ${action} title="${b.label}" aria-label="${b.label}">${b.svg}</button>`;
+            b.id === 'rd'
+              ? 'data-action="jump-hq" data-sub="rd"'
+              : `data-action="mob-wh-sub" data-sub="${b.id}"`;
+          return `<button class="mob-subnav-btn ${active === b.id ? 'active' : ''}" ${action} title="${b.label}" aria-label="${b.label}">${uiIcon(b.icon, 'mob-ui-ico-subnav')}</button>`;
         })
         .join('')}
     </div>
@@ -1346,7 +1283,7 @@ function catDisplayName(cat: string): string {
   return map[cat] ?? cat.charAt(0).toUpperCase() + cat.slice(1);
 }
 
-function renderMobileWhTotalHtml(s: GameState): string {
+function renderMobileWhTotalHtml(s: GameState, draft: UiDraft): string {
   const groups = new Map<string, Array<{ itemId: string; name: string; quality: number; qty: number; val: number }>>();
   let invTotal = 0;
 
@@ -1372,6 +1309,7 @@ function renderMobileWhTotalHtml(s: GameState): string {
   const outgoing = s.contracts.filter((c) => c.status === 'pending_outgoing');
   const outTotal = outgoing.reduce((sum, c) => sum + c.qty * c.unitPrice, 0);
   const grandTotal = invTotal + ordersTotal + outTotal;
+  const collapsed = draft.whCollapsedCats ?? {};
 
   const orderRank = (cat: string) => {
     const idx = SIMCO_CATEGORY_ORDER.findIndex((c) => c.id === cat);
@@ -1381,28 +1319,36 @@ function renderMobileWhTotalHtml(s: GameState): string {
     .sort((a, b) => orderRank(a[0]) - orderRank(b[0]))
     .map(([cat, rows]) => {
       const subTot = rows.reduce((x, r) => x + r.val, 0);
+      const isCollapsed = Boolean(collapsed[cat]);
       return `
-        <div class="mob-sec-bar">
-          <span>⌄ ${catDisplayName(cat)}</span>
+        <button type="button" class="mob-sec-bar mob-acc-toggle" data-action="mob-wh-toggle-cat" data-cat="${esc(cat)}" aria-expanded="${isCollapsed ? 'false' : 'true'}">
+          <span class="mob-acc-hdr-l">${uiIcon('util_chevron_right', isCollapsed ? 'mob-ui-ico-chev' : 'mob-ui-ico-chev rot90')} <span>${catDisplayName(cat)}</span></span>
           <span class="mob-sec-bar-val">${fmtUsdPlain(subTot)}</span>
-        </div>
-        <div class="mob-acc-rows">
-          ${rows
-            .sort((a, b) => b.val - a.val)
-            .map(
-              (r) => `
-              <button class="mob-acc-row" data-action="mob-mkt-open-item" data-item="${r.itemId}">
-                <span class="mob-acc-name">${esc(r.name)}${itemSupportsQuality(r.itemId) ? ` Q${r.quality}` : ''}</span>
-                <span class="mob-acc-qty">${r.qty.toLocaleString('en-US')}</span>
-                <span class="mob-acc-val">${fmtUsdPlain(r.val)}</span>
-              </button>
-            `
-            )
-            .join('')}
-        </div>
+        </button>
+        ${
+          isCollapsed
+            ? ''
+            : `<div class="mob-acc-rows">
+                ${rows
+                  .sort((a, b) => b.val - a.val)
+                  .map(
+                    (r) => `
+                    <button class="mob-acc-row" data-action="mob-mkt-open-item" data-item="${r.itemId}">
+                      <span class="mob-acc-name">${esc(r.name)}${itemSupportsQuality(r.itemId) ? ` Q${r.quality}` : ''}</span>
+                      <span class="mob-acc-qty">${r.qty.toLocaleString('en-US')}</span>
+                      <span class="mob-acc-val">${fmtUsdPlain(r.val)}</span>
+                    </button>
+                  `
+                  )
+                  .join('')}
+              </div>`
+        }
       `;
     })
     .join('');
+
+  const exchCollapsed = Boolean(collapsed['__exchange']);
+  const outCollapsed = Boolean(collapsed['__outgoing']);
 
   return `
     <div class="mob-sheet-scroll">
@@ -1412,42 +1358,46 @@ function renderMobileWhTotalHtml(s: GameState): string {
       </div>
       ${catSections || `<div class="mob-empty-state">Wow! Such empty</div>`}
 
-      <div class="mob-sec-bar" style="margin-top:8px;">
-        <span>⌄ Resources on the exchange</span>
+      <button type="button" class="mob-sec-bar mob-acc-toggle" style="margin-top:8px;" data-action="mob-wh-toggle-cat" data-cat="__exchange" aria-expanded="${exchCollapsed ? 'false' : 'true'}">
+        <span class="mob-acc-hdr-l">${uiIcon('util_chevron_right', exchCollapsed ? 'mob-ui-ico-chev' : 'mob-ui-ico-chev rot90')} <span>Resources on the exchange</span></span>
         ${ordersTotal > 0 ? `<span class="mob-sec-bar-val">${fmtUsdPlain(ordersTotal)}</span>` : ''}
-      </div>
+      </button>
       ${
-        openOrders.length === 0
-          ? `<div class="mob-empty-state">Wow! Such empty</div>`
-          : `<div class="mob-acc-rows">${openOrders
-              .map(
-                (o) => `
-                <div class="mob-acc-row">
-                  <span class="mob-acc-name">${esc(RESOURCES[o.itemId]?.name ?? o.itemId)}${itemSupportsQuality(o.itemId) ? ` Q${o.quality}` : ''}</span>
-                  <span class="mob-acc-qty">${o.quantity.toLocaleString('en-US')}</span>
-                  <span class="mob-acc-val">${fmtUsdPlain(o.quantity * o.unitPrice)}</span>
-                </div>`
-              )
-              .join('')}</div>`
+        exchCollapsed
+          ? ''
+          : openOrders.length === 0
+            ? `<div class="mob-empty-state">Wow! Such empty</div>`
+            : `<div class="mob-acc-rows">${openOrders
+                .map(
+                  (o) => `
+                  <div class="mob-acc-row">
+                    <span class="mob-acc-name">${esc(RESOURCES[o.itemId]?.name ?? o.itemId)}${itemSupportsQuality(o.itemId) ? ` Q${o.quality}` : ''}</span>
+                    <span class="mob-acc-qty">${o.quantity.toLocaleString('en-US')}</span>
+                    <span class="mob-acc-val">${fmtUsdPlain(o.quantity * o.unitPrice)}</span>
+                  </div>`
+                )
+                .join('')}</div>`
       }
 
-      <div class="mob-sec-bar" style="margin-top:8px;">
-        <span>⌄ Outgoing contracts</span>
+      <button type="button" class="mob-sec-bar mob-acc-toggle" style="margin-top:8px;" data-action="mob-wh-toggle-cat" data-cat="__outgoing" aria-expanded="${outCollapsed ? 'false' : 'true'}">
+        <span class="mob-acc-hdr-l">${uiIcon('util_chevron_right', outCollapsed ? 'mob-ui-ico-chev' : 'mob-ui-ico-chev rot90')} <span>Outgoing contracts</span></span>
         ${outTotal > 0 ? `<span class="mob-sec-bar-val">${fmtUsdPlain(outTotal)}</span>` : ''}
-      </div>
+      </button>
       ${
-        outgoing.length === 0
-          ? `<div class="mob-empty-state">Wow! Such empty</div>`
-          : `<div class="mob-acc-rows">${outgoing
-              .map(
-                (c) => `
-                <div class="mob-acc-row">
-                  <span class="mob-acc-name">${esc(RESOURCES[c.itemId]?.name ?? c.itemId)}${itemSupportsQuality(c.itemId) ? ` Q${c.quality}` : ''}</span>
-                  <span class="mob-acc-qty">${c.qty.toLocaleString('en-US')}</span>
-                  <span class="mob-acc-val">${fmtUsdPlain(c.qty * c.unitPrice)}</span>
-                </div>`
-              )
-              .join('')}</div>`
+        outCollapsed
+          ? ''
+          : outgoing.length === 0
+            ? `<div class="mob-empty-state">Wow! Such empty</div>`
+            : `<div class="mob-acc-rows">${outgoing
+                .map(
+                  (c) => `
+                  <div class="mob-acc-row">
+                    <span class="mob-acc-name">${esc(RESOURCES[c.itemId]?.name ?? c.itemId)}${itemSupportsQuality(c.itemId) ? ` Q${c.quality}` : ''}</span>
+                    <span class="mob-acc-qty">${c.qty.toLocaleString('en-US')}</span>
+                    <span class="mob-acc-val">${fmtUsdPlain(c.qty * c.unitPrice)}</span>
+                  </div>`
+                )
+                .join('')}</div>`
       }
     </div>
   `;
@@ -1647,7 +1597,7 @@ function renderMobileWhContractsHtml(s: GameState, draft: UiDraft, kind: 'out' |
         <span>${title}</span>
         <span class="mob-sort-toggle">
           <button class="${sort === 'date' ? 'active' : ''}" data-action="mob-ctr-sort" data-sort="date">Date</button>
-          <span style="opacity:0.5;">↓</span>
+          ${uiIcon('util_sort_desc', 'mob-ui-ico-xs mob-ui-ico-muted')}
           <button class="${sort === 'price' ? 'active' : ''}" data-action="mob-ctr-sort" data-sort="price">Price</button>
         </span>
       </div>
@@ -1695,7 +1645,7 @@ export function renderMobileWarehouseTabHtml(s: GameState, draft: UiDraft): stri
   if (sub === 'inventory') body = renderMobileWhInventoryHtml(s, draft);
   else if (sub === 'outgoing') body = renderMobileWhContractsHtml(s, draft, 'out');
   else if (sub === 'incoming') body = renderMobileWhContractsHtml(s, draft, 'in');
-  else body = renderMobileWhTotalHtml(s);
+  else body = renderMobileWhTotalHtml(s, draft);
 
   return `
     <div class="mob-page-shell">
@@ -1712,55 +1662,19 @@ export function renderMobileWarehouseTabHtml(s: GameState, draft: UiDraft): stri
 // ================================================================
 
 export function renderMobileHqSubNavHtml(active: HqSubTab | 'executives'): string {
-  const items: Array<{ id: HqSubTab | 'executives'; label: string; action: string; attr: string; svg: string }> = [
-    {
-      id: 'overview',
-      label: 'Overview',
-      action: 'hq-sub',
-      attr: 'data-sub="overview"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="4 17 4 7"/><polyline points="4 17 20 17"/><polyline points="6 14 10 10 14 13 19 8"/></svg>`,
-    },
-    {
-      id: 'transactions',
-      label: 'Cash Receipts',
-      action: 'hq-sub',
-      attr: 'data-sub="transactions"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><text x="12" y="16.5" text-anchor="middle" font-size="9" fill="currentColor" stroke="none" font-weight="700">$</text></svg>`,
-    },
-    {
-      id: 'executives',
-      label: 'Executives',
-      action: 'select-tab',
-      attr: 'data-tab="executives"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="7" r="3.5"/><path d="M5.5 21a6.5 6.5 0 0 1 13 0"/></svg>`,
-    },
-    {
-      id: 'bonds',
-      label: 'Bonds',
-      action: 'hq-sub',
-      attr: 'data-sub="bonds"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="9" cy="7" rx="5" ry="2.2"/><path d="M4 7v5c0 1.2 2.2 2.2 5 2.2"/><ellipse cx="15" cy="12" rx="5" ry="2.2"/><path d="M10 12v5c0 1.2 2.2 2.2 5 2.2s5-1 5-2.2v-5"/></svg>`,
-    },
-    {
-      id: 'achievements',
-      label: 'Achievements',
-      action: 'hq-sub',
-      attr: 'data-sub="achievements"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg>`,
-    },
-    {
-      id: 'statements',
-      label: 'Warehouse',
-      action: 'select-tab',
-      attr: 'data-tab="warehouse"',
-      svg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="7" y="3" width="10" height="8" rx="1"/><rect x="2" y="12" width="9" height="8" rx="1"/><rect x="13" y="12" width="9" height="8" rx="1"/></svg>`,
-    },
+  const items: Array<{ id: HqSubTab | 'executives'; label: string; action: string; attr: string; icon: string }> = [
+    { id: 'overview', label: 'Overview', action: 'hq-sub', attr: 'data-sub="overview"', icon: 'hq_charts' },
+    { id: 'transactions', label: 'Cash Receipts', action: 'hq-sub', attr: 'data-sub="transactions"', icon: 'hq_statements' },
+    { id: 'executives', label: 'Executives', action: 'select-tab', attr: 'data-tab="executives"', icon: 'hq_executives' },
+    { id: 'bonds', label: 'Bonds', action: 'hq-sub', attr: 'data-sub="bonds"', icon: 'hq_bonds' },
+    { id: 'achievements', label: 'Achievements', action: 'hq-sub', attr: 'data-sub="achievements"', icon: 'star_outline' },
+    { id: 'statements', label: 'Warehouse', action: 'select-tab', attr: 'data-tab="warehouse"', icon: 'nav_warehouse' },
   ];
   return `
     <div class="mob-subnav-bar mob-subnav-6">
       ${items
         .map(
-          (it) => `<button class="mob-subnav-btn ${active === it.id ? 'active' : ''}" data-action="${it.action}" ${it.attr} title="${it.label}" aria-label="${it.label}">${it.svg}</button>`
+          (it) => `<button class="mob-subnav-btn ${active === it.id ? 'active' : ''}" data-action="${it.action}" ${it.attr} title="${it.label}" aria-label="${it.label}">${uiIcon(it.icon, 'mob-ui-ico-subnav')}</button>`
         )
         .join('')}
     </div>
@@ -1883,7 +1797,7 @@ function buildTxDetailRows(tx: TransactionEntry): Array<{ label: string; value: 
 export function renderMobileHqTransactionsHtml(s: GameState, draft?: UiDraft): string {
   // s.transactions is stored newest-first via unshift()
   const txs = (s.transactions ?? []).slice(0, 60);
-  const copyIconSvg = `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11v14z"/></svg>`;
+  const copyIconHtml = uiIcon('util_copy', 'mob-ui-ico-sm mob-ui-ico-muted');
 
   return `
     <div class="mob-stmt-card">
@@ -1911,7 +1825,7 @@ export function renderMobileHqTransactionsHtml(s: GameState, draft?: UiDraft): s
                         aria-expanded="${expanded ? 'true' : 'false'}"
                       >
                         <div class="mob-ledger-lbl">
-                          <span class="mob-ledger-chev">${expanded ? '⌄' : '›'}</span>
+                          <span class="mob-ledger-chev">${uiIcon('util_chevron_right', expanded ? 'mob-ui-ico-chev rot90' : 'mob-ui-ico-chev')}</span>
                           <span class="mob-ledger-date">${fmtDateShort(tx.day)}</span>
                           <span class="mob-ledger-text">${esc(tx.label)}</span>
                         </div>
@@ -1932,7 +1846,7 @@ export function renderMobileHqTransactionsHtml(s: GameState, draft?: UiDraft): s
                                 data-copy-text="${esc(copySummary)}"
                                 title="Copy details"
                                 aria-label="Copy transaction details"
-                              >${copyIconSvg}</button>
+                              >${copyIconHtml}</button>
                             </div>`
                           : ''
                       }
@@ -1975,7 +1889,10 @@ export function renderMobileHqBondsHtml(s: GameState, draft: UiDraft): string {
         <div class="mob-bond-kv"><span>${fmtUsdPlain(assets)}</span><span>Investment in bonds</span></div>
         <div class="mob-bond-kv"><span>${fmtUsdPlain(interestInc)}/day</span><span>Interest income</span></div>
         <div class="mob-bond-note">Note: Investment in bonds increases Accounting Overhead</div>
-        <button class="mob-link-btn" data-action="drawer-nav" data-tab="library">Bonds guide</button>
+        <button class="mob-exch-guide-link" data-action="drawer-nav" data-tab="library">
+          ${uiIcon('util_guide_news', 'mob-ui-ico-blue-sm')}
+          <span>Bonds guide</span>
+        </button>
       </div>
     </div>
 
@@ -1999,12 +1916,20 @@ export function renderMobileHqBondsHtml(s: GameState, draft: UiDraft): string {
 
     <div class="mob-sec-bar">
       <span>Bonds sold</span>
-      <span class="mob-sort-toggle"><span>↓ Time</span><span style="opacity:0.55;">Interest</span></span>
+      <span class="mob-sort-toggle">
+        <button class="${(draft.hqBondsSoldSort ?? 'time') === 'time' ? 'active' : ''}" data-action="mob-hq-bond-sold-sort" data-sort="time">${(draft.hqBondsSoldSort ?? 'time') === 'time' ? uiIcon('util_sort_desc', 'mob-ui-ico-xs') : ''} Time</button>
+        <button class="${draft.hqBondsSoldSort === 'interest' ? 'active' : ''}" data-action="mob-hq-bond-sold-sort" data-sort="interest">${draft.hqBondsSoldSort === 'interest' ? uiIcon('util_sort_desc', 'mob-ui-ico-xs') : ''} Interest</button>
+      </span>
     </div>
     ${
       s.issuedBonds.length === 0
         ? `<div class="mob-bond-none">(none)</div>`
-        : s.issuedBonds
+        : [...s.issuedBonds]
+            .sort((a, b) =>
+              draft.hqBondsSoldSort === 'interest'
+                ? b.dailyRatePct - a.dailyRatePct
+                : b.maturityCallDay - a.maturityCallDay
+            )
             .map(
               (b) => `<div class="mob-ledger-row">
                 <span>${fmtUsdPlain(b.principal)} @ ${b.dailyRatePct}%/d (Call D${b.maturityCallDay})</span>
@@ -2016,13 +1941,21 @@ export function renderMobileHqBondsHtml(s: GameState, draft: UiDraft): string {
 
     <div class="mob-sec-bar" style="margin-top:8px;">
       <span>Bonds owned</span>
-      <button class="mob-invest-btn" ${unlocked ? '' : 'disabled'} data-action="hq-sub" data-sub="bonds">INVEST IN BONDS</button>
-      <span class="mob-sort-toggle"><span>↓ Rating</span><span style="opacity:0.55;">Value</span></span>
+      <button class="mob-invest-btn" data-action="mob-open-exch-bonds">INVEST IN BONDS</button>
+      <span class="mob-sort-toggle">
+        <button class="${(draft.hqBondsOwnedSort ?? 'rating') === 'rating' ? 'active' : ''}" data-action="mob-hq-bond-owned-sort" data-sort="rating">${(draft.hqBondsOwnedSort ?? 'rating') === 'rating' ? uiIcon('util_sort_desc', 'mob-ui-ico-xs') : ''} Rating</button>
+        <button class="${draft.hqBondsOwnedSort === 'value' ? 'active' : ''}" data-action="mob-hq-bond-owned-sort" data-sort="value">${draft.hqBondsOwnedSort === 'value' ? uiIcon('util_sort_desc', 'mob-ui-ico-xs') : ''} Value</button>
+      </span>
     </div>
     ${
       s.purchasedBonds.length === 0
         ? `<div class="mob-bond-none">(none)</div>`
-        : s.purchasedBonds
+        : [...s.purchasedBonds]
+            .sort((a, b) =>
+              draft.hqBondsOwnedSort === 'value'
+                ? b.principal - a.principal
+                : (RATING_RANK[a.rating] ?? 99) - (RATING_RANK[b.rating] ?? 99)
+            )
             .map(
               (b) => `<div class="mob-ledger-row">
                 <span>${esc(b.issuerName)} (${b.rating}) ${fmtUsdPlain(b.principal)}</span>
@@ -2118,6 +2051,17 @@ export function renderMobileExecutivesTabHtml(s: GameState): string {
                 </div>`
               : ''
           }
+
+          <button type="button" class="mob-stmt-card mob-pa-card" style="margin-top:10px;" data-action="select-tab" data-tab="chat">
+            <div class="mob-sec-bar mob-sec-caps"><span>PERSONAL ASSISTANT</span></div>
+            <div class="mob-pa-body">
+              ${paPortraitSvg(54)}
+              <div class="mob-pa-msg">
+                ${uiIcon('util_mail', 'mob-ui-ico-sm mob-ui-ico-muted')}
+                <span>${Math.max(0, s.newsFeed.length - s.notificationsRead) > 0 ? `${Math.max(0, s.newsFeed.length - s.notificationsRead)} new message(s)` : 'no new messages'}</span>
+              </div>
+            </div>
+          </button>
 
           <div class="mob-stmt-card" style="margin-top:10px;">
             <div class="mob-sec-bar mob-sec-caps"><span>FORMER EXECUTIVES</span></div>
