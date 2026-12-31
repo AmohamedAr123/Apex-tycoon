@@ -1715,13 +1715,31 @@ export function formatIdleMinutes(lastSpokeMs: number, nowMs: number): number {
   return Math.max(0, Math.floor((nowMs - lastSpokeMs) / 60_000));
 }
 
+function formatStage1Offer(offer: RosterTradeOffer): string {
+  const qTag = `Q${offer.quality}${offer.acceptsHigherQuality ? '+' : ''}`;
+  return offer.dailyQty > 0
+    ? `${offer.name} ${qTag} ${fmtCompactQty(offer.dailyQty)}/d`
+    : `${offer.name} ${qTag}`;
+}
+
 /**
  * Exact Stage-1 row format (NO trReady, NO cash tier codes, NO item codes):
  * id|lv|cash|buys|sells|trust|idleM|trait
+ * Offers in buys/sells encode RosterTradeOffer fields: Item Qn[+][ qty/d]
  */
 export function formatRoster200Row(company: RosterCompany, nowMs = ROSTER_BASE_EPOCH_MS): string {
-  const buys = company.buyingTags.length > 0 ? company.buyingTags.join(',') : '-';
-  const sells = company.sellingTags.length > 0 ? company.sellingTags.join(',') : '-';
+  const buys =
+    company.buyingOffers.length > 0
+      ? company.buyingOffers.map(formatStage1Offer).join(',')
+      : company.buyingTags.length > 0
+        ? company.buyingTags.join(',')
+        : '-';
+  const sells =
+    company.sellingOffers.length > 0
+      ? company.sellingOffers.map(formatStage1Offer).join(',')
+      : company.sellingTags.length > 0
+        ? company.sellingTags.join(',')
+        : '-';
   const idleM = formatIdleMinutes(company.lastSpokeMs, nowMs);
   return `${company.id}|${company.level}|${Math.round(company.cash)}|${buys}|${sells}|${Math.round(company.trust)}|${idleM}|${company.trait}`;
 }

@@ -53,6 +53,12 @@ import {
 import { renderEncyclopediaWiki } from './wiki';
 import { createAiLabState, renderAiLabTab, type AiLabState } from './aiLab';
 import {
+  createExchangeLabState,
+  renderExchangeLabTab,
+  type ExchangeLabUiState,
+} from './exchangeLab';
+import { getLiveExchangeState, hasLiveExchangeState } from '../sim/liveExchange';
+import {
   createDefaultSimulatorState,
   renderSimulatorTab,
   type SimulatorUiState,
@@ -257,6 +263,8 @@ export interface UiDraft {
   timeSkipInput: string;
   // Experiential AI Testing Lab state
   aiLab: AiLabState;
+  // Experimental Live Exchange Inspector state
+  exchangeLab: ExchangeLabUiState;
   // v5 Simulator, Accounting Diff & Timeline state
   simulator?: SimulatorUiState;
   accountingDiffMode: 'today_vs_yesterday' | 'today_vs_7d' | 'by_stream';
@@ -376,6 +384,7 @@ export function createInitialDraft(): UiDraft {
     viewingCompanyPlot: 0,
     timeSkipInput: '6h',
     aiLab: createAiLabState(),
+    exchangeLab: createExchangeLabState(),
     accountingDiffMode: 'today_vs_yesterday',
     timelineScrubIdx: -1,
     standingOrderQty: 50,
@@ -635,6 +644,7 @@ function navIcon(id: TabId): string {
     case 'profile': return `<svg ${s}><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
     case 'chat': return `<svg ${s}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
     case 'ai_lab': return `<svg ${s}><path d="M9 3h6"/><path d="M10 3v6.5L5.2 18A2 2 0 0 0 7 21h10a2 2 0 0 0 1.8-3L14 9.5V3"/><line x1="7.5" y1="15" x2="16.5" y2="15"/></svg>`;
+    case 'exchange_lab': return `<svg ${s}><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
     case 'simulator': return `<svg ${s}><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="16" y2="10"/><line x1="8" y1="14" x2="10" y2="14"/><line x1="14" y1="14" x2="16" y2="14"/><line x1="8" y1="18" x2="16" y2="18"/></svg>`;
     case 'settings': return `<svg ${s}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
   }
@@ -900,6 +910,7 @@ export function renderDrawer(el: HTMLElement, s: GameState, draft: UiDraft, mute
       </button>
       <button class="simco-drawer-item" data-action="open-ai-settings"><span>AI Models &amp; Thinking</span><span class="q-badge">${(s.aiSettings?.thinkingLevel ?? 'medium').toUpperCase()}</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'ai_lab' ? 'active' : ''}" data-action="drawer-nav" data-tab="ai_lab"><span>AI Testing Lab</span><span class="q-badge" style="background:var(--primary-blue);color:#fff;">LAB</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'exchange_lab' ? 'active' : ''}" data-action="drawer-nav" data-tab="exchange_lab"><span>Experimental Exchange</span><span class="q-badge" style="background:var(--simco-amber);color:#fff;">EXP</span></button>
       <button class="simco-drawer-item" data-action="browse-companies"><span>Browse Companies (${PARTNERS.length})</span><span>›</span></button>
       <button class="simco-drawer-item" data-action="drawer-hq" data-sub="overview"><span>Headquarters</span><span>›</span></button>
       <button class="simco-drawer-item" data-action="switch-realm" data-realm="${s.realm === 0 ? 1 : 0}"><span>Realms (Active: R${s.realm})</span><span>⇄</span></button>
@@ -940,6 +951,7 @@ export function renderNavbar(el: HTMLElement, s: GameState): void {
     { id: 'simulator', label: 'Sim' },
     { id: 'settings', label: 'Settings' },
     { id: 'ai_lab', label: 'AI Lab', badge: 'LAB', cls: 'blue' },
+    { id: 'exchange_lab', label: 'Experimental', badge: 'EXP', cls: 'amber' },
   ];
 
   el.innerHTML = tabs
@@ -3615,6 +3627,11 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
       const l = draft.aiLab;
       return `ailab:${l.status?.configured ? 1 : 0}:${l.status?.keyMask ?? ''}:${l.lastSmokeTest?.ok ?? 'n'}:${l.mode}:${l.dmRouteMode}:${l.dmMessage}:${l.condition}:${l.partnerId}:${l.plannerModel}:${l.thinkingLevel}:${l.economyOverride}:${l.dryRun ? 1 : 0}:${l.includeTools ? 1 : 0}:${l.preferFallback ? 1 : 0}:${l.promptDirty ? 1 : 0}:${l.promptViewMode}:${l.running ? 1 : 0}:${l.statusMessage}:${l.selectedRunId ?? ''}:${l.runs.length}:${l.dmTranscript.length}:${l.showAllToolsTable ? 1 : 0}:${l.showToolsJson ? 1 : 0}:${l.showRawJson ? 1 : 0}`;
     }
+    case 'exchange_lab': {
+      const ex = draft.exchangeLab;
+      const lex = hasLiveExchangeState(s) ? getLiveExchangeState(s) : null;
+      return `${mob}:exlab:${ex.activeView}:${ex.selectedItemId}:${ex.selectedQuality}:${ex.selectedCompanyId}:${ex.companySearch}:${ex.logTypeFilter}:${ex.logItemFilter}:${ex.logCompanyFilter}:${ex.confirmResetOpen ? 1 : 0}:${ex.lastResult?.summary ?? ''}:${lex ? `${lex.simHour}:${lex.nextLogSeq}:${lex.liveExchangeLog.length}:${lex.nextOrderSeq}` : 'init'}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}`;
+    }
     default:
       return '';
   }
@@ -4161,11 +4178,26 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
 
   // Preserve scroll positions across re-renders (prevents market list teleport bug!)
   const mainScroll = el.scrollTop;
-  const scrollMap: Record<string, { top: number; left: number }> = {};
+  const scrollMap: Record<string, { top: number; left: number; atBottom: boolean }> = {};
   el.querySelectorAll<HTMLElement>('[data-scroll-id]').forEach((node) => {
     const sid = node.dataset.scrollId;
-    if (sid) scrollMap[sid] = { top: node.scrollTop, left: node.scrollLeft };
+    if (sid) {
+      const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
+      scrollMap[sid] = { top: node.scrollTop, left: node.scrollLeft, atBottom };
+    }
   });
+
+  const activeEl = document.activeElement as (HTMLInputElement | HTMLTextAreaElement) | null;
+  const activeDraftInput =
+    activeEl &&
+    el.contains(activeEl) &&
+    (activeEl.dataset.draftInput === 'chatDraft' || activeEl.dataset.draftInput === 'dmDraft')
+      ? {
+          key: activeEl.dataset.draftInput,
+          selStart: activeEl.selectionStart ?? activeEl.value.length,
+          selEnd: activeEl.selectionEnd ?? activeEl.value.length,
+        }
+      : null;
 
   lastWorkspaceKey = nextKey;
 
@@ -4212,17 +4244,44 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
     case 'ai_lab':
       el.innerHTML = renderAiLabTab(s, draft.aiLab);
       break;
+    case 'exchange_lab':
+      el.innerHTML = renderExchangeLabTab(s, draft.exchangeLab);
+      break;
   }
 
   el.scrollTop = mainScroll;
   el.querySelectorAll<HTMLElement>('[data-scroll-id]').forEach((node) => {
     const sid = node.dataset.scrollId;
     const prev = sid ? scrollMap[sid] : undefined;
-    if (prev) {
+    if (sid === 'chat-room-msgs' || sid === 'chat-dm-msgs') {
+      if (!prev || prev.atBottom) {
+        node.scrollTop = node.scrollHeight;
+      } else {
+        node.scrollTop = prev.top;
+        node.scrollLeft = prev.left;
+      }
+    } else if (prev) {
       node.scrollTop = prev.top;
       node.scrollLeft = prev.left;
     }
   });
+  el.querySelectorAll<HTMLTextAreaElement>('textarea.chat-textarea').forEach((ta) => {
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(120, Math.max(34, ta.scrollHeight))}px`;
+  });
+  if (activeDraftInput) {
+    const restored = el.querySelector(
+      `[data-draft-input="${activeDraftInput.key}"]`
+    ) as (HTMLInputElement | HTMLTextAreaElement) | null;
+    if (restored && !restored.disabled) {
+      restored.focus();
+      try {
+        restored.setSelectionRange(activeDraftInput.selStart, activeDraftInput.selEnd);
+      } catch {
+        // ignore
+      }
+    }
+  }
   if (!mob) {
     const cta = document.createElement('button');
     cta.className = 'floating-go-map';

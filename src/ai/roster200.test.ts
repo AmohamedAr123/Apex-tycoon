@@ -285,6 +285,21 @@ test('Stage-1 row format matches spec and fits within 10,000 total / 50 avg toke
     assert.match(parts[5], /^-?\d+$/, 'trust must be integer');
     assert.match(parts[6], /^\d+$/, 'idleM must be non-negative integer');
     assert.ok(!row.includes('trReady'), 'row must not include trReady');
+
+    for (const o of c.buyingOffers) {
+      const qMarker = `Q${o.quality}${o.acceptsHigherQuality ? '+' : ''}`;
+      assert.ok(parts[3].includes(`${o.name} ${qMarker}`), `buy offer ${o.name} missing ${qMarker} in ${parts[3]}`);
+      if (o.dailyQty > 0) {
+        assert.ok(parts[3].includes('/d'), `buy offer ${o.name} with dailyQty>0 missing /d in ${parts[3]}`);
+      }
+    }
+    for (const o of c.sellingOffers) {
+      const qMarker = `Q${o.quality}${o.acceptsHigherQuality ? '+' : ''}`;
+      assert.ok(parts[4].includes(`${o.name} ${qMarker}`), `sell offer ${o.name} missing ${qMarker} in ${parts[4]}`);
+      if (o.dailyQty > 0) {
+        assert.ok(parts[4].includes('/d'), `sell offer ${o.name} with dailyQty>0 missing /d in ${parts[4]}`);
+      }
+    }
   }
 
   const payload = buildRoomRouterPayload(
@@ -312,9 +327,12 @@ test('Stage-1 row format matches spec and fits within 10,000 total / 50 avg toke
 
   const qs = buildRoomRouterQuestions(roster);
   assert.equal(qs.length, 200);
+  const questionTokensEst = estimateTokens(qs.map((q) => q.prompt).join('\n'));
+  assert.ok(questionTokensEst <= 800, `expected shortened questions <= 800 tokens, got ${questionTokensEst}`);
+  assert.ok(payloadTokens + questionTokensEst <= STAGE1_MAX_TOTAL_TOKENS, `combined tokens ${payloadTokens + questionTokensEst} > 10000`);
   for (let i = 0; i < qs.length; i++) {
     assert.equal(qs[i].type, 'noul');
-    assert.ok(qs[i].prompt.includes(`id=${i}`), `question ${i} must explicitly reference id=${i}`);
+    assert.equal(qs[i].prompt, `Reply id=${i}?`);
   }
 });
 

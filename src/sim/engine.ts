@@ -97,6 +97,12 @@ import type {
   AiThinkingLevel,
   AiTriggerEvent,
 } from '../ai/types';
+import {
+  hasLiveExchangeState,
+  isTradeableOnExchange,
+  recordPlayerExchangeImpact,
+  tickLiveExchangeHour,
+} from './liveExchange';
 import type {
   AccountingLedger,
   ActiveDisruptionEvent,
@@ -2811,6 +2817,14 @@ export function marketBuy(
     quality,
     unitPrice,
   });
+  recordPlayerExchangeImpact(s, {
+    action: 'buy',
+    itemId,
+    quality,
+    qty: count,
+    price: unitPrice,
+    reason: `Player bought ${count} ${RESOURCES[itemId].name} Q${quality} @ $${unitPrice.toFixed(2)}`,
+  });
   cb?.onSfx?.('cash');
   cb?.onToast?.(`Bought ${count} ${RESOURCES[itemId].name} (Q${quality}) for $${totalCost.toLocaleString()} (0% buyer fee).`, 'good');
   checkOnboarding(s, 'tradedSpot', cb);
@@ -2930,6 +2944,15 @@ export function marketSell(
       qBook.asks.sort((a, b) => a.price - b.price);
       if (qBook.asks.length > 10) qBook.asks.length = 10;
       if (filledQty === 0) {
+        recordPlayerExchangeImpact(s, {
+          action: 'sell',
+          itemId,
+          quality,
+          qty: remQty,
+          price: unitPrice,
+          feeUsd: remFee,
+          reason: `Player listed Sell Order ${order.id}: ${remQty} ${RESOURCES[itemId].name} Q${quality} @ $${unitPrice.toFixed(2)}`,
+        });
         cb?.onSfx?.('click');
         cb?.onToast?.(
           `Listed Sell Order ${order.id}: ${remQty} ${RESOURCES[itemId].name} Q${quality} @ $${unitPrice.toFixed(2)} (fee refunds after 48h on cancel).`,
@@ -2993,6 +3016,15 @@ export function marketSell(
     checkOnboarding(s, 'tradedSpot', cb);
     checkAchievements(s, cb);
   }
+  recordPlayerExchangeImpact(s, {
+    action: 'sell',
+    itemId,
+    quality,
+    qty: count,
+    price: unitPrice,
+    feeUsd: round2(count * unitPrice * feeRate),
+    reason: `Player sold/listed ${count} ${RESOURCES[itemId].name} Q${quality} @ $${unitPrice.toFixed(2)}`,
+  });
   return true;
 }
 
@@ -3052,6 +3084,14 @@ export function placeExchangeBuyOrder(
     status: 'OPEN',
   };
   s.exchangeOrders.unshift(order);
+  recordPlayerExchangeImpact(s, {
+    action: 'place_buy_order',
+    itemId,
+    quality,
+    qty: count,
+    price: order.unitPrice,
+    reason: `Player posted Buy Order ${order.id}: ${count} ${RESOURCES[itemId]?.name ?? itemId} Q${quality} @ $${order.unitPrice.toFixed(2)}`,
+  });
   cb?.onSfx?.('click');
   cb?.onToast?.(`Posted Buy Order ${order.id}: ${count} ${RESOURCES[itemId]?.name} @ $${order.unitPrice}.`, 'info');
   return true;
@@ -3061,9 +3101,18 @@ export function cancelExchangeOrder(s: GameState, orderId: string, cb?: SimCallb
   const ord = s.exchangeOrders.find((o) => o.id === orderId && o.status === 'OPEN');
   if (!ord) return;
   ord.status = 'CANCELLED';
+  const age = Math.max(0, Math.round(s.totalHours - ord.createdTotalHours));
   if (ord.type === 'BUY') {
     const refund = round2(ord.quantity * ord.unitPrice);
     s.cash = round2(s.cash + refund);
+    recordPlayerExchangeImpact(s, {
+      action: 'cancel_order',
+      itemId: ord.itemId,
+      quality: ord.quality,
+      qty: ord.quantity,
+      price: ord.unitPrice,
+      reason: `Player cancelled Buy Order ${ord.id} after ${age}h`,
+    });
     cb?.onToast?.(`Cancelled Buy Order ${ord.id}: refunded $${refund.toLocaleString()}.`, 'info');
   } else {
     addInventory(s, ord.itemId, ord.quality, ord.quantity, ord.unitPrice);
@@ -3075,6 +3124,17 @@ export function cancelExchangeOrder(s: GameState, orderId: string, cb?: SimCallb
     if (feeReady && ord.feePaid > 0) {
       s.cash = round2(s.cash + ord.feePaid);
     }
+    recordPlayerExchangeImpact(s, {
+      action: 'cancel_order',
+      itemId: ord.itemId,
+      quality: ord.quality,
+      qty: ord.quantity,
+      price: ord.unitPrice,
+      feeUsd: ord.feePaid,
+      reason: feeReady
+        ? `Player cancelled Sell Order ${ord.id} after ${age}h (>=48h, $${ord.feePaid.toFixed(2)} fee refunded)`
+        : `Player cancelled Sell Order ${ord.id} after ${age}h (<48h, $${ord.feePaid.toFixed(2)} fee forfeited)`,
+    });
     cb?.onToast?.(
       feeReady
         ? `Cancelled ${ord.id}. Goods & fee refunded.`
@@ -3976,7 +4036,12 @@ export function refreshCandidates(s: GameState, cb?: SimCallbacks): void {
 // ---------- Simulation Tick & Scheduled Daily/Weekly UTC Events ----------
 
 function tickMarketHour(s: GameState): void {
+  const liveActive = hasLiveExchangeState(s);
+  if (liveActive) {
+    tickLiveExchangeHour(s);
+  }
   for (const r of RESOURCE_LIST) {
+    if (liveActive && isTradeableOnExchange(r.id)) continue;
     const entry = s.market[r.id];
     if (!entry) continue;
     entry.prevPrice = entry.price;

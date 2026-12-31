@@ -14,7 +14,8 @@ export const DEFAULT_DECISION_THRESHOLD = 0.5;
 export const ROOM_ROUTER_SYSTEM_PROMPT = [
   'Stage-1 chat room router. Decide which of the 200 companies would realistically reply to MSG in CHANNEL right now.',
   'Row format: id|lv|cash|buys|sells|trust|idleM|trait',
-  'Match buying/selling needs, trade intent, level fit, cash affordability, trust, idleM, and trait.',
+  'Offer format in buys/sells: Item Qn[+][ qty/d] (Q+ = min Q, accepts higher Q; qty/d = 24h volume).',
+  'Match buying/selling needs, quality fit (Q/Q+), 24h volume, trade intent, level fit, cash affordability, trust, idleM, and trait.',
 ].join('\n');
 
 export interface RoomRouteContext {
@@ -109,7 +110,7 @@ export function buildRoomRouterQuestions(roster: readonly RosterCompany[]): Deci
   return roster.map((c) => ({
     id: `c_${c.id}`,
     type: 'noul',
-    prompt: `Should company id=${c.id} in COMPANIES realistically reply to MSG in CHANNEL right now?`,
+    prompt: `Reply id=${c.id}?`,
   }));
 }
 

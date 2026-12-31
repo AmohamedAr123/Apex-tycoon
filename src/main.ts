@@ -172,6 +172,28 @@ import {
   type AiLabDmRouteMode,
   type AiLabMode,
 } from './ui/aiLab';
+import {
+  clearLiveExchangeLog,
+  resetLiveExchangeState,
+  runAll200CompaniesNow,
+  runCompanyCancelStaleOrders,
+  runCompanyLearningStep,
+  runCompanyProduceConsume,
+  runCompanyTryBuyDeficit,
+  runCompanyTrySellSurplus,
+  runPriceDiscoveryTick,
+  runRetailConsumerDrain,
+  simulateDemandSpike,
+  simulateSupplyDump,
+  stepLiveExchangeHours,
+  tickLiveExchangeHour,
+  type LiveExchangeEventType,
+  type LiveTriggerResult,
+} from './sim/liveExchange';
+import {
+  getFilteredExchangeLogs,
+  type ExchangeLabView,
+} from './ui/exchangeLab';
 import { createDefaultSimulatorState, type SimModuleId, type SimulatorUiState } from './ui/simulator';
 
 let activeSlotId = loadSlotRegistry().activeSlotId;
@@ -1736,6 +1758,132 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'exlab-view': {
+      const v = (target.dataset.view ?? 'book') as ExchangeLabView;
+      draft.exchangeLab.activeView = v;
+      playSfx('click');
+      break;
+    }
+    case 'exlab-inspect-company': {
+      const cid = target.dataset.cid;
+      if (cid !== undefined) {
+        draft.exchangeLab.selectedCompanyId = cid;
+        draft.exchangeLab.activeView = 'company';
+        playSfx('click');
+      }
+      break;
+    }
+    case 'exlab-prev-company': {
+      const cur = Number(draft.exchangeLab.selectedCompanyId) || 0;
+      draft.exchangeLab.selectedCompanyId = String((cur + 199) % 200);
+      playSfx('click');
+      break;
+    }
+    case 'exlab-next-company': {
+      const cur = Number(draft.exchangeLab.selectedCompanyId) || 0;
+      draft.exchangeLab.selectedCompanyId = String((cur + 1) % 200);
+      playSfx('click');
+      break;
+    }
+    case 'exlab-trig-tick1h':
+    case 'exlab-trig-all200':
+    case 'exlab-trig-step6h':
+    case 'exlab-trig-step24h':
+    case 'exlab-trig-price':
+    case 'exlab-trig-retail':
+    case 'exlab-trig-co-prod':
+    case 'exlab-trig-co-sell':
+    case 'exlab-trig-co-overpriced':
+    case 'exlab-trig-co-buy':
+    case 'exlab-trig-co-cancel':
+    case 'exlab-trig-co-learn':
+    case 'exlab-trig-dump':
+    case 'exlab-trig-spike': {
+      const ex = draft.exchangeLab;
+      let res: LiveTriggerResult;
+      if (action === 'exlab-trig-tick1h') res = tickLiveExchangeHour(state);
+      else if (action === 'exlab-trig-all200') res = runAll200CompaniesNow(state);
+      else if (action === 'exlab-trig-step6h') res = stepLiveExchangeHours(state, 6);
+      else if (action === 'exlab-trig-step24h') res = stepLiveExchangeHours(state, 24);
+      else if (action === 'exlab-trig-price') res = runPriceDiscoveryTick(state, { logQuiet: true });
+      else if (action === 'exlab-trig-retail') res = runRetailConsumerDrain(state);
+      else if (action === 'exlab-trig-co-prod') res = runCompanyProduceConsume(state, ex.selectedCompanyId);
+      else if (action === 'exlab-trig-co-sell') res = runCompanyTrySellSurplus(state, ex.selectedCompanyId);
+      else if (action === 'exlab-trig-co-overpriced') res = runCompanyTrySellSurplus(state, ex.selectedCompanyId, { forceOverpricedPct: 0.25 });
+      else if (action === 'exlab-trig-co-buy') res = runCompanyTryBuyDeficit(state, ex.selectedCompanyId);
+      else if (action === 'exlab-trig-co-cancel') res = runCompanyCancelStaleOrders(state, ex.selectedCompanyId, { forceAll: true });
+      else if (action === 'exlab-trig-co-learn') res = runCompanyLearningStep(state, ex.selectedCompanyId);
+      else if (action === 'exlab-trig-dump') res = simulateSupplyDump(state, ex.selectedItemId, ex.selectedQuality, 5000);
+      else res = simulateDemandSpike(state, ex.selectedItemId, ex.selectedQuality, 5000);
+      ex.lastResult = res;
+      ex.confirmResetOpen = false;
+      pushToast(res.summary, res.ok ? 'good' : 'warn');
+      playSfx('click');
+      break;
+    }
+    case 'exlab-reset-ask': {
+      draft.exchangeLab.confirmResetOpen = true;
+      playSfx('click');
+      break;
+    }
+    case 'exlab-reset-cancel': {
+      draft.exchangeLab.confirmResetOpen = false;
+      playSfx('click');
+      break;
+    }
+    case 'exlab-reset-confirm': {
+      draft.exchangeLab.confirmResetOpen = false;
+      const res = resetLiveExchangeState(state);
+      draft.exchangeLab.lastResult = res;
+      pushToast(res.summary, 'info');
+      playSfx('click');
+      break;
+    }
+    case 'exlab-clear-log': {
+      const res = clearLiveExchangeLog(state);
+      draft.exchangeLab.lastResult = res;
+      pushToast(res.summary, 'info');
+      playSfx('click');
+      break;
+    }
+    case 'exlab-copy-json': {
+      const logs = getFilteredExchangeLogs(state, draft.exchangeLab);
+      const json = JSON.stringify(logs, null, 2);
+      const copyWithFallback = async (): Promise<boolean> => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(json);
+            return true;
+          }
+        } catch {
+          // fallback below
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = json;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          return ok;
+        } catch {
+          return false;
+        }
+      };
+      void copyWithFallback().then((ok) => {
+        const res: LiveTriggerResult = ok
+          ? { ok: true, summary: `Copied ${logs.length} trace log entries (JSON) to clipboard.` }
+          : { ok: false, summary: `Could not access clipboard (${logs.length} entries ready).` };
+        draft.exchangeLab.lastResult = res;
+        pushToast(res.summary, ok ? 'good' : 'warn');
+        uiDirty = true;
+        renderAll(true);
+      });
+      playSfx('click');
+      break;
+    }
     case 'start-research': {
       const item = target.dataset.item as ResourceId;
       startQualityResearch(state, item, simCallbacks);
@@ -2522,6 +2670,10 @@ document.addEventListener('click', (e) => {
           });
         }
         persistActiveSave();
+        window.requestAnimationFrame(() => {
+          const list = workspaceEl.querySelector('[data-scroll-id="chat-room-msgs"]') as HTMLElement | null;
+          if (list) list.scrollTop = list.scrollHeight;
+        });
       }
       break;
     }
@@ -2569,6 +2721,10 @@ document.addEventListener('click', (e) => {
         }
         draft.dmDraft = '';
         persistActiveSave();
+        window.requestAnimationFrame(() => {
+          const list = workspaceEl.querySelector('[data-scroll-id="chat-dm-msgs"]') as HTMLElement | null;
+          if (list) list.scrollTop = list.scrollHeight;
+        });
       }
       break;
     }
@@ -2690,6 +2846,17 @@ document.addEventListener('change', (e) => {
     if (k === 'dryRun') draft.aiLab.dryRun = checked;
     else if (k === 'includeTools') draft.aiLab.includeTools = checked;
     else if (k === 'preferFallback') draft.aiLab.preferFallback = checked;
+    playSfx('click');
+    renderAll(true);
+    return;
+  }
+  if (el.dataset.exlab) {
+    const k = el.dataset.exlab;
+    if (k === 'selectedItemId') draft.exchangeLab.selectedItemId = el.value as ResourceId;
+    else if (k === 'selectedQuality') draft.exchangeLab.selectedQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
+    else if (k === 'selectedCompanyId') draft.exchangeLab.selectedCompanyId = el.value;
+    else if (k === 'logTypeFilter') draft.exchangeLab.logTypeFilter = el.value as 'all' | LiveExchangeEventType;
+    else if (k === 'logItemFilter') draft.exchangeLab.logItemFilter = el.value as 'all' | ResourceId;
     playSfx('click');
     renderAll(true);
     return;
@@ -2965,6 +3132,23 @@ document.addEventListener('input', (e) => {
     }
     return;
   }
+  if (el.dataset.exlabInput) {
+    const k = el.dataset.exlabInput;
+    const selStart = el.selectionStart ?? el.value.length;
+    if (k === 'companySearch') draft.exchangeLab.companySearch = el.value;
+    else if (k === 'logCompanyFilter') draft.exchangeLab.logCompanyFilter = el.value;
+    renderAll(true);
+    const restored = workspaceEl.querySelector(`input[data-exlab-input="${k}"]`) as HTMLInputElement | null;
+    if (restored) {
+      restored.focus();
+      try {
+        restored.setSelectionRange(selStart, selStart);
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
   const di = el.dataset.draftInput;
   if (di === 'mobileProdQty') {
     draft.mobileProdQty = el.value;
@@ -2979,6 +3163,10 @@ document.addEventListener('input', (e) => {
   if (di === 'prodSmartInput' || di === 'encSearch' || di === 'rosterSearch' || di === 'txSearch' || di === 'profileBioDraft' || di === 'companyNameDraft' || di === 'chatDraft' || di === 'dmDraft' || di === 'timeSkipInput' || di === 'marketSearch') {
     const selStart = el.selectionStart ?? el.value.length;
     draft[di] = el.value;
+    if ((di === 'chatDraft' || di === 'dmDraft') && el instanceof HTMLTextAreaElement) {
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(120, Math.max(34, el.scrollHeight))}px`;
+    }
     if (di === 'prodSmartInput' || di === 'encSearch' || di === 'rosterSearch' || di === 'txSearch' || di === 'marketSearch') {
       renderAll(true);
       const restored = workspaceEl.querySelector(`input[data-draft-input="${di}"]`) as HTMLInputElement | null;
@@ -3044,6 +3232,28 @@ window.addEventListener('keydown', (e) => {
   const isTyping = Boolean(
     active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable)
   );
+  if (
+    e.key === 'Enter' &&
+    !e.shiftKey &&
+    !e.isComposing &&
+    active instanceof HTMLTextAreaElement &&
+    (active.dataset.draftInput === 'chatDraft' || active.dataset.draftInput === 'dmDraft')
+  ) {
+    e.preventDefault();
+    const draftKey = active.dataset.draftInput;
+    const action = draftKey === 'chatDraft' ? 'send-chat' : 'send-dm';
+    const sendBtn = workspaceEl.querySelector(`button[data-action="${action}"]`) as HTMLButtonElement | null;
+    if (sendBtn && !sendBtn.disabled) {
+      sendBtn.click();
+      window.setTimeout(() => {
+        const nextTa = workspaceEl.querySelector(
+          `textarea[data-draft-input="${draftKey}"]`
+        ) as HTMLTextAreaElement | null;
+        if (nextTa && !nextTa.disabled) nextTa.focus();
+      }, 0);
+    }
+    return;
+  }
   if (e.key === 'Enter' && active && active.id === 'smart-prod-input') {
     e.preventDefault();
     const goBtn = workspaceEl.querySelector('button[data-action="smart-prod-go"]') as HTMLButtonElement | null;

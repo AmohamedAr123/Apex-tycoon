@@ -616,6 +616,7 @@ export function renderMobileDrawerHtml(s: GameState): string {
   const icoCap = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3L1 9l11 6 9-4.91V17h2V9L12 3zm0 14.2L5 13.4V17c0 2.2 3.13 4 7 4s7-1.8 7-4v-3.6l-7 3.8z"/></svg>`;
   const icoCalc = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="10" y2="11"/><line x1="14" y1="11" x2="16" y2="11"/><line x1="8" y1="16" x2="10" y2="16"/><line x1="14" y1="16" x2="16" y2="16"/></svg>`;
   const icoFlask = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v6.5L4.5 19a1.5 1.5 0 0 0 1.3 2.2h12.4a1.5 1.5 0 0 0 1.3-2.2L14 9.5V3"/></svg>`;
+  const icoPulse = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
   const icoProfile = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 4a3 3 0 1 1-3 3 3 3 0 0 1 3-3zm0 13.2a7.2 7.2 0 0 1-6-3.22c.03-1.99 4-3.08 6-3.08s5.97 1.09 6 3.08a7.2 7.2 0 0 1-6 3.22z"/></svg>`;
   const icoGlobe = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><line x1="3" y1="12" x2="21" y2="12"/></svg>`;
   const icoSave = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>`;
@@ -641,6 +642,7 @@ export function renderMobileDrawerHtml(s: GameState): string {
       ${row(icoExec, 'Companies (200)', 'data-action="open-roster-200"', false, '200')}
       ${row(icoCalc, 'Simulator', 'data-action="drawer-nav" data-tab="simulator"', s.selectedTab === 'simulator')}
       ${row(icoFlask, 'AI Testing Lab', 'data-action="drawer-nav" data-tab="ai_lab"', s.selectedTab === 'ai_lab')}
+      ${row(icoPulse, 'Experimental', 'data-action="drawer-nav" data-tab="exchange_lab"', s.selectedTab === 'exchange_lab', 'EXP')}
 
       <div class="mob-drawer-divider"></div>
       <div class="mob-drawer-sec">ACCOUNT</div>

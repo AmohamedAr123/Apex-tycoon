@@ -1590,14 +1590,163 @@
       font-family: "Space Mono", monospace;
       border: 1px solid currentColor;
     }
+    .chat-panel {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+    html:not([data-mobile-mode="true"]) .chat-panel {
+      margin-bottom: 44px;
+    }
+    html[data-mobile-mode="true"] .chat-panel {
+      margin-bottom: 0;
+      border-radius: 0;
+      border-left: none;
+      border-right: none;
+      border-top: none;
+    }
+    .chat-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      font-family: var(--font-heading);
+      font-weight: 700;
+      font-size: 16px;
+    }
+    .chat-panel-body {
+      flex: 1 1 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding-top: 8px;
+    }
+    .chat-panel-body.chat-panel-scroll {
+      overflow-y: auto;
+    }
+    .chat-msg-list {
+      flex: 1 1 0;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 4px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .chat-msg-text {
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .chat-composer {
+      flex-shrink: 0;
+      display: flex;
+      align-items: flex-end;
+      gap: 6px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      background: var(--panel-bg);
+    }
+    .chat-textarea {
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 34px;
+      max-height: 120px;
+      padding: 7px 9px;
+      font-size: 12px;
+      line-height: 1.38;
+      font-family: inherit;
+      resize: none;
+      overflow-y: auto;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: var(--input-bg);
+      color: var(--text-0);
+    }
+    .chat-textarea:focus {
+      outline: 2px solid rgba(46, 123, 181, 0.35);
+      border-color: var(--primary-blue);
+    }
+    html[data-mobile-mode="true"] .chat-textarea {
+      font-size: 14px;
+    }
     .chat-layout {
+      flex: 1 1 0;
+      min-height: 0;
       display: grid;
       grid-template-columns: 220px 1fr;
       gap: 10px;
-      min-height: 360px;
+      overflow: hidden;
+    }
+    .chat-dm-partners {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .chat-dm-main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      height: 100%;
+    }
+    .chat-dm-meta-scroll {
+      flex: 0 1 auto;
+      max-height: 44%;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .chat-dm-msgs {
+      flex: 1 1 0;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+      padding-right: 2px;
+      -webkit-overflow-scrolling: touch;
     }
     @media (max-width: 767px) {
-      .chat-layout { grid-template-columns: 1fr; }
+      .chat-layout {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto 1fr;
+      }
+      .chat-dm-partners {
+        flex-direction: row;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        overflow-y: hidden;
+        padding-bottom: 4px;
+      }
+      .chat-dm-partners .btn {
+        flex-shrink: 0;
+      }
+    }
+    html[data-mobile-mode="true"] .chat-layout {
+      grid-template-columns: 1fr;
+      grid-template-rows: auto 1fr;
+    }
+    html[data-mobile-mode="true"] .chat-dm-partners {
+      flex-direction: row;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding-bottom: 4px;
+    }
+    html[data-mobile-mode="true"] .chat-dm-partners .btn {
+      flex-shrink: 0;
     }
 
     /* === Sim Companies Authentic UI Layer === */
@@ -6663,6 +6812,168 @@
     html[data-mobile-mode="true"] .rp-bal-tbl { font-size: 9.5px; }
     html[data-mobile-mode="true"] .rp-bal-tbl th,
     html[data-mobile-mode="true"] .rp-bal-tbl td { padding: 3px 4px; }
+
+    .exlab-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 44px;
+    }
+    html[data-mobile-mode="true"] .exlab-shell {
+      margin-bottom: 12px;
+    }
+    .exlab-triggers-card {
+      background: var(--card-bg);
+    }
+    .exlab-trigger-groups {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 8px;
+    }
+    .exlab-trigger-group {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 8px;
+      background: var(--well-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .exlab-group-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-2);
+    }
+    .exlab-btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+    .exlab-confirm-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 6px;
+      border-radius: 4px;
+      background: var(--soft-danger-bg);
+      border: 1px solid var(--danger-border);
+    }
+    .exlab-status-banner {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 5px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+    }
+    .exlab-status-banner.ok {
+      background: var(--soft-success-bg);
+      color: var(--soft-success-text);
+      border-color: var(--success-border);
+    }
+    .exlab-status-banner.skip {
+      background: var(--soft-warn-bg);
+      color: var(--soft-warn-text);
+      border-color: var(--warning-border);
+    }
+    .exlab-picker-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: flex-end;
+    }
+    .exlab-field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--text-2);
+    }
+    .exlab-select {
+      padding: 5px 8px;
+      font-size: 12px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--input-bg);
+      color: var(--text-0);
+      max-width: 100%;
+    }
+    .exlab-pressure-box {
+      flex: 1 1 200px;
+      min-width: 180px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .exlab-pressure-track {
+      position: relative;
+      height: 10px;
+      border-radius: 5px;
+      background: var(--well-bg);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .exlab-pressure-mid {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: var(--text-2);
+      opacity: 0.6;
+      z-index: 2;
+    }
+    .exlab-pressure-fill {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      transition: width 0.15s ease, left 0.15s ease;
+    }
+    .exlab-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 10px;
+    }
+    .exlab-sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    .exlab-table-wrap {
+      overflow: auto;
+      max-height: 290px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+    }
+    .exlab-param-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 6px;
+    }
+    .exlab-param {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 7px;
+      border-radius: 4px;
+      background: var(--well-bg);
+      border: 1px solid var(--border);
+      font-size: 11px;
+    }
+    .exlab-param span {
+      color: var(--text-2);
+      font-family: var(--font-mono);
+      font-size: 10px;
+    }
 
     @media (prefers-reduced-motion: reduce) {
       .mob-ticker-track { animation: none !important; }

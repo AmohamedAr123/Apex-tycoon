@@ -877,7 +877,8 @@ export type TabId =
   | 'profile'
   | 'chat'
   | 'settings'
-  | 'ai_lab';
+  | 'ai_lab'
+  | 'exchange_lab';
 
 export type HqSubTab =
   | 'overview'

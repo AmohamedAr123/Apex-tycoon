@@ -750,7 +750,7 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
   const renderChannelMessages = (channel: 'general' | 'trade' | 'help') => {
     const msgs = (s.chatMessages ?? []).filter((m) => m.channel === channel);
     return `
-      <div class="rr-toolbar">
+      <div class="rr-toolbar" style="flex-shrink:0;">
         <span class="tiny muted">Experimental: 200-company Gemini Decision 2 Stage-1 router</span>
         <div style="display:flex;gap:4px;flex-wrap:wrap;">
           <button type="button" class="btn tiny" data-action="open-roster-200">Browse 200</button>
@@ -759,7 +759,7 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
           </button>
         </div>
       </div>
-      <div style="display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto;padding:4px;">
+      <div class="chat-msg-list" data-scroll-id="chat-room-msgs">
         ${msgs
           .map((m) => {
             const diag = m.isPlayer ? draft.roomRouteDiagnostics?.[m.id] : undefined;
@@ -770,7 +770,7 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                 <b>${esc(m.authorName)}</b>
                 <span class="mono muted">D${m.day} ${String(m.hour).padStart(2, '0')}:00</span>
               </div>
-              <div style="font-size:12px;">${esc(m.text)}${
+              <div class="chat-msg-text">${esc(m.text)}${
                 m.itemTag
                   ? ` <button class="wiki-link tiny" data-action="enc-open-item" data-item="${esc(m.itemTag)}">[${esc(RESOURCES[m.itemTag]?.name ?? m.itemTag)} Wiki]</button>`
                   : ''
@@ -781,16 +781,23 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
           })
           .join('')}
       </div>
-      <div style="display:flex;gap:6px;margin-top:8px;">
-        <input type="text" placeholder="${channel === 'trade' ? 'Advertise with :item_id: (e.g. Selling :apples: Q0)' : 'Write a message...'}" value="${esc(draft.chatDraft ?? '')}" data-draft-input="chatDraft" style="flex:1;padding:6px 8px;font-size:12px;" />
+      <div class="chat-composer">
+        <textarea
+          rows="1"
+          class="chat-textarea"
+          placeholder="${channel === 'trade' ? 'Advertise with :item_id: (e.g. Selling :apples: Q0) · Shift+Enter for new line' : 'Write a message... (Shift+Enter for new line)'}"
+          data-draft-input="chatDraft"
+        >${esc(draft.chatDraft ?? '')}</textarea>
         <button class="btn primary tiny" data-action="send-chat" data-channel="${channel}">Send</button>
       </div>
     `;
   };
 
+  const isScrollBody = ch === 'newspaper';
+
   return `
-    <div class="panel">
-      <div class="panel-head">
+    <div class="panel chat-panel">
+      <div class="chat-panel-head">
         <span>Chat, Trade Floor &amp; Company Times</span>
         <div style="display:flex;gap:4px;flex-wrap:wrap;">
           ${(['general', 'trade', 'help', 'newspaper', 'dms'] as const)
@@ -803,7 +810,7 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
             .join('')}
         </div>
       </div>
-      <div class="panel-body" data-scroll-id="chat-body" style="overflow-y:auto;max-height:calc(100vh - 160px);">
+      <div class="chat-panel-body ${isScrollBody ? 'chat-panel-scroll' : ''}" data-scroll-id="chat-body">
         ${
           ch === 'general' || ch === 'trade' || ch === 'help'
             ? renderChannelMessages(ch)
@@ -820,7 +827,7 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                   .join('')}`
               : `
                 <div class="chat-layout">
-                  <div style="display:flex;flex-direction:column;gap:4px;">
+                  <div class="chat-dm-partners">
                     ${PARTNERS.map(
                       (p) => `
                       <button class="btn tiny ${activePartner.id === p.id ? 'primary' : ''}" style="justify-content:flex-start;text-align:left;" data-action="select-dm-partner" data-partner="${esc(p.id)}">
@@ -828,43 +835,45 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                       </button>`
                     ).join('')}
                   </div>
-                  <div>
-                    <div class="wiki-section" style="margin-top:0;">
-                      <div class="wiki-section-title">
-                        <span>${esc(activePartner.name)} ${(() => {
-                          const aiC = s.aiCompanies?.[activePartner.id];
-                          const live = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
-                          const badge = aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : live ? 'AI Live' : 'Heuristic';
-                          const cls = aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : live ? 'good' : '';
-                          const errTitle = aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${esc(aiC.lastError)}"` : '';
-                          return `<span class="tag ${cls}" style="font-size:10px;"${errTitle}>${badge}</span>`;
-                        })()}</span>
-                        <span class="tag good">${activePartner.reliability}% Reliable</span>
+                  <div class="chat-dm-main">
+                    <div class="chat-dm-meta-scroll">
+                      <div class="wiki-section" style="margin-top:0;">
+                        <div class="wiki-section-title">
+                          <span>${esc(activePartner.name)} ${(() => {
+                            const aiC = s.aiCompanies?.[activePartner.id];
+                            const live = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
+                            const badge = aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : live ? 'AI Live' : 'Heuristic';
+                            const cls = aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : live ? 'good' : '';
+                            const errTitle = aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${esc(aiC.lastError)}"` : '';
+                            return `<span class="tag ${cls}" style="font-size:10px;"${errTitle}>${badge}</span>`;
+                          })()}</span>
+                          <span class="tag good">${activePartner.reliability}% Reliable</span>
+                        </div>
+                        <div class="tiny muted" style="margin-bottom:6px;">${esc(activePartner.specialty)}</div>
+                        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">
+                          ${activePartner.preferredItems
+                            .slice(0, 6)
+                            .map(
+                              (id) =>
+                                `<button class="btn tiny" data-action="enc-open-item" data-item="${esc(id)}">${esc(RESOURCES[id]?.name ?? id)}</button>`
+                            )
+                            .join('')}
+                        </div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                          <button class="btn tiny primary" data-action="quick-contract-partner" data-partner="${esc(activePartner.id)}">Send Contract Offer</button>
+                          <button class="btn tiny" data-action="view-company" data-partner="${esc(activePartner.id)}">View Campus &amp; Buildings</button>
+                        </div>
                       </div>
-                      <div class="tiny muted" style="margin-bottom:6px;">${esc(activePartner.specialty)}</div>
-                      <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px;">
-                        ${activePartner.preferredItems
-                          .slice(0, 6)
-                          .map(
-                            (id) =>
-                              `<button class="btn tiny" data-action="enc-open-item" data-item="${esc(id)}">${esc(RESOURCES[id]?.name ?? id)}</button>`
-                          )
-                          .join('')}
-                      </div>
-                      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                        <button class="btn tiny primary" data-action="quick-contract-partner" data-partner="${esc(activePartner.id)}">Send Contract Offer</button>
-                        <button class="btn tiny" data-action="view-company" data-partner="${esc(activePartner.id)}">View Campus &amp; Buildings</button>
-                      </div>
+                      ${(() => {
+                        const aiC = s.aiCompanies?.[activePartner.id] ?? null;
+                        if (!aiC) return '';
+                        return `<div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+                          ${renderDailyQueueTimelineHtml(aiC)}
+                          ${renderAiInsightHtml(aiC.lastInsight, 'Latest Deep Thoughts & 24h BOM Calculations', false)}
+                        </div>`;
+                      })()}
                     </div>
-                    ${(() => {
-                      const aiC = s.aiCompanies?.[activePartner.id] ?? null;
-                      if (!aiC) return '';
-                      return `<div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
-                        ${renderDailyQueueTimelineHtml(aiC)}
-                        ${renderAiInsightHtml(aiC.lastInsight, 'Latest Deep Thoughts & 24h BOM Calculations', false)}
-                      </div>`;
-                    })()}
-                    <div style="display:flex;flex-direction:column;gap:6px;max-height:420px;overflow-y:auto;margin-top:8px;">
+                    <div class="chat-dm-msgs" data-scroll-id="chat-dm-msgs">
                       ${(s.partnerMessages ?? [])
                         .filter((m) => m.partnerId === activePartner.id)
                         .map((m) => {
@@ -893,7 +902,7 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                           return `
                         <div style="padding:7px;border-radius:6px;border:1px solid var(--border);background:${m.sender === 'player' ? 'rgba(59,130,246,0.1)' : 'var(--well-bg)'};">
                           <div class="tiny muted"><b>${m.sender === 'player' ? esc(s.companyName) : esc(activePartner.name)}</b> · D${m.day}</div>
-                          <div style="font-size:12px;white-space:pre-wrap;">${esc(m.text)}</div>
+                          <div class="chat-msg-text">${esc(m.text)}</div>
                           ${effHtml}
                           ${insightHtml}
                         </div>`;
@@ -911,10 +920,16 @@ export function renderChatChannelsTab(s: GameState, draft: UiDraft): string {
                         )}</div>`;
                       })()}
                     </div>
-                    <div style="display:flex;gap:6px;margin-top:8px;">
+                    <div class="chat-composer">
                       ${(() => {
                         const thinking = s.aiCompanies?.[activePartner.id]?.lastStatus === 'thinking';
-                        return `<input type="text" placeholder="Message ${esc(activePartner.name)} (uses full AI BOM & planning system)..." value="${esc(draft.dmDraft ?? '')}" data-draft-input="dmDraft" style="flex:1;padding:6px 8px;font-size:12px;" ${thinking ? 'disabled' : ''} />
+                        return `<textarea
+                          rows="1"
+                          class="chat-textarea"
+                          placeholder="Message ${esc(activePartner.name)}... (Shift+Enter for new line)"
+                          data-draft-input="dmDraft"
+                          ${thinking ? 'disabled' : ''}
+                        >${esc(draft.dmDraft ?? '')}</textarea>
                         <button class="btn primary tiny" data-action="send-dm" data-partner="${esc(activePartner.id)}" ${thinking ? 'disabled' : ''}>${thinking ? '<span class="ai-btn-spinner" style="width:10px;height:10px;border-width:1.5px;margin-right:4px;"></span>Thinking...' : 'Send DM'}</button>`;
                       })()}
                     </div>
