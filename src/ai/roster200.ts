@@ -1873,10 +1873,20 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
     return out;
   };
 
+  // Track rescued/repurposed building slots and sole-producer items so fixing one orphan never creates another
+  const repurposedSlots = new Set<string>();
+
   // Pass 2 (iterative convergence so backward Q-1 propagation never leaves new orphans)
   for (let iter = 0; iter < 8; iter++) {
     const agg = aggregateMarketFlows(companies);
     const dirty = new Set<RosterCompany>();
+    const itemProducerCounts = new Map<ResourceId, number>();
+    for (const c of companies) {
+      for (const b of c.buildings) {
+        const oid = getBuildingRecipe(b)?.outputId;
+        if (oid) itemProducerCounts.set(oid, (itemProducerCounts.get(oid) ?? 0) + 1);
+      }
+    }
 
     const entries: Array<{ itemId: ResourceId; reqQ: number; deficit: number }> = [];
     for (const [itemId, qMap] of agg.deficitByItemQ) {
@@ -1894,7 +1904,7 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
         c.buildings.some((b) => getBuildingRecipe(b)?.outputId === itemId)
       );
 
-      // Rescue completely unproduced tradeable items by repurposing one duplicate building slot
+      // Rescue completely unproduced tradeable items by repurposing one non-sole-producer building slot
       if (producerCos.length === 0) {
         const validTypes = getValidBuildingTypes(itemId);
         let bestCo: RosterCompany | null = null;
@@ -1906,8 +1916,18 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
             typeCounts.set(b.buildingType, (typeCounts.get(b.buildingType) ?? 0) + 1);
           }
           for (let i = 0; i < c.buildings.length; i++) {
+            const slotKey = `${c.id}:${i}`;
+            if (repurposedSlots.has(slotKey)) continue;
             const b = c.buildings[i];
             if (!validTypes.has(b.buildingType)) continue;
+            const curOut = getBuildingRecipe(b)?.outputId;
+            if (
+              curOut &&
+              (itemProducerCounts.get(curOut) ?? 0) <= 1 &&
+              (agg.totalDeficitByItem.get(curOut) ?? 0) > 0
+            ) {
+              continue;
+            }
             const dupBonus = (typeCounts.get(b.buildingType) ?? 0) > 1 ? 100 : 0;
             const roleBonus = b.stageRole === 'output' ? 20 : b.stageRole === 'mid' ? 10 : 0;
             const score = dupBonus + roleBonus + c.level;
@@ -1919,8 +1939,14 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
           }
         }
         if (bestCo && bestIdx >= 0) {
+          const prevOut = getBuildingRecipe(bestCo.buildings[bestIdx])?.outputId;
+          if (prevOut) {
+            itemProducerCounts.set(prevOut, Math.max(0, (itemProducerCounts.get(prevOut) ?? 1) - 1));
+          }
           bestCo.buildings[bestIdx].targetItemId = itemId;
           bestCo.buildings[bestIdx].quality = supportsQ ? effectiveReqQ : 0;
+          itemProducerCounts.set(itemId, (itemProducerCounts.get(itemId) ?? 0) + 1);
+          repurposedSlots.add(`${bestCo.id}:${bestIdx}`);
           propagateCompanyQualitiesBackward(bestCo.buildings);
           dirty.add(bestCo);
           continue;
@@ -1930,8 +1956,17 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
       const maxProdQ = agg.producerMaxQ.get(itemId) ?? -1;
       const supplyAtOrAboveQ = getSupplyAtOrAboveQ(agg.surplusByItemQ, itemId, effectiveReqQ);
       const hasProducerAtOrAboveQ = maxProdQ >= effectiveReqQ;
+      const isCoreInput =
+        itemId === 'power' || itemId === 'water' || itemId === 'seeds' || itemId === 'gold_ore';
+      const hasDirectSurplusSupplier =
+        (agg.surplusByItemQ.get(itemId)?.get(effectiveReqQ) ?? 0) > 0;
 
-      if (hasProducerAtOrAboveQ && supplyAtOrAboveQ >= deficit * 0.4) {
+      const minCoverage = isCoreInput ? 0.75 : 0.55;
+      if (
+        hasProducerAtOrAboveQ &&
+        supplyAtOrAboveQ >= deficit * minCoverage &&
+        (!isCoreInput || hasDirectSurplusSupplier || supplyAtOrAboveQ >= deficit * 0.9)
+      ) {
         continue;
       }
 
@@ -1974,16 +2009,30 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
           return bMax - aMax;
         });
 
+        const maxUpgradeCos = isCoreInput ? 6 : 3;
         let upgraded = 0;
+        let boosted = 0;
         for (const sup of rankedProds) {
-          if (upgraded >= 3) break;
+          if (upgraded >= maxUpgradeCos && boosted >= maxUpgradeCos) break;
           let touched = false;
           for (const b of sup.buildings) {
             if (getBuildingRecipe(b)?.outputId !== itemId) continue;
             const curQ = b.quality ?? 0;
-            if (supportsQ && curQ < effectiveReqQ) {
+            if (supportsQ && curQ < effectiveReqQ && upgraded < maxUpgradeCos) {
               b.quality = effectiveReqQ;
               touched = true;
+            }
+            // For severely under-supplied core inputs, gently boost matching surplus producer levels (cap 20)
+            if (
+              isCoreInput &&
+              supplyAtOrAboveQ < deficit * minCoverage &&
+              (b.quality ?? 0) >= effectiveReqQ &&
+              b.level < 20 &&
+              boosted < maxUpgradeCos
+            ) {
+              b.level = Math.min(20, b.level + 2);
+              touched = true;
+              boosted += 1;
             }
           }
           if (touched) {
@@ -2054,12 +2103,14 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
     }
   }
 
-  // Pass 3: Soft macro supply/demand band [0.75x .. 1.35x] for core backbone items.
+  // Pass 3: Soft macro supply/demand band [0.75x .. 1.35x] for core backbone + critical inputs.
   // Process industrial/materials first and utilities (water, power) last so downstream adjustments settle first.
   const MIN_RATIO = 0.75;
   const MAX_RATIO = 1.35;
   const pass3Order: ResourceId[] = [
     ...BACKBONE_ITEM_IDS.filter((id) => id !== 'water' && id !== 'power'),
+    'seeds',
+    'gold_ore',
     'water',
     'power',
   ];

@@ -11,13 +11,15 @@ import {
 } from '../data/catalog';
 import type { GameState, OrderBookLevel, ResourceId } from '../types';
 
-export const LIVE_EXCHANGE_LOG_MAX = 250;
+export const LIVE_EXCHANGE_LOG_MAX = 400;
+export const LIVE_PRICE_TICK_LOG_MAX = 200;
 export const LIVE_COMPANY_EVENT_LOG_MAX = 200;
 
 export type LiveExchangeEventType =
   | 'produce'
   | 'consume'
   | 'retail_drain'
+  | 'sink_fill'
   | 'post_ask'
   | 'post_bid'
   | 'waiting_demand'
@@ -28,6 +30,12 @@ export type LiveExchangeEventType =
   | 'learn_adjust'
   | 'price_tick'
   | 'player_impact';
+
+export type LiveWaitingDemandReason =
+  | 'no_asks'
+  | 'quality_too_low'
+  | 'insufficient_cash'
+  | 'self_ask_only';
 
 export interface LiveExchangeLogEntry {
   seq: number;
@@ -41,6 +49,7 @@ export interface LiveExchangeLogEntry {
   price: number;
   feeUsd: number;
   deltaUsd: number;
+  blockedReason?: LiveWaitingDemandReason;
   reason: string;
 }
 
@@ -73,6 +82,8 @@ export interface LiveExchangeCompany {
   specialty: string;
   trait: string;
   cash: number;
+  startingCash: number;
+  dailyOperatingCost: number;
   stock: Record<string, number>; // `${itemId}:Q${q}` -> units (may carry fractional production)
   itemFlows: ItemFlowBalance[];
   personality: LiveCompanyPersonality;
@@ -105,6 +116,7 @@ export interface LivePendingDemandEntry {
   ownerId: string;
   ownerName: string;
   createdSimHour: number;
+  blockedReason?: LiveWaitingDemandReason;
 }
 
 export interface LivePriceHistoryPoint {
@@ -150,16 +162,32 @@ export interface LiveExchangeState {
   simHour: number;
   nextOrderSeq: number;
   nextLogSeq: number;
+  pendingTransportSink: number;
   companies: LiveExchangeCompany[];
   companyMap: Record<string, LiveExchangeCompany>;
   books: Record<string, LiveQualityBook>; // `${itemId}:Q${quality}`
   liveExchangeLog: LiveExchangeLogEntry[];
+  priceTickLog: LiveExchangeLogEntry[];
+}
+
+export interface LivePriceDiscoveryDiagnostic {
+  key: string;
+  itemId: ResourceId;
+  quality: number;
+  askDepth: number;
+  waitingDemandDepth: number;
+  hourSupply: number;
+  hourDemand: number;
+  hourVol: number;
+  pressure: number;
+  spot: number;
 }
 
 export interface LiveTriggerResult {
   ok: boolean;
   summary: string;
   details?: string;
+  diagnostics?: LivePriceDiscoveryDiagnostic[];
 }
 
 const stateStore = new WeakMap<GameState, LiveExchangeState>();
@@ -407,7 +435,8 @@ function pushCompanyOnlyLog(
 
 export function pushLiveLog(
   lex: LiveExchangeState,
-  entry: Omit<LiveExchangeLogEntry, 'seq'>
+  entry: Omit<LiveExchangeLogEntry, 'seq'>,
+  options?: { majorPriceMove?: boolean; priceTickOnly?: boolean }
 ): LiveExchangeLogEntry {
   const full: LiveExchangeLogEntry = {
     seq: lex.nextLogSeq++,
@@ -417,6 +446,15 @@ export function pushLiveLog(
     feeUsd: r2(entry.feeUsd),
     deltaUsd: r2(entry.deltaUsd),
   };
+  if (entry.type === 'price_tick') {
+    lex.priceTickLog.push(full);
+    if (lex.priceTickLog.length > LIVE_PRICE_TICK_LOG_MAX) {
+      lex.priceTickLog.splice(0, lex.priceTickLog.length - LIVE_PRICE_TICK_LOG_MAX);
+    }
+    if (!options?.majorPriceMove || options?.priceTickOnly) {
+      return full;
+    }
+  }
   lex.liveExchangeLog.push(full);
   if (lex.liveExchangeLog.length > LIVE_EXCHANGE_LOG_MAX) {
     lex.liveExchangeLog.splice(0, lex.liveExchangeLog.length - LIVE_EXCHANGE_LOG_MAX);
@@ -639,6 +677,20 @@ export function createLiveExchangeState(s: GameState): LiveExchangeState {
         stock[k] = (stock[k] ?? 0) + seedNeed;
       }
     }
+    let dailyOperatingCost = 0;
+    for (const f of flows) {
+      if (f.consumedPerDay > 0 && f.status !== 'surplus') {
+        const rate =
+          f.status === 'balanced' || f.status === 'retail_buy'
+            ? f.consumedPerDay
+            : Math.max(0, f.consumedPerDay - f.producedPerDay);
+        const unitBase = (RESOURCES[f.itemId]?.basePrice ?? 1) * qualityMultiplier(f.quality);
+        dailyOperatingCost += rate * unitBase;
+      }
+    }
+    const levelFloor = Math.max(25_000, rc.level * 15_000);
+    const startingCash = r2(Math.max(rc.cash, levelFloor, dailyOperatingCost * 5));
+
     const co: LiveExchangeCompany = {
       id: rc.id,
       numId,
@@ -646,7 +698,9 @@ export function createLiveExchangeState(s: GameState): LiveExchangeState {
       level: rc.level,
       specialty: rc.specialty,
       trait: rc.trait,
-      cash: r2(rc.cash),
+      cash: startingCash,
+      startingCash,
+      dailyOperatingCost: r2(dailyOperatingCost),
       stock,
       itemFlows: flows,
       personality: derivePersonality(rc, numId),
@@ -665,10 +719,12 @@ export function createLiveExchangeState(s: GameState): LiveExchangeState {
     simHour: Math.max(0, Math.floor(s.totalHours || 0)),
     nextOrderSeq: 1,
     nextLogSeq: 1,
+    pendingTransportSink: 0,
     companies,
     companyMap,
     books: {},
     liveExchangeLog: [],
+    priceTickLog: [],
   };
 
   seedInitialBookLiquidity(lex, s);
@@ -700,6 +756,7 @@ export function clearLiveExchangeLog(s: GameState): LiveTriggerResult {
   const lex = getLiveExchangeState(s);
   const count = lex.liveExchangeLog.length;
   lex.liveExchangeLog = [];
+  lex.priceTickLog = [];
   return {
     ok: true,
     summary: `Cleared ${count} trace log entries.`,
@@ -897,6 +954,10 @@ function executeFillOnAsk(
   if (options?.recordDemand !== false) {
     book.hourDemand += fillQty;
   }
+  if (ask.itemId !== 'transport') {
+    const trFactor = Math.max(0.05, Math.min(2, RESOURCES[ask.itemId]?.transportPerUnit ?? 0.5));
+    lex.pendingTransportSink += Math.max(1, Math.round(fillQty * trFactor));
+  }
 
   pushLiveLog(lex, {
     type: 'fill',
@@ -965,10 +1026,6 @@ export function runCompanyProduceConsume(
     const res = consumeCompanyStockAtLeastQ(co, inp.itemId, inp.quality, want);
     if (res.taken > 0) {
       consumedUnits += res.taken;
-      if (isTradeableOnExchange(inp.itemId)) {
-        const b = getOrCreateBook(lex, s, inp.itemId, inp.quality);
-        b.hourDemand += res.taken * 0.25;
-      }
       if (res.taken >= 0.05) {
         const logEntry = {
           type: 'consume' as const,
@@ -996,10 +1053,6 @@ export function runCompanyProduceConsume(
     addCompanyStock(co, out.itemId, out.quality, qty);
     producedUnits += qty;
     prodSummary.push(`${qty.toFixed(1)} ${out.name}${itemSupportsQuality(out.itemId) ? ` Q${out.quality}` : ''}`);
-    if (isTradeableOnExchange(out.itemId)) {
-      const b = getOrCreateBook(lex, s, out.itemId, out.quality);
-      b.hourSupply += qty * 0.25;
-    }
     if (qty >= 0.05) {
       const logEntry = {
         type: 'produce' as const,
@@ -1109,7 +1162,13 @@ export function runCompanyTrySellSurplus(
   if (!co) return { ok: false, summary: `Company #${companyId} not found.` };
 
   const forcePct = options?.forceOverpricedPct;
-  const sellCandidates: Array<{ itemId: ResourceId; quality: number; sellQty: number; name: string }> = [];
+  const sellCandidates: Array<{
+    itemId: ResourceId;
+    quality: number;
+    excess: number;
+    producedPerDay: number;
+    name: string;
+  }> = [];
 
   for (const f of co.itemFlows) {
     if (!isTradeableOnExchange(f.itemId)) continue;
@@ -1131,7 +1190,8 @@ export function runCompanyTrySellSurplus(
       sellCandidates.push({
         itemId: f.itemId,
         quality: f.quality,
-        sellQty: Math.min(excess, Math.max(10, Math.round(f.producedPerDay * 0.5) || excess)),
+        excess,
+        producedPerDay: f.producedPerDay,
         name: f.name,
       });
     }
@@ -1148,7 +1208,8 @@ export function runCompanyTrySellSurplus(
       sellCandidates.push({
         itemId,
         quality: q,
-        sellQty: Math.floor(qty),
+        excess: Math.floor(qty),
+        producedPerDay: 0,
         name: RESOURCES[itemId]?.name ?? itemId,
       });
       break;
@@ -1162,23 +1223,109 @@ export function runCompanyTrySellSurplus(
     };
   }
 
-  // Pick largest notional candidate
+  // Pick largest notional candidate first
   sellCandidates.sort((a, b) => {
-    const va = a.sellQty * (RESOURCES[a.itemId]?.basePrice ?? 1);
-    const vb = b.sellQty * (RESOURCES[b.itemId]?.basePrice ?? 1);
+    const lotA = a.producedPerDay > 0 ? Math.min(a.excess, Math.max(1, Math.round(a.producedPerDay * 0.25))) : a.excess;
+    const lotB = b.producedPerDay > 0 ? Math.min(b.excess, Math.max(1, Math.round(b.producedPerDay * 0.25))) : b.excess;
+    const va = lotA * (RESOURCES[a.itemId]?.basePrice ?? 1);
+    const vb = lotB * (RESOURCES[b.itemId]?.basePrice ?? 1);
     return vb - va;
   });
 
-  const pick = sellCandidates[0];
-  const book = getOrCreateBook(lex, s, pick.itemId, pick.quality);
-  const mem = getOrCreateMemory(co, pick.itemId, pick.quality);
-  const pctOffset =
-    typeof forcePct === 'number' ? forcePct : co.personality.pricingBias + mem.priceAdjustmentBias;
-  const minClamp = book.basePrice * 0.5;
-  const maxClamp = book.basePrice * 2.2;
-  const unitPrice = r2(clamp(book.spot * (1 + pctOffset), minClamp, maxClamp));
+  let pick: (typeof sellCandidates)[number] | null = null;
+  let book: LiveQualityBook | null = null;
+  let unitPrice = 0;
+  let qtyRem = 0;
+  let lastSkipReason = '';
 
-  const qtyRem = Math.floor(pick.sellQty);
+  for (const cand of sellCandidates) {
+    const candBook = getOrCreateBook(lex, s, cand.itemId, cand.quality);
+    const mem = getOrCreateMemory(co, cand.itemId, cand.quality);
+    const pctOffset =
+      typeof forcePct === 'number' ? forcePct : co.personality.pricingBias + mem.priceAdjustmentBias;
+    const minClamp = candBook.basePrice * 0.5;
+    const maxClamp = candBook.basePrice * 2.2;
+    const candPrice = r2(clamp(candBook.spot * (1 + pctOffset), minClamp, maxClamp));
+
+    // Crashed-market sanity: skip auto-posting new asks when spot <= 55% base and >=24h depth is already sitting
+    if (!forcePct && candBook.spot <= candBook.basePrice * 0.55) {
+      const totalOpenAskDepth = candBook.asks.reduce((sum, o) => sum + o.qty, 0);
+      let dailyBookSurplus = 0;
+      for (const other of lex.companies) {
+        for (const fl of other.itemFlows) {
+          if (fl.itemId === cand.itemId && fl.quality === cand.quality && fl.status === 'surplus') {
+            dailyBookSurplus += Math.max(0, fl.producedPerDay - fl.consumedPerDay);
+          }
+        }
+      }
+      const dailyDepthThreshold = Math.max(cand.producedPerDay, dailyBookSurplus);
+      if (dailyDepthThreshold > 0 && totalOpenAskDepth >= dailyDepthThreshold) {
+        lastSkipReason = `crashed market (${cand.name} spot $${candBook.spot.toFixed(2)} <= 55% base, depth ${Math.round(totalOpenAskDepth)} >= 24h)`;
+        continue;
+      }
+    }
+
+    // Cap open asks ONLY at the same price per (itemId, quality, unitPrice)
+    let alreadyListedAtSamePrice = 0;
+    for (const o of candBook.asks) {
+      if (
+        o.ownerId === co.id &&
+        o.itemId === cand.itemId &&
+        o.quality === cand.quality &&
+        Math.abs(o.unitPrice - candPrice) < 0.0001
+      ) {
+        alreadyListedAtSamePrice += o.qty;
+      }
+    }
+
+    const maxListable =
+      cand.producedPerDay > 0
+        ? Math.max(0, Math.round(cand.producedPerDay - alreadyListedAtSamePrice))
+        : cand.excess;
+    if (maxListable < 1) {
+      lastSkipReason = `already listed ${Math.round(alreadyListedAtSamePrice)}/${Math.round(cand.producedPerDay)} ${cand.name} @ $${candPrice.toFixed(2)}`;
+      continue;
+    }
+
+    // Smaller, realistic lot size: cap each single ask batch to at most 25% of daily output (6h)
+    const lotCap =
+      cand.producedPerDay > 0 ? Math.max(1, Math.round(cand.producedPerDay * 0.25)) : cand.excess;
+    let candQty = Math.floor(Math.min(cand.excess, lotCap, maxListable));
+
+    // Fee-bankruptcy reserve guard: never let 4% auto-post fees drain cash below protected operating reserve
+    const reserveFloor = Math.max(co.startingCash * 0.2, co.dailyOperatingCost * 0.5);
+    if (!forcePct) {
+      const feeBudget = Math.max(0, co.cash - reserveFloor);
+      const feePerUnit = Math.max(0.0001, candPrice * EXCHANGE_MARKET_FEE_RATE);
+      const maxUnitsByReserve = Math.floor(feeBudget / feePerUnit);
+      if (maxUnitsByReserve < 1) {
+        lastSkipReason = `cash reserve guard ($${co.cash.toFixed(0)} <= $${reserveFloor.toFixed(0)} reserve)`;
+        continue;
+      }
+      candQty = Math.min(candQty, maxUnitsByReserve);
+    } else if (co.cash > 0) {
+      // Even on manual overpriced tests, keep ultra-high-value lot sizes proportional to cash available
+      const feePerUnit = Math.max(0.0001, candPrice * EXCHANGE_MARKET_FEE_RATE);
+      const maxUnitsByCash = Math.floor(co.cash / feePerUnit);
+      candQty = Math.min(candQty, maxUnitsByCash);
+    }
+
+    if (candQty < 1) continue;
+
+    pick = cand;
+    book = candBook;
+    unitPrice = candPrice;
+    qtyRem = candQty;
+    break;
+  }
+
+  if (!pick || !book || qtyRem < 1) {
+    return {
+      ok: false,
+      summary: `Skipped: #${co.id} ${co.name} ${lastSkipReason || 'has no eligible ask lot to post.'}`,
+    };
+  }
+
   consumeCompanyStockExact(co, pick.itemId, pick.quality, qtyRem);
 
   // Ask-only order book: skip matching against priced bids; sellers always post Asks (4% fee, 48h refund threshold)
@@ -1246,13 +1393,18 @@ export function runCompanyTryBuyDeficit(
   const co = lex.companyMap[companyId];
   if (!co) return { ok: false, summary: `Company #${companyId} not found.` };
 
+  // Allow ANY company whose actual current stock of a consumed input falls below targetStock (including 'balanced').
   const deficits: Array<{ flow: ItemFlowBalance; needQty: number; urgency: number }> = [];
   for (const f of co.itemFlows) {
     if (!isTradeableOnExchange(f.itemId)) continue;
-    if (f.status !== 'deficit' && f.status !== 'retail_buy') continue;
-    const netNeedPerDay = Math.max(1, f.consumedPerDay - f.producedPerDay);
-    const targetStock = (netNeedPerDay / 24) * co.personality.restockThresholdHours;
-    const have = getCompanyTotalStockAtLeastQ(co, f.itemId, f.quality);
+    if (f.consumedPerDay <= 0 || f.status === 'surplus') continue;
+    const ratePerDay =
+      f.status === 'balanced'
+        ? f.consumedPerDay
+        : Math.max(0, f.consumedPerDay - f.producedPerDay) || f.consumedPerDay;
+    const targetStock = (Math.max(1, ratePerDay) / 24) * co.personality.restockThresholdHours;
+    const reqQ = sanitizeItemQuality(f.itemId, f.quality);
+    const have = getCompanyTotalStockAtLeastQ(co, f.itemId, reqQ);
     if (have < targetStock) {
       const gap = Math.max(1, Math.round(targetStock - have));
       deficits.push({ flow: f, needQty: gap, urgency: (targetStock - have) / Math.max(1, targetStock) });
@@ -1267,41 +1419,13 @@ export function runCompanyTryBuyDeficit(
   }
 
   deficits.sort((a, b) => b.urgency - a.urgency);
-  const target = deficits[0];
-  const f = target.flow;
-  const reqQ = sanitizeItemQuality(f.itemId, f.quality);
-  const supportsQ = itemSupportsQuality(f.itemId);
-  const reqBook = getOrCreateBook(lex, s, f.itemId, reqQ);
+  const targets = deficits.slice(0, 3);
 
-  // Record intended demand immediately so real demand drives price discovery even when asks are empty (VOL = 0)
-  reqBook.hourDemand += target.needQty;
+  let grandBought = 0;
+  let grandSpent = 0;
+  let grandWaiting = 0;
+  const summaries: string[] = [];
 
-  // Unified global ask book: gather ALL open eligible asks across all 400 companies (never filtered by batchIdx or seller ID)
-  // where quality >= minQuality (reqQ..12 if acceptsHigherQuality, else reqQ only).
-  const acceptsHigher = Boolean(f.acceptsHigherQuality && supportsQ);
-  const maxQ = acceptsHigher ? 12 : reqQ;
-  const candidateAsks: Array<{
-    book: LiveQualityBook;
-    ask: LiveExchangeOrder;
-  }> = [];
-
-  for (let q = reqQ; q <= maxQ; q++) {
-    const k = bookKey(f.itemId, q);
-    const qb = lex.books[k];
-    if (!qb || qb.asks.length === 0) continue;
-    for (const ask of qb.asks) {
-      if (ask.ownerId === co.id || ask.qty <= 0) continue;
-      candidateAsks.push({ book: qb, ask });
-    }
-  }
-
-  // Strict price-time priority: lowest unitPrice first, oldest first on ties
-  candidateAsks.sort((a, b) => sortAsksPriority(a.ask, b.ask));
-
-  let remNeed = target.needQty;
-  let totalBought = 0;
-  let totalSpent = 0;
-  const boughtQualities = new Set<number>();
   const onSellerFilled = options?.fillStats
     ? (sellerId: string) => {
         options.fillStats!.fills += 1;
@@ -1309,65 +1433,152 @@ export function runCompanyTryBuyDeficit(
       }
     : undefined;
 
-  for (const cand of candidateAsks) {
-    if (remNeed <= 0 || co.cash < cand.ask.unitPrice) break;
-    const idx = cand.book.asks.indexOf(cand.ask);
-    if (idx < 0) continue;
-    const res = executeFillOnAsk(lex, s, cand.book, idx, co, remNeed, {
-      recordDemand: false,
-      onSellerFilled,
+  for (const target of targets) {
+    const f = target.flow;
+    const reqQ = sanitizeItemQuality(f.itemId, f.quality);
+    const supportsQ = itemSupportsQuality(f.itemId);
+    const reqBook = getOrCreateBook(lex, s, f.itemId, reqQ);
+
+    // Record intended demand immediately so real demand drives price discovery even when asks are empty (VOL = 0)
+    reqBook.hourDemand += target.needQty;
+
+    // Unified global ask book: gather ALL open eligible asks across all 400 companies (never filtered by batchIdx or seller ID)
+    // Quality matching defaults to acceptsHigherQuality=true for all quality-enabled inputs.
+    const acceptsHigher = supportsQ ? f.acceptsHigherQuality !== false : false;
+    const maxQ = acceptsHigher ? 12 : reqQ;
+    const candidateAsks: Array<{
+      book: LiveQualityBook;
+      ask: LiveExchangeOrder;
+    }> = [];
+    let hasSelfAsk = false;
+    let hasLowerQAsk = false;
+
+    for (let q = reqQ; q <= maxQ; q++) {
+      const k = bookKey(f.itemId, q);
+      const qb = lex.books[k];
+      if (!qb || qb.asks.length === 0) continue;
+      for (const ask of qb.asks) {
+        if (ask.qty <= 0) continue;
+        if (ask.ownerId === co.id) {
+          hasSelfAsk = true;
+          continue;
+        }
+        candidateAsks.push({ book: qb, ask });
+      }
+    }
+
+    if (supportsQ && reqQ > 0) {
+      for (let q = 0; q < reqQ; q++) {
+        const qb = lex.books[bookKey(f.itemId, q)];
+        if (qb && qb.asks.some((a) => a.qty > 0 && a.ownerId !== co.id)) {
+          hasLowerQAsk = true;
+          break;
+        }
+      }
+    }
+
+    // Strict price-time priority: lowest unitPrice first, oldest first on ties
+    candidateAsks.sort((a, b) => sortAsksPriority(a.ask, b.ask));
+
+    let remNeed = target.needQty;
+    let totalBought = 0;
+    let totalSpent = 0;
+    const boughtQualities = new Set<number>();
+
+    for (const cand of candidateAsks) {
+      if (remNeed <= 0 || co.cash < cand.ask.unitPrice) break;
+      const idx = cand.book.asks.indexOf(cand.ask);
+      if (idx < 0) continue;
+      const res = executeFillOnAsk(lex, s, cand.book, idx, co, remNeed, {
+        recordDemand: false,
+        onSellerFilled,
+      });
+      if (res.filled > 0) {
+        remNeed -= res.filled;
+        totalBought += res.filled;
+        totalSpent = r2(totalSpent + res.spent);
+        boughtQualities.add(cand.ask.quality);
+      }
+    }
+
+    let blockedReason: LiveWaitingDemandReason | undefined;
+    if (remNeed >= 1) {
+      const anyEligibleAskExisted = candidateAsks.length > 0;
+      const remainingEligible = candidateAsks.filter((c) => c.ask.qty > 0);
+      if (remainingEligible.length > 0 && co.cash < remainingEligible[0].ask.unitPrice) {
+        blockedReason = 'insufficient_cash';
+      } else if (!anyEligibleAskExisted && hasSelfAsk) {
+        blockedReason = 'self_ask_only';
+      } else if (!anyEligibleAskExisted && hasLowerQAsk) {
+        blockedReason = 'quality_too_low';
+      } else {
+        blockedReason = 'no_asks';
+      }
+    }
+
+    // Ask-only order book: never create priced limit bids or escrow buyer cash.
+    // Track any unfilled quantity as unpriced waiting demand.
+    recordWaitingDemand(reqBook, {
+      itemId: f.itemId,
+      minQuality: reqQ,
+      qty: remNeed,
+      acceptsHigherQuality: acceptsHigher,
+      ownerId: co.id,
+      ownerName: co.name,
+      createdSimHour: lex.simHour,
+      blockedReason,
     });
-    if (res.filled > 0) {
-      remNeed -= res.filled;
-      totalBought += res.filled;
-      totalSpent = r2(totalSpent + res.spent);
-      boughtQualities.add(cand.ask.quality);
+
+    grandBought += totalBought;
+    grandSpent = r2(grandSpent + totalSpent);
+    grandWaiting += remNeed;
+
+    const qTag = supportsQ ? ` Q${reqQ}${acceptsHigher ? '+' : ''}` : '';
+    if (remNeed >= 1) {
+      pushLiveLog(lex, {
+        type: 'waiting_demand',
+        simHour: lex.simHour,
+        companyId: co.id,
+        companyName: co.name,
+        itemId: f.itemId,
+        quality: reqQ,
+        qty: remNeed,
+        price: 0,
+        feeUsd: 0,
+        deltaUsd: 0,
+        blockedReason,
+        reason: `Company #${co.id} waiting demand (unpriced): ${remNeed} ${f.name}${qTag} [${blockedReason}]${totalBought > 0 ? ` (after filling ${totalBought})` : ''}`,
+      });
+      summaries.push(
+        totalBought > 0
+          ? `${totalBought} ${f.name} bought + ${remNeed} waiting [${blockedReason}]`
+          : `${remNeed} ${f.name} waiting [${blockedReason}]`
+      );
+    } else if (totalBought > 0) {
+      summaries.push(
+        `${totalBought} ${f.name}${supportsQ ? ` (Q${[...boughtQualities].join(',Q')})` : ''} for $${totalSpent.toLocaleString()}`
+      );
     }
   }
 
-  // Ask-only order book: never create priced limit bids or escrow buyer cash.
-  // Track any unfilled quantity as unpriced waiting demand.
-  recordWaitingDemand(reqBook, {
-    itemId: f.itemId,
-    minQuality: reqQ,
-    qty: remNeed,
-    acceptsHigherQuality: acceptsHigher,
-    ownerId: co.id,
-    ownerName: co.name,
-    createdSimHour: lex.simHour,
-  });
-
-  const qTag = supportsQ ? ` Q${reqQ}${acceptsHigher ? '+' : ''}` : '';
-  if (remNeed >= 1) {
-    pushLiveLog(lex, {
-      type: 'waiting_demand',
-      simHour: lex.simHour,
-      companyId: co.id,
-      companyName: co.name,
-      itemId: f.itemId,
-      quality: reqQ,
-      qty: remNeed,
-      price: 0,
-      feeUsd: 0,
-      deltaUsd: 0,
-      reason: `Company #${co.id} waiting demand (unpriced): ${remNeed} ${f.name}${qTag}${totalBought > 0 ? ` (after filling ${totalBought})` : co.cash < (candidateAsks[0]?.ask.unitPrice ?? Infinity) ? ' (low cash)' : ' (no eligible asks)'}`,
-    });
-
+  if (grandWaiting >= 1) {
     return {
       ok: true,
       summary:
-        totalBought > 0
-          ? `#${co.id} bought ${totalBought} ${f.name}${supportsQ ? ` (Q${[...boughtQualities].join(',Q')})` : ''} + ${remNeed} waiting demand (unpriced${qTag}).`
-          : `#${co.id} waiting demand (unpriced): ${remNeed} ${f.name}${qTag} (no priced bid created).`,
+        grandBought > 0
+          ? `#${co.id} bought ${grandBought}u ($${grandSpent.toLocaleString()}) across ${targets.length} need(s), ${grandWaiting} waiting.`
+          : `#${co.id} waiting demand (unpriced): ${grandWaiting}u across ${targets.length} need(s) (no priced bid created).`,
+      details: summaries.join(' | '),
     };
   }
 
   return {
-    ok: totalBought > 0,
+    ok: grandBought > 0,
     summary:
-      totalBought > 0
-        ? `#${co.id} bought ${totalBought} ${f.name}${supportsQ ? ` (Q${[...boughtQualities].join(',Q')})` : ''} for $${totalSpent.toLocaleString()}.`
+      grandBought > 0
+        ? `#${co.id} bought ${grandBought}u for $${grandSpent.toLocaleString()} (${targets.length} need(s)).`
         : `Skipped: #${co.id} ${co.name} could not fill buy request.`,
+    details: summaries.join(' | '),
   };
 }
 
@@ -1629,6 +1840,7 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
   let movedCount = 0;
   let topUp = { key: '', pct: 0 };
   let topDown = { key: '', pct: 0 };
+  const diagnostics: LivePriceDiscoveryDiagnostic[] = [];
 
   for (const book of Object.values(lex.books)) {
     book.hourlySupplyWindow.shift();
@@ -1648,17 +1860,21 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
 
     const askDepth = book.asks.reduce((a, o) => a + o.qty, 0);
     const waitingDemandDepth = book.waitingDemand.reduce((a, d) => a + d.qty, 0);
-    const bookImbalance = (waitingDemandDepth - askDepth) / Math.max(10, waitingDemandDepth + askDepth);
-    const flowImbalance =
-      (book.hourDemand - book.hourSupply) / Math.max(25, book.hourDemand + book.hourSupply);
+    // Dampen bookImbalance with log1p so a single large ask stack doesn't permanently pin pressure to -1.0
+    const logAsk = Math.log1p(Math.max(0, askDepth));
+    const logWait = Math.log1p(Math.max(0, waitingDemandDepth));
+    const bookImbalance = (logWait - logAsk) / Math.max(1, logWait + logAsk);
+    const logSupply = Math.log1p(Math.max(0, book.hourSupply));
+    const logDemand = Math.log1p(Math.max(0, book.hourDemand));
+    const flowImbalance = (logDemand - logSupply) / Math.max(1, logDemand + logSupply);
     const rollingImbalance =
       (book.rollingDemand24h - book.rollingSupply24h) /
       Math.max(100, book.rollingDemand24h + book.rollingSupply24h);
 
     const pressure = clamp(
-      flowImbalance * 0.65 + bookImbalance * 0.25 + rollingImbalance * 0.1,
-      -1,
-      1
+      flowImbalance * 0.6 + bookImbalance * 0.25 + rollingImbalance * 0.15,
+      -0.95,
+      0.95
     );
     book.lastHourPressure = r4(pressure);
 
@@ -1673,12 +1889,29 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
     book.spot = nextSpot;
     book.lastHourlyDeltaPct = r2(((nextSpot - book.prevSpot) / Math.max(0.01, book.prevSpot)) * 100);
 
+    diagnostics.push({
+      key: book.key,
+      itemId: book.itemId,
+      quality: book.quality,
+      askDepth: Math.round(askDepth),
+      waitingDemandDepth: Math.round(waitingDemandDepth),
+      hourSupply: r2(book.hourSupply),
+      hourDemand: r2(book.hourDemand),
+      hourVol: r2(book.hourVol),
+      pressure: book.lastHourPressure,
+      spot: nextSpot,
+    });
+
     const why =
-      Math.abs(pressure) < 0.03
-        ? `Balanced flow (S ${Math.round(book.hourSupply)} vs D ${Math.round(book.hourDemand)})`
-        : pressure > 0
-          ? `Demand excess (D ${Math.round(book.hourDemand)} > S ${Math.round(book.hourSupply)}, P +${pressure.toFixed(2)})`
-          : `Supply excess (S ${Math.round(book.hourSupply)} > D ${Math.round(book.hourDemand)}, P ${pressure.toFixed(2)})`;
+      book.hourSupply === 0 && book.hourDemand === 0 && askDepth > waitingDemandDepth && pressure < -0.03
+        ? `Book overhang (asks ${Math.round(askDepth).toLocaleString()}, S 0 vs D 0, P ${pressure.toFixed(2)})`
+        : book.hourSupply === 0 && book.hourDemand === 0 && waitingDemandDepth > askDepth && pressure > 0.03
+          ? `Unfilled demand overhang (wait ${Math.round(waitingDemandDepth).toLocaleString()}, S 0 vs D 0, P +${pressure.toFixed(2)})`
+          : Math.abs(pressure) < 0.03
+            ? `Balanced flow (S ${Math.round(book.hourSupply)} vs D ${Math.round(book.hourDemand)}, asks ${Math.round(askDepth).toLocaleString()})`
+            : pressure > 0
+              ? `Demand excess (D ${Math.round(book.hourDemand)} > S ${Math.round(book.hourSupply)}, P +${pressure.toFixed(2)})`
+              : `Supply excess (S ${Math.round(book.hourSupply)} > D ${Math.round(book.hourDemand)}, asks ${Math.round(askDepth).toLocaleString()}, P ${pressure.toFixed(2)})`;
 
     book.history.push({
       simHour: lex.simHour,
@@ -1698,20 +1931,26 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
       if (book.lastHourlyDeltaPct < topDown.pct) topDown = { key: book.key, pct: book.lastHourlyDeltaPct };
     }
 
-    if (options?.logQuiet || Math.abs(book.lastHourlyDeltaPct) >= 0.25 || book.hourVol >= 25) {
-      pushLiveLog(lex, {
-        type: 'price_tick',
-        simHour: lex.simHour,
-        companyId: null,
-        companyName: 'Exchange Engine',
-        itemId: book.itemId,
-        quality: book.quality,
-        qty: book.hourVol,
-        price: nextSpot,
-        feeUsd: 0,
-        deltaUsd: r2(nextSpot - book.prevSpot),
-        reason: `${RESOURCES[book.itemId]?.name ?? book.itemId} Q${book.quality} $${book.prevSpot.toFixed(2)} → $${nextSpot.toFixed(2)} (${book.lastHourlyDeltaPct >= 0 ? '+' : ''}${book.lastHourlyDeltaPct.toFixed(2)}%) · ${why}`,
-      });
+    const isMajorMove = Math.abs(book.lastHourlyDeltaPct) >= 2.0;
+    const isTickLogWorthy = Boolean(options?.logQuiet) || Math.abs(book.lastHourlyDeltaPct) >= 0.5;
+    if (isMajorMove || isTickLogWorthy) {
+      pushLiveLog(
+        lex,
+        {
+          type: 'price_tick',
+          simHour: lex.simHour,
+          companyId: null,
+          companyName: 'Exchange Engine',
+          itemId: book.itemId,
+          quality: book.quality,
+          qty: book.hourVol,
+          price: nextSpot,
+          feeUsd: 0,
+          deltaUsd: r2(nextSpot - book.prevSpot),
+          reason: `${RESOURCES[book.itemId]?.name ?? book.itemId} Q${book.quality} $${book.prevSpot.toFixed(2)} → $${nextSpot.toFixed(2)} (${book.lastHourlyDeltaPct >= 0 ? '+' : ''}${book.lastHourlyDeltaPct.toFixed(2)}%) · ${why}`,
+        },
+        { majorPriceMove: isMajorMove, priceTickOnly: !isMajorMove }
+      );
     }
 
     book.hourSupply = 0;
@@ -1728,9 +1967,21 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
     .filter(Boolean)
     .join(', ');
 
+  const diagSummary = diagnostics
+    .filter((d) => d.hourVol > 0 || d.hourSupply > 0 || d.hourDemand > 0 || d.waitingDemandDepth > 0)
+    .sort((a, b) => b.hourVol + b.hourDemand - (a.hourVol + a.hourDemand))
+    .slice(0, 6)
+    .map(
+      (d) =>
+        `${d.key}[ask=${d.askDepth},wait=${d.waitingDemandDepth},S=${Math.round(d.hourSupply)},D=${Math.round(d.hourDemand)},vol=${Math.round(d.hourVol)},P=${d.pressure.toFixed(2)},$${d.spot.toFixed(2)}]`
+    )
+    .join(' | ');
+
   return {
     ok: true,
     summary: `Price discovery tick @ h${lex.simHour}: updated ${Object.keys(lex.books).length} quality books (${movedCount} moved${moverText ? ` · ${moverText}` : ''}).`,
+    details: diagSummary || undefined,
+    diagnostics,
   };
 }
 
@@ -1799,6 +2050,178 @@ function runCompanyTradeCycle(
   };
 }
 
+const CONSTRUCTION_SINK_ITEMS = new Set<ResourceId>([
+  'reinforced_concrete',
+  'bricks',
+  'planks',
+  'construction_units',
+  'cement',
+  'beams',
+  'windows',
+  'tools',
+]);
+
+function isResearchSinkItem(itemId: ResourceId): boolean {
+  return itemId === 'recipes' || itemId.endsWith('_research');
+}
+
+function fillBookAsksWithSink(
+  lex: LiveExchangeState,
+  s: GameState,
+  book: LiveQualityBook,
+  sinkLabel: string,
+  targetQty: number,
+  logSink: boolean,
+  maxUnitPrice = Infinity
+): number {
+  if (targetQty < 1 || book.asks.length === 0) return 0;
+  book.asks.sort(sortAsksPriority);
+  let rem = Math.floor(targetQty);
+  let totalFilled = 0;
+  let totalPaid = 0;
+  let sellerFills = 0;
+
+  for (let i = 0; i < book.asks.length && rem > 0; ) {
+    const ask = book.asks[i];
+    if (ask.qty <= 0) {
+      book.asks.splice(i, 1);
+      continue;
+    }
+    if (ask.unitPrice > maxUnitPrice) {
+      break; // sorted lowest-price first, so remaining asks are also above cap
+    }
+    const fillQty = Math.min(ask.qty, rem);
+    const gross = r2(fillQty * ask.unitPrice);
+    const seller = lex.companyMap[ask.ownerId];
+    if (seller) {
+      seller.cash = r2(seller.cash + gross);
+      const sMem = getOrCreateMemory(seller, ask.itemId, ask.quality);
+      sMem.fillsCount += 1;
+      sMem.lastFillSimHour = lex.simHour;
+      sMem.lastNote = `${sinkLabel}: sold ${fillQty}u @ $${ask.unitPrice.toFixed(2)}`;
+      pushCompanyOnlyLog(lex, seller, {
+        type: 'sink_fill',
+        simHour: lex.simHour,
+        companyId: seller.id,
+        companyName: seller.name,
+        itemId: ask.itemId,
+        quality: ask.quality,
+        qty: fillQty,
+        price: ask.unitPrice,
+        feeUsd: 0,
+        deltaUsd: gross,
+        reason: `${sinkLabel} absorbed ${fillQty} ${RESOURCES[ask.itemId]?.name ?? ask.itemId}${itemSupportsQuality(ask.itemId) ? ` Q${ask.quality}` : ''} @ $${ask.unitPrice.toFixed(2)} (+$${gross.toLocaleString()})`,
+      });
+    }
+    ask.qty = Math.round(ask.qty - fillQty);
+    if (ask.qty <= 0) book.asks.splice(i, 1);
+    else i += 1;
+
+    rem -= fillQty;
+    totalFilled += fillQty;
+    totalPaid = r2(totalPaid + gross);
+    sellerFills += 1;
+  }
+
+  if (totalFilled > 0) {
+    book.hourVol += totalFilled;
+    book.hourNotional = r2(book.hourNotional + totalPaid);
+    book.hourDemand += totalFilled;
+    syncBookToGameMarket(s, book, false);
+    if (logSink) {
+      pushLiveLog(lex, {
+        type: 'sink_fill',
+        simHour: lex.simHour,
+        companyId: null,
+        companyName: sinkLabel,
+        itemId: book.itemId,
+        quality: book.quality,
+        qty: totalFilled,
+        price: r2(totalPaid / totalFilled),
+        feeUsd: 0,
+        deltaUsd: totalPaid,
+        reason: `${sinkLabel} cleared ${totalFilled.toLocaleString()} ${RESOURCES[book.itemId]?.name ?? book.itemId}${itemSupportsQuality(book.itemId) ? ` Q${book.quality}` : ''} across ${sellerFills} ask(s) ($${totalPaid.toLocaleString()})`,
+      });
+    }
+  }
+  return totalFilled;
+}
+
+export function runSystemMarketSinksTick(s: GameState): {
+  transportFilled: number;
+  constructionFilled: number;
+  researchFilled: number;
+  endMarketFilled: number;
+} {
+  const lex = getLiveExchangeState(s);
+  let transportFilled = 0;
+  let constructionFilled = 0;
+  let researchFilled = 0;
+  let endMarketFilled = 0;
+
+  // 1. Transport sink: pending shipment demand from all Exchange trade fills + gentle export baseline
+  const trBook = lex.books[bookKey('transport', 0)];
+  if (trBook && trBook.asks.length > 0) {
+    const trAskDepth = trBook.asks.reduce((sum, a) => sum + a.qty, 0);
+    const pending = Math.max(0, Math.round(lex.pendingTransportSink));
+    const exportBaseline = Math.max(250, Math.round(trAskDepth * 0.04));
+    const targetTr = Math.min(trAskDepth, Math.max(pending, exportBaseline));
+    transportFilled = fillBookAsksWithSink(lex, s, trBook, 'Logistics Sink', targetTr, true);
+    lex.pendingTransportSink = Math.max(0, lex.pendingTransportSink - transportFilled);
+  }
+
+  // 2. Construction, Research, and Finished-Goods/Export NPC revenue exit sinks (FIFO lowest-price first)
+  let loggedConst = 0;
+  let loggedRes = 0;
+  for (const book of Object.values(lex.books)) {
+    if (book.itemId === 'transport' || book.asks.length === 0) continue;
+    const askDepth = book.asks.reduce((sum, a) => sum + a.qty, 0);
+    if (askDepth < 1) continue;
+
+    if (CONSTRUCTION_SINK_ITEMS.has(book.itemId)) {
+      const targetQty = Math.max(10, Math.round(askDepth * 0.055));
+      const filled = fillBookAsksWithSink(lex, s, book, 'Infrastructure Sink', targetQty, loggedConst < 3);
+      if (filled > 0) {
+        constructionFilled += filled;
+        loggedConst += 1;
+      }
+      continue;
+    }
+
+    if (isResearchSinkItem(book.itemId)) {
+      const targetQty = Math.max(5, Math.round(askDepth * 0.06));
+      const filled = fillBookAsksWithSink(lex, s, book, 'R&D Patent Sink', targetQty, loggedRes < 3);
+      if (filled > 0) {
+        researchFilled += filled;
+        loggedRes += 1;
+      }
+      continue;
+    }
+
+    // Gentle end-market / export revenue exit so unsold finished/surplus inventory converts back to cash
+    const hasAgedOrGlutAsk =
+      book.spot <= book.basePrice * 0.85 ||
+      book.asks.some((a) => lex.simHour - a.createdSimHour >= 6);
+    if (hasAgedOrGlutAsk) {
+      const rate = book.spot <= book.basePrice * 0.65 ? 0.045 : 0.025;
+      const targetQty = Math.max(1, Math.round(askDepth * rate));
+      const fairPriceCap =
+        Math.max(book.spot, book.basePrice * qualityMultiplier(book.quality)) * 1.35;
+      endMarketFilled += fillBookAsksWithSink(
+        lex,
+        s,
+        book,
+        'End-Market Exit',
+        targetQty,
+        false,
+        fairPriceCap
+      );
+    }
+  }
+
+  return { transportFilled, constructionFilled, researchFilled, endMarketFilled };
+}
+
 export function tickLiveExchangeHour(s: GameState, options?: { allBatches?: boolean }): LiveTriggerResult {
   const lex = getLiveExchangeState(s);
   lex.simHour += 1;
@@ -1833,12 +2256,15 @@ export function tickLiveExchangeHour(s: GameState, options?: { allBatches?: bool
     learns += res.learns;
   }
 
-  // 5. Keep unified shared order books synced to s.market across all items before price discovery
+  // 5. Periodic system sinks (transport shipments, infrastructure construction, R&D patents, end-market revenue exit)
+  runSystemMarketSinksTick(s);
+
+  // 6. Keep unified shared order books synced to s.market across all items before price discovery
   for (const book of Object.values(lex.books)) {
     syncBookToGameMarket(s, book, true);
   }
 
-  // 6. Price discovery
+  // 7. Price discovery (quiet ticks go only to priceTickLog; liveExchangeLog keeps major moves >= 2%)
   const priceRes = runPriceDiscoveryTick(s);
 
   const uniqueSellers = fillStats.filledSellers.size;
@@ -2018,6 +2444,8 @@ export function simulateDemandSpike(
   }
 
   if (rem > 0) {
+    const blockedReason: LiveWaitingDemandReason =
+      book.asks.length > 0 ? 'insufficient_cash' : 'no_asks';
     // Ask-only order book: record unfilled spike demand as unpriced waiting demand (no priced bid created)
     recordWaitingDemand(book, {
       itemId,
@@ -2027,6 +2455,7 @@ export function simulateDemandSpike(
       ownerId: buyer.id,
       ownerName: buyer.name,
       createdSimHour: lex.simHour,
+      blockedReason,
     });
     pushLiveLog(lex, {
       type: 'waiting_demand',
@@ -2039,7 +2468,8 @@ export function simulateDemandSpike(
       price: 0,
       feeUsd: 0,
       deltaUsd: 0,
-      reason: `Stress demand spike: #${buyer.id} waiting demand (unpriced) for ${rem.toLocaleString()} ${RESOURCES[itemId]?.name ?? itemId}${itemSupportsQuality(itemId) ? ` Q${book.quality}` : ''}`,
+      blockedReason,
+      reason: `Stress demand spike: #${buyer.id} waiting demand (unpriced) for ${rem.toLocaleString()} ${RESOURCES[itemId]?.name ?? itemId}${itemSupportsQuality(itemId) ? ` Q${book.quality}` : ''} [${blockedReason}]`,
     });
   } else {
     recordWaitingDemand(book, {

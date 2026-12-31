@@ -3,6 +3,7 @@ import { RESOURCES, itemSupportsQuality, sanitizeItemQuality } from '../data/cat
 import { renderSearchableItemPicker, updateItemPickerButtonDom } from './itemPicker';
 import {
   LIVE_COMPANY_EVENT_LOG_MAX,
+  LIVE_EXCHANGE_LOG_MAX,
   bookKey,
   getCombinedOrderBookWithPlayer,
   getCompanyEventLog,
@@ -10,8 +11,10 @@ import {
   getLiveExchangeState,
   isTradeableOnExchange,
   qualityMultiplier,
+  sortAsksPriority,
   type LiveExchangeEventType,
   type LiveExchangeLogEntry,
+  type LiveExchangeOrder,
   type LiveExchangeState,
   type LivePendingDemandEntry,
   type LiveQualityBook,
@@ -51,6 +54,7 @@ export const EXCHANGE_EVENT_TYPES: LiveExchangeEventType[] = [
   'produce',
   'consume',
   'retail_drain',
+  'sink_fill',
   'post_ask',
   'waiting_demand',
   'post_bid',
@@ -466,7 +470,7 @@ function renderMultiQualitySvgHtml(
 
 function renderEventBadge(type: LiveExchangeEventType): string {
   let cls = '';
-  if (type === 'fill' || type === 'fee_refunded' || type === 'produce') cls = 'good';
+  if (type === 'fill' || type === 'fee_refunded' || type === 'produce' || type === 'sink_fill') cls = 'good';
   else if (type === 'fee_lost' || type === 'cancel_stale') cls = 'bad';
   else if (type === 'post_ask' || type === 'post_bid' || type === 'waiting_demand' || type === 'player_impact') cls = 'blue';
   else if (type === 'learn_adjust' || type === 'price_tick' || type === 'retail_drain') cls = 'warn';
@@ -1158,6 +1162,175 @@ function renderMarketHealthStripHtml(lex: LiveExchangeState): string {
   `;
 }
 
+export function buildExchangeLabExportPayload(s: GameState, ui: ExchangeLabUiState) {
+  const lex = getLiveExchangeState(s);
+  const selectedCo = lex.companyMap[ui.selectedCompanyId] ?? lex.companies[0];
+
+  const marketSummary: Record<
+    string,
+    {
+      itemId: ResourceId;
+      quality: number;
+      spot: number;
+      basePrice: number;
+      prevSpot: number;
+      deltaPct: number;
+      pressure: number;
+      vol24h: number;
+      vwap24h: number;
+      rollingSupply24h: number;
+      rollingDemand24h: number;
+      openAskCount: number;
+      openAskQty: number;
+      waitingDemandQty: number;
+      lowestAskPrice: number | null;
+      highestAskPrice: number | null;
+    }
+  > = {};
+
+  const crashedCandidates: Array<{
+    key: string;
+    itemId: ResourceId;
+    quality: number;
+    spot: number;
+    basePrice: number;
+    floorPrice: number;
+    spotToBaseRatio: number;
+    openAskQty: number;
+    waitingDemandQty: number;
+    pressure: number;
+  }> = [];
+
+  const blockedCandidates: Array<{
+    key: string;
+    itemId: ResourceId;
+    quality: number;
+    waitingDemandQty: number;
+    openAskQty: number;
+    spot: number;
+    basePrice: number;
+    blockedReasons: Record<string, number>;
+  }> = [];
+
+  const allAsks: LiveExchangeOrder[] = [];
+  const allWaitingDemand: Array<LivePendingDemandEntry & { bookKey: string }> = [];
+
+  for (const book of Object.values(lex.books)) {
+    let openAskQty = 0;
+    let lowestAskPrice: number | null = null;
+    let highestAskPrice: number | null = null;
+    for (const ask of book.asks) {
+      openAskQty += ask.qty;
+      if (lowestAskPrice === null || ask.unitPrice < lowestAskPrice) lowestAskPrice = ask.unitPrice;
+      if (highestAskPrice === null || ask.unitPrice > highestAskPrice) highestAskPrice = ask.unitPrice;
+      allAsks.push(ask);
+    }
+
+    let waitingDemandQty = 0;
+    const blockedReasons: Record<string, number> = {};
+    for (const wd of book.waitingDemand) {
+      waitingDemandQty += wd.qty;
+      const reasonKey = wd.blockedReason ?? 'unspecified';
+      blockedReasons[reasonKey] = (blockedReasons[reasonKey] ?? 0) + wd.qty;
+      allWaitingDemand.push({ bookKey: book.key, ...wd });
+    }
+
+    marketSummary[book.key] = {
+      itemId: book.itemId,
+      quality: book.quality,
+      spot: book.spot,
+      basePrice: book.basePrice,
+      prevSpot: book.prevSpot,
+      deltaPct: book.lastHourlyDeltaPct,
+      pressure: book.lastHourPressure,
+      vol24h: book.vol24h,
+      vwap24h: book.vwap24h,
+      rollingSupply24h: book.rollingSupply24h,
+      rollingDemand24h: book.rollingDemand24h,
+      openAskCount: book.asks.length,
+      openAskQty: Math.round(openAskQty),
+      waitingDemandQty: Math.round(waitingDemandQty),
+      lowestAskPrice,
+      highestAskPrice,
+    };
+
+    const floorPrice = Math.round(book.basePrice * 0.45 * 100) / 100;
+    const spotToBaseRatio = book.basePrice > 0 ? Math.round((book.spot / book.basePrice) * 10000) / 10000 : 1;
+    crashedCandidates.push({
+      key: book.key,
+      itemId: book.itemId,
+      quality: book.quality,
+      spot: book.spot,
+      basePrice: book.basePrice,
+      floorPrice,
+      spotToBaseRatio,
+      openAskQty: Math.round(openAskQty),
+      waitingDemandQty: Math.round(waitingDemandQty),
+      pressure: book.lastHourPressure,
+    });
+
+    if (waitingDemandQty > 0) {
+      blockedCandidates.push({
+        key: book.key,
+        itemId: book.itemId,
+        quality: book.quality,
+        waitingDemandQty: Math.round(waitingDemandQty),
+        openAskQty: Math.round(openAskQty),
+        spot: book.spot,
+        basePrice: book.basePrice,
+        blockedReasons,
+      });
+    }
+  }
+
+  crashedCandidates.sort((a, b) => a.spotToBaseRatio - b.spotToBaseRatio || b.openAskQty - a.openAskQty);
+  blockedCandidates.sort((a, b) => b.waitingDemandQty - a.waitingDemandQty || a.openAskQty - b.openAskQty);
+  allAsks.sort(sortAsksPriority);
+
+  const openAsks = allAsks.map((a) => ({
+    ownerId: a.ownerId,
+    itemId: a.itemId,
+    quality: a.quality,
+    qty: a.qty,
+    unitPrice: a.unitPrice,
+    createdSimHour: a.createdSimHour,
+    createdSeq: a.createdSeq ?? null,
+    feePaid: a.feePaid,
+  }));
+
+  return {
+    meta: {
+      simHour: lex.simHour,
+      exportedAt: new Date().toISOString(),
+      totalCompanies: lex.companies.length,
+      activeBatchIdx: lex.simHour % 4,
+      totalBooks: Object.keys(lex.books).length,
+      logCount: lex.liveExchangeLog.length,
+      priceTickLogCount: lex.priceTickLog.length,
+    },
+    marketSummary,
+    topCrashedItems: crashedCandidates.slice(0, 15),
+    topBlockedDemand: blockedCandidates.slice(0, 15),
+    openAsks,
+    waitingDemand: allWaitingDemand,
+    eventLog: lex.liveExchangeLog,
+    priceTickLog: lex.priceTickLog,
+    selectedCompany: {
+      id: selectedCo.id,
+      name: selectedCo.name,
+      level: selectedCo.level,
+      specialty: selectedCo.specialty,
+      trait: selectedCo.trait,
+      cash: selectedCo.cash,
+      personality: selectedCo.personality,
+      stock: selectedCo.stock,
+      openOrders: getCompanyOpenOrders(lex, selectedCo.id),
+      memory: selectedCo.memory,
+      itemFlows: selectedCo.itemFlows,
+    },
+  };
+}
+
 export function renderExchangeLabTab(s: GameState, ui: ExchangeLabUiState): string {
   const lex = getLiveExchangeState(s);
   const selectedCo = lex.companyMap[ui.selectedCompanyId] ?? lex.companies[0];
@@ -1180,7 +1353,7 @@ export function renderExchangeLabTab(s: GameState, ui: ExchangeLabUiState): stri
           <div class="panel-sub" id="exlab-hdr-stats">
             ${lex.companies.length}-Company Supply/Demand Engine · SimHour <b class="mono">h${lex.simHour}</b> ·
             Books <b class="mono">${Object.keys(lex.books).length}</b> ·
-            Log <b class="mono">${lex.liveExchangeLog.length}/250</b> ·
+            Log <b class="mono">${lex.liveExchangeLog.length}/${LIVE_EXCHANGE_LOG_MAX}</b> ·
             Player cash &amp; save isolated
           </div>
         </div>
@@ -1188,6 +1361,7 @@ export function renderExchangeLabTab(s: GameState, ui: ExchangeLabUiState): stri
           <button class="btn btn-xs ${ui.activeView === 'book' ? 'btn-primary' : ''}" data-action="exlab-view" data-view="book">1. Market / Order Book</button>
           <button class="btn btn-xs ${ui.activeView === 'company' ? 'btn-primary' : ''}" data-action="exlab-view" data-view="company" id="exlab-btn-view-company">2. Company Behavior (#${selectedCo.id})</button>
           <button class="btn btn-xs ${ui.activeView === 'stream' ? 'btn-primary' : ''}" data-action="exlab-view" data-view="stream" id="exlab-btn-view-stream">3. Event Trace Stream (${lex.liveExchangeLog.length})</button>
+          <button class="btn btn-xs btn-success" data-action="exlab-export-all-json" title="Download full Live Exchange snapshot (.json)">Export All JSON</button>
         </div>
       </div>
 
@@ -1263,7 +1437,7 @@ export function patchExchangeLabDom(rootEl: HTMLElement, s: GameState, ui: Excha
 
   const hdrStats = shell.querySelector('#exlab-hdr-stats');
   if (hdrStats) {
-    const nextHdr = `${lex.companies.length}-Company Supply/Demand Engine · SimHour <b class="mono">h${lex.simHour}</b> · Books <b class="mono">${Object.keys(lex.books).length}</b> · Log <b class="mono">${lex.liveExchangeLog.length}/250</b> · Player cash &amp; save isolated`;
+    const nextHdr = `${lex.companies.length}-Company Supply/Demand Engine · SimHour <b class="mono">h${lex.simHour}</b> · Books <b class="mono">${Object.keys(lex.books).length}</b> · Log <b class="mono">${lex.liveExchangeLog.length}/${LIVE_EXCHANGE_LOG_MAX}</b> · Player cash &amp; save isolated`;
     if (hdrStats.innerHTML !== nextHdr) hdrStats.innerHTML = nextHdr;
   }
 

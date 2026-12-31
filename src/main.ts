@@ -194,6 +194,7 @@ import {
   type LiveTriggerResult,
 } from './sim/liveExchange';
 import {
+  buildExchangeLabExportPayload,
   ensureChartVisibleQualities,
   getActiveBookQualitiesForItem,
   getFilteredCompanyEvents,
@@ -1972,6 +1973,35 @@ document.addEventListener('click', (e) => {
       draft.exchangeLab.lastResult = res;
       pushToast(res.summary, 'info');
       playSfx('click');
+      break;
+    }
+    case 'exlab-export-all-json': {
+      try {
+        const payload = buildExchangeLabExportPayload(state, draft.exchangeLab);
+        const filename = `apex-exchange-lab-h${payload.meta.simHour}.json`;
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const res: LiveTriggerResult = {
+          ok: true,
+          summary: `Exported ${filename} (${payload.meta.totalBooks} books, ${payload.openAsks.length} asks, ${payload.waitingDemand.length} waiting demand).`,
+        };
+        draft.exchangeLab.lastResult = res;
+        pushToast(res.summary, 'good');
+      } catch {
+        const res: LiveTriggerResult = { ok: false, summary: 'Failed to export Exchange Lab JSON file.' };
+        draft.exchangeLab.lastResult = res;
+        pushToast(res.summary, 'bad');
+      }
+      playSfx('click');
+      uiDirty = true;
+      renderAll(true);
       break;
     }
     case 'exlab-co-copy-json': {

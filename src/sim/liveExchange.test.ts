@@ -13,7 +13,11 @@ import {
   startQualityResearch,
 } from './engine';
 import { itemSupportsQuality, sanitizeItemQuality } from '../data/catalog';
-import { createExchangeLabState, renderExchangeLabTab } from '../ui/exchangeLab';
+import {
+  buildExchangeLabExportPayload,
+  createExchangeLabState,
+  renderExchangeLabTab,
+} from '../ui/exchangeLab';
 import { createDefaultSimulatorState, renderSimulatorTab } from '../ui/simulator';
 import {
   bookKey,
@@ -929,7 +933,7 @@ test('12. Off-batch seller asks fill immediately in global unified market withou
     itemId: 'steel',
     quality: 12,
     qty: 10,
-    unitPrice: 9999,
+    unitPrice: 999_999_999,
     feePaid: 50,
     createdSimHour: lex.simHour - 200,
     createdSeq: 2,
@@ -989,6 +993,380 @@ test('12. Off-batch seller asks fill immediately in global unified market withou
     tickRes.summary.includes('off-batch included'),
     `Expected off-batch seller count wording in summary, got: ${tickRes.summary}`
   );
+});
+
+test('13. Per-price ask cap stops duplicate stacking at same price while allowing a different price', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+
+  const seller = lex.companies.find(
+    (c) => c.itemFlows.some((f) => f.status === 'surplus' && f.producedPerDay >= 20)
+  )!;
+  assert.ok(seller);
+  const surplusFlow = seller.itemFlows.find((f) => f.status === 'surplus' && f.producedPerDay >= 20)!;
+  // Isolate a single surplus flow for deterministic verification
+  seller.itemFlows = [{ ...surplusFlow }];
+  seller.cash = 1_000_000;
+  seller.stock[`${surplusFlow.itemId}:Q${surplusFlow.quality}`] = surplusFlow.producedPerDay * 10;
+
+  const book = getCombinedOrderBookWithPlayer(s, surplusFlow.itemId, surplusFlow.quality).book;
+  book.asks = book.asks.filter((a) => a.ownerId !== seller.id);
+  book.spot = book.basePrice;
+
+  const expectedLot = Math.max(1, Math.round(surplusFlow.producedPerDay * 0.25));
+  let postedCount = 0;
+  for (let i = 0; i < 8; i++) {
+    const res = runCompanyTrySellSurplus(s, seller.id, { forceOverpricedPct: 0.2 });
+    if (!res.ok) break;
+    postedCount += 1;
+  }
+
+  const lockedPrice = Math.round(Math.min(book.basePrice * 2.2, Math.max(book.basePrice * 0.5, book.spot * 1.2)) * 100) / 100;
+  const samePriceQty = book.asks
+    .filter((a) => a.ownerId === seller.id && Math.abs(a.unitPrice - lockedPrice) < 0.0001)
+    .reduce((sum, a) => sum + a.qty, 0);
+
+  assert.ok(postedCount >= 1 && postedCount <= 5, `Expected ~4 lots of 25% daily output, got ${postedCount}`);
+  assert.ok(samePriceQty >= Math.round(surplusFlow.producedPerDay) - 1, `Expected open asks at $${lockedPrice} to reach ~producedPerDay (${surplusFlow.producedPerDay}), got ${samePriceQty}`);
+  assert.ok(
+    book.asks.filter((a) => a.ownerId === seller.id).every((a) => a.qty <= expectedLot),
+    `Every single ask lot must be capped to <= 25% daily output (${expectedLot})`
+  );
+
+  // Next post at the exact same price must be skipped
+  const blockedSame = runCompanyTrySellSurplus(s, seller.id, { forceOverpricedPct: 0.2 });
+  assert.equal(blockedSame.ok, false, 'Repeated post at capped same unitPrice must be skipped');
+
+  // Posting at a DIFFERENT unitPrice must STILL be allowed
+  const allowedDiff = runCompanyTrySellSurplus(s, seller.id, { forceOverpricedPct: 0.08 });
+  assert.equal(allowedDiff.ok, true, 'Posting at a different unitPrice must still be allowed when earlier price is capped');
+  assert.ok(allowedDiff.summary.includes('posted Ask'));
+});
+
+test('14. Crashed-market sanity skips auto-posting when spot <= 55% base and >=24h depth is already open', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+
+  const seller = lex.companies.find((c) => c.itemFlows.some((f) => f.status === 'surplus' && f.producedPerDay >= 20))!;
+  const f = seller.itemFlows.find((fl) => fl.status === 'surplus' && fl.producedPerDay >= 20)!;
+  seller.itemFlows = [{ ...f }];
+  seller.cash = 1_000_000;
+  seller.stock[`${f.itemId}:Q${f.quality}`] = f.producedPerDay * 5;
+
+  const book = getCombinedOrderBookWithPlayer(s, f.itemId, f.quality).book;
+  book.spot = Math.round(book.basePrice * 0.5 * 100) / 100;
+  const other = lex.companies.find((c) => c.id !== seller.id)!;
+  let dailyBookSurplus = 0;
+  for (const other of lex.companies) {
+    for (const fl of other.itemFlows) {
+      if (fl.itemId === f.itemId && fl.quality === f.quality && fl.status === 'surplus') {
+        dailyBookSurplus += Math.max(0, fl.producedPerDay - fl.consumedPerDay);
+      }
+    }
+  }
+  book.asks = [
+    {
+      id: 'LX-CRASH-WALL',
+      side: 'ask',
+      ownerId: other.id,
+      ownerName: other.name,
+      itemId: f.itemId,
+      quality: f.quality,
+      qty: Math.max(50_000, Math.round(Math.max(f.producedPerDay, dailyBookSurplus) + 10_000)),
+      unitPrice: book.spot,
+      feePaid: 10,
+      createdSimHour: lex.simHour,
+      createdSeq: 1,
+      feeRefundableAtSimHour: lex.simHour + 48,
+      expiresAtSimHour: lex.simHour + 168,
+    },
+  ];
+
+  const skipped = runCompanyTrySellSurplus(s, seller.id);
+  assert.equal(skipped.ok, false, 'Auto-post must skip on crashed market with >=24h open ask depth');
+  assert.ok(skipped.summary.includes('crashed market'), `Expected crashed market skip summary, got: ${skipped.summary}`);
+});
+
+test('15. Company with multiple depleted inputs (including balanced) buys up to 3 deficits in one turn', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+
+  const buyer = lex.companies[0];
+  const seller = lex.companies[1];
+  buyer.cash = 1_000_000;
+  buyer.itemFlows = [
+    {
+      itemId: 'power',
+      name: 'Power',
+      quality: 0,
+      producedPerDay: 240,
+      consumedPerDay: 240,
+      netPerDay: 0,
+      coveragePct: 100,
+      status: 'balanced',
+      acceptsHigherQuality: false,
+    },
+    {
+      itemId: 'water',
+      name: 'Water',
+      quality: 0,
+      producedPerDay: 0,
+      consumedPerDay: 240,
+      netPerDay: -240,
+      coveragePct: 0,
+      status: 'deficit',
+      acceptsHigherQuality: false,
+    },
+    {
+      itemId: 'steel',
+      name: 'Steel',
+      quality: 2,
+      producedPerDay: 0,
+      consumedPerDay: 120,
+      netPerDay: -120,
+      coveragePct: 0,
+      status: 'deficit',
+      acceptsHigherQuality: true,
+    },
+    {
+      itemId: 'wood',
+      name: 'Wood',
+      quality: 0,
+      producedPerDay: 0,
+      consumedPerDay: 120,
+      netPerDay: -120,
+      coveragePct: 0,
+      status: 'deficit',
+      acceptsHigherQuality: true,
+    },
+  ];
+
+  for (const id of ['power', 'water', 'steel', 'wood'] as const) {
+    for (let q = 0; q <= 12; q++) delete buyer.stock[`${id}:Q${q}`];
+    const b = getCombinedOrderBookWithPlayer(s, id, id === 'steel' ? 3 : 0).book;
+    b.asks = [
+      {
+        id: `LX-MULTI-${id}`,
+        side: 'ask',
+        ownerId: seller.id,
+        ownerName: seller.name,
+        itemId: id,
+        quality: id === 'steel' ? 3 : 0, // Q3 satisfies Q2+ requirement
+        qty: 5000,
+        unitPrice: 1.0,
+        feePaid: 1,
+        createdSimHour: lex.simHour,
+        createdSeq: 1,
+        feeRefundableAtSimHour: lex.simHour + 48,
+        expiresAtSimHour: lex.simHour + 168,
+      },
+    ];
+  }
+
+  const buyRes = runCompanyTryBuyDeficit(s, buyer.id);
+  assert.equal(buyRes.ok, true);
+  assert.ok(buyRes.summary.includes('3 need(s)'), `Expected 3 needs processed in one turn, got: ${buyRes.summary}`);
+
+  const boughtCount =
+    ((buyer.stock['power:Q0'] ?? 0) > 0 ? 1 : 0) +
+    ((buyer.stock['water:Q0'] ?? 0) > 0 ? 1 : 0) +
+    ((buyer.stock['steel:Q3'] ?? 0) > 0 ? 1 : 0) +
+    ((buyer.stock['wood:Q0'] ?? 0) > 0 ? 1 : 0);
+  assert.equal(boughtCount, 3, 'Company must buy across exactly top 3 depleted inputs (including balanced & Q+ matching)');
+});
+
+test('16. After 24h sim VOL is non-zero, waiting_demand has blockedReason, diagnostics exist, and Export All JSON works', () => {
+  const s = createInitialState();
+  stepLiveExchangeHours(s, 24);
+  const lex = getLiveExchangeState(s);
+
+  const totalVol24h = Object.values(lex.books).reduce((sum, b) => sum + b.vol24h, 0);
+  assert.ok(totalVol24h > 0, `Expected non-zero 24h VOL after stepping 24h, got ${totalVol24h}`);
+
+  const validReasons = new Set(['no_asks', 'quality_too_low', 'insufficient_cash', 'self_ask_only']);
+  const waitingLogs = lex.liveExchangeLog.filter((e) => e.type === 'waiting_demand');
+  for (const wl of waitingLogs) {
+    assert.ok(
+      wl.blockedReason && validReasons.has(wl.blockedReason),
+      `waiting_demand log missing valid blockedReason: ${JSON.stringify(wl)}`
+    );
+  }
+
+  const diagRes = runPriceDiscoveryTick(s, { logQuiet: true });
+  assert.equal(diagRes.ok, true);
+  assert.ok(Array.isArray(diagRes.diagnostics) && diagRes.diagnostics.length === Object.keys(lex.books).length);
+  const sampleDiag = diagRes.diagnostics[0];
+  for (const field of ['askDepth', 'waitingDemandDepth', 'hourSupply', 'hourDemand', 'hourVol', 'pressure', 'spot'] as const) {
+    assert.equal(typeof sampleDiag[field], 'number', `Diagnostic missing numeric field ${field}`);
+  }
+
+  const ui = createExchangeLabState();
+  const html = renderExchangeLabTab(s, ui);
+  assert.ok(html.includes('data-action="exlab-export-all-json"'), 'Exchange Lab header must render Export All JSON button');
+  assert.ok(html.includes('Export All JSON'));
+
+  const exported = buildExchangeLabExportPayload(s, ui);
+  assert.equal(exported.meta.totalCompanies, 400);
+  assert.equal(exported.meta.totalBooks, Object.keys(lex.books).length);
+  assert.ok(exported.topCrashedItems.length <= 15);
+  assert.ok(exported.topBlockedDemand.length <= 15);
+  assert.ok(Array.isArray(exported.openAsks));
+  assert.ok(Array.isArray(exported.waitingDemand));
+  assert.ok(Array.isArray(exported.eventLog));
+  assert.ok(Array.isArray(exported.priceTickLog));
+  assert.ok(exported.selectedCompany && exported.selectedCompany.personality && exported.selectedCompany.itemFlows);
+});
+
+test('17. Starting cash scales to >=5d operating cost and fee-bankruptcy reserve guard protects auto-posting', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+
+  for (const co of lex.companies) {
+    assert.ok(
+      co.startingCash >= Math.max(25_000, co.level * 15_000) - 0.01,
+      `#${co.id} startingCash ${co.startingCash} below level floor`
+    );
+    assert.ok(
+      co.startingCash >= co.dailyOperatingCost * 5 - 0.05,
+      `#${co.id} startingCash ${co.startingCash} below 5d operating cost ${co.dailyOperatingCost * 5}`
+    );
+  }
+
+  const seller = lex.companies.find((c) => c.itemFlows.some((f) => f.status === 'surplus' && f.producedPerDay >= 20))!;
+  const f = seller.itemFlows.find((fl) => fl.status === 'surplus' && fl.producedPerDay >= 20)!;
+  seller.itemFlows = [{ ...f }];
+  seller.stock[`${f.itemId}:Q${f.quality}`] = f.producedPerDay * 5;
+  const book = getCombinedOrderBookWithPlayer(s, f.itemId, f.quality).book;
+  book.spot = book.basePrice;
+  book.asks = [];
+
+  const reserveFloor = Math.max(seller.startingCash * 0.2, seller.dailyOperatingCost * 0.5);
+  seller.cash = reserveFloor;
+  const skippedAtReserve = runCompanyTrySellSurplus(s, seller.id);
+  assert.equal(skippedAtReserve.ok, false, 'Auto-post must skip when cash <= protected operating reserve');
+  assert.ok(
+    skippedAtReserve.summary.includes('cash reserve guard'),
+    `Expected cash reserve guard summary, got: ${skippedAtReserve.summary}`
+  );
+  assert.equal(seller.cash, reserveFloor, 'Reserve guard must not deduct listing fee');
+});
+
+test('18. blockedReason checks eligible >= minQuality asks before reporting quality_too_low', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+
+  const buyer = lex.companies[0];
+  const seller = lex.companies[1];
+  buyer.itemFlows = [
+    {
+      itemId: 'power',
+      name: 'Power',
+      quality: 7,
+      producedPerDay: 0,
+      consumedPerDay: 240,
+      netPerDay: -240,
+      coveragePct: 0,
+      status: 'deficit',
+      acceptsHigherQuality: true,
+    },
+  ];
+  for (let q = 0; q <= 12; q++) {
+    delete buyer.stock[`power:Q${q}`];
+    const b = getCombinedOrderBookWithPlayer(s, 'power', q).book;
+    b.asks = [];
+    b.waitingDemand = [];
+  }
+
+  // Case A: Lower-Q ask exists AND eligible Q7 ask exists, buyer has $0.10 -> MUST report insufficient_cash
+  getCombinedOrderBookWithPlayer(s, 'power', 2).book.asks.push({
+    id: 'LX-LOWQ-A',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'power',
+    quality: 2,
+    qty: 1000,
+    unitPrice: 0.2,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 1,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+  getCombinedOrderBookWithPlayer(s, 'power', 7).book.asks.push({
+    id: 'LX-ELIG-Q7',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'power',
+    quality: 7,
+    qty: 1000,
+    unitPrice: 0.5,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 2,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+  buyer.cash = 0.1;
+  runCompanyTryBuyDeficit(s, buyer.id);
+  const wdA = getCombinedOrderBookWithPlayer(s, 'power', 7).book.waitingDemand.find((d) => d.ownerId === buyer.id);
+  assert.equal(wdA?.blockedReason, 'insufficient_cash', 'Eligible Q7 ask with low cash must report insufficient_cash, never quality_too_low');
+
+  // Case B: Remove eligible Q7 ask so ONLY Q2 ask exists -> MUST report quality_too_low
+  getCombinedOrderBookWithPlayer(s, 'power', 7).book.asks = [];
+  buyer.cash = 5000;
+  runCompanyTryBuyDeficit(s, buyer.id);
+  const wdB = getCombinedOrderBookWithPlayer(s, 'power', 7).book.waitingDemand.find((d) => d.ownerId === buyer.id);
+  assert.equal(wdB?.blockedReason, 'quality_too_low', 'Lower-Q-only asks must report quality_too_low');
+
+  // Case C: Remove all asks -> MUST report no_asks
+  getCombinedOrderBookWithPlayer(s, 'power', 2).book.asks = [];
+  runCompanyTryBuyDeficit(s, buyer.id);
+  const wdC = getCombinedOrderBookWithPlayer(s, 'power', 7).book.waitingDemand.find((d) => d.ownerId === buyer.id);
+  assert.equal(wdC?.blockedReason, 'no_asks', 'Empty book must report no_asks');
+});
+
+test('19. h110 simulation keeps real events in liveExchangeLog, sinks active, book overhang text, and no cash death spiral', () => {
+  const s = createInitialState();
+  for (let i = 0; i < 110; i++) {
+    tickLiveExchangeHour(s);
+  }
+  const lex = getLiveExchangeState(s);
+  const exp = buildExchangeLabExportPayload(s, createExchangeLabState());
+
+  // Main log must NOT be 100% price_tick
+  const nonTickEvents = exp.eventLog.filter((e) => e.type !== 'price_tick');
+  assert.ok(nonTickEvents.length >= 25, `Expected >=25 non-price_tick events in liveExchangeLog, got ${nonTickEvents.length}`);
+  assert.ok(exp.eventLog.some((e) => e.type === 'fill' || e.type === 'sink_fill'), 'Expected fill or sink_fill events');
+  assert.ok(exp.eventLog.some((e) => e.type === 'post_ask'), 'Expected post_ask events');
+  assert.ok(exp.eventLog.some((e) => e.type === 'learn_adjust'), 'Expected learn_adjust events');
+  assert.ok(exp.priceTickLog.length > 0, 'Expected separate priceTickLog entries');
+
+  // Overhang formatting when S=0 and D=0
+  const hasOverhangReason = exp.priceTickLog.some(
+    (e) => e.reason.includes('Book overhang') || e.reason.includes('Unfilled demand overhang')
+  );
+  assert.ok(hasOverhangReason, 'Expected book overhang wording on zero-flow price_tick entries');
+
+  // Zero-demand sinks must stay active
+  const tr = exp.marketSummary['transport:Q0'];
+  assert.ok(tr && tr.vol24h > 0, 'transport:Q0 must have non-zero vol24h');
+  assert.ok(tr.spot > tr.basePrice * 0.45, `transport:Q0 should not collapse to 0.45x floor (${tr.spot} vs ${tr.basePrice})`);
+
+  const rcVol = Object.entries(exp.marketSummary)
+    .filter(([k]) => k.startsWith('reinforced_concrete:'))
+    .reduce((a, [, v]) => a + v.vol24h, 0);
+  assert.ok(rcVol > 0, 'reinforced_concrete must have non-zero vol24h');
+
+  const resVol = Object.entries(exp.marketSummary)
+    .filter(([k]) => k.includes('_research') || k.startsWith('recipes:'))
+    .reduce((a, [, v]) => a + v.vol24h, 0);
+  assert.ok(resVol > 0, 'research items must have non-zero vol24h');
+
+  // No healthy producer cash death spiral
+  const brokeCount = lex.companies.filter((c) => c.cash < 50).length;
+  assert.equal(brokeCount, 0, `Expected 0 companies under $50 after 110h, got ${brokeCount}`);
 });
 
 
