@@ -296,7 +296,9 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     stages: [
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 1.0 },
       { buildingType: 'farm', items: ['seeds'], tier: 'input', weight: 0.8 },
-      { buildingType: 'farm', items: ['grain', 'vegetables', 'cotton', 'sugarcane', 'pumpkin'], tier: 'output', weight: 2.3 },
+      { buildingType: 'farm', items: ['grain'], tier: 'output', weight: 1.5 },
+      { buildingType: 'farm', items: ['cotton'], tier: 'output', weight: 1.1 },
+      { buildingType: 'farm', items: ['vegetables', 'sugarcane', 'pumpkin'], tier: 'output', weight: 1.6 },
     ],
     prefixes: ['Greenacre', 'Prairie', 'Riverbend', 'Redbarn', 'Oakwood', 'Plainview', 'Harvest'],
     cores: ['Farms', 'Fields', 'Crops', 'Agro', 'Growers'],
@@ -346,7 +348,8 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 1.0 },
       { buildingType: 'farm', items: ['grain'], tier: 'input', weight: 0.9 },
       { buildingType: 'mill', items: ['fodder'], tier: 'mid', weight: 1.0 },
-      { buildingType: 'ranch', items: ['cows', 'pigs', 'milk', 'eggs', 'leather'], tier: 'output', weight: 2.1 },
+      { buildingType: 'ranch', items: ['leather'], tier: 'output', weight: 1.1 },
+      { buildingType: 'ranch', items: ['cows', 'pigs', 'milk', 'eggs'], tier: 'output', weight: 1.6 },
     ],
     prefixes: ['Lonepine', 'Ironwood', 'Bluegrass', 'Saddle', 'Meadow', 'Westfield', 'Bar'],
     cores: ['Ranch', 'Livestock', 'Pastures', 'Dairy', 'Herd'],
@@ -483,7 +486,9 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     mode: 'production',
     stages: [
       { buildingType: 'power_plant', items: ['power'], tier: 'input', weight: 0.9 },
-      { buildingType: 'quarry', items: ['sand', 'clay', 'limestone'], tier: 'output', weight: 2.5 },
+      { buildingType: 'quarry', items: ['limestone'], tier: 'output', weight: 1.5 },
+      { buildingType: 'quarry', items: ['sand'], tier: 'output', weight: 1.3 },
+      { buildingType: 'quarry', items: ['clay'], tier: 'output', weight: 0.9 },
     ],
     prefixes: ['Basalt', 'Redrock', 'Chalk', 'Gravel', 'Stonewall', 'Flint', 'Bluff'],
     cores: ['Quarry', 'Aggregates', 'Stone', 'Resources', 'Materials'],
@@ -654,7 +659,9 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     stages: [
       { buildingType: 'mine', items: ['minerals', 'gold_ore'], tier: 'input', weight: 1.0 },
       { buildingType: 'factory', items: ['silicon', 'chemicals'], tier: 'mid', weight: 1.4 },
-      { buildingType: 'electronics_factory', items: ['processors', 'electronic_components', 'high_grade_e_comps', 'batteries', 'on_board_computer'], tier: 'output', weight: 2.0 },
+      { buildingType: 'electronics_factory', items: ['electronic_components'], tier: 'output', weight: 1.4 },
+      { buildingType: 'electronics_factory', items: ['processors', 'batteries'], tier: 'output', weight: 1.4 },
+      { buildingType: 'electronics_factory', items: ['high_grade_e_comps', 'on_board_computer'], tier: 'output', weight: 1.0 },
     ],
     prefixes: ['Silicon', 'Circuit', 'Logic', 'Diode', 'Micro', 'Wafer', 'Signal'],
     cores: ['Semicon', 'Circuits', 'Electronics', 'Systems', 'Tech'],
@@ -669,7 +676,7 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     mode: 'production',
     stages: [
       { buildingType: 'factory', items: ['silicon', 'aluminium', 'chemicals'], tier: 'input', weight: 1.1 },
-      { buildingType: 'electronics_factory', items: ['processors', 'electronic_components', 'displays', 'batteries'], tier: 'mid', weight: 1.5 },
+      { buildingType: 'electronics_factory', items: ['processors', 'electronic_components', 'displays', 'batteries'], tier: 'mid', weight: 1.9 },
       { buildingType: 'electronics_factory', items: ['smart_phones', 'laptops', 'tablets', 'monitors', 'televisions', 'robots'], tier: 'output', weight: 1.8 },
     ],
     prefixes: ['Quantum', 'Pulse', 'Optic', 'Relay', 'Servo', 'Vector', 'Byte'],
@@ -743,7 +750,7 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     stages: [
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 0.7 },
       { buildingType: 'farm', items: ['cotton'], tier: 'input', weight: 1.2 },
-      { buildingType: 'fashion_factory', items: ['fabric'], tier: 'mid', weight: 1.2 },
+      { buildingType: 'fashion_factory', items: ['fabric'], tier: 'mid', weight: 1.5 },
       { buildingType: 'fashion_factory', items: ['dress', 'sneakers', 'gloves', 'underwear'], tier: 'output', weight: 1.8 },
     ],
     prefixes: ['Linen', 'Thread', 'Loom', 'Marigold', 'Tailor', 'Moda', 'Weave'],
@@ -2116,14 +2123,26 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
   // Process industrial/materials first and utilities (water, power) last so downstream adjustments settle first.
   const MIN_RATIO = 0.75;
   const MAX_RATIO = 1.35;
-  const pass3Order: ResourceId[] = [
-    ...BACKBONE_ITEM_IDS.filter((id) => id !== 'water' && id !== 'power'),
-    'seeds',
-    'gold_ore',
-    'ethanol',
-    'water',
-    'power',
-  ];
+  const pass3Order: ResourceId[] = Array.from(
+    new Set<ResourceId>([
+      ...BACKBONE_ITEM_IDS.filter((id) => id !== 'water' && id !== 'power'),
+      'grain',
+      'cotton',
+      'leather',
+      'fabric',
+      'limestone',
+      'sand',
+      'electronic_components',
+      'processors',
+      'batteries',
+      'displays',
+      'seeds',
+      'gold_ore',
+      'ethanol',
+      'water',
+      'power',
+    ])
+  );
   for (const itemId of pass3Order) {
     if (!RESOURCES[itemId]) continue;
     const exporters = companies.filter((c) =>

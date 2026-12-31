@@ -34,6 +34,7 @@ export type LiveExchangeEventType =
 export type LiveWaitingDemandReason =
   | 'no_asks'
   | 'quality_too_low'
+  | 'quality_mismatch'
   | 'insufficient_cash'
   | 'self_ask_only'
   | 'awaiting_match';
@@ -118,6 +119,7 @@ export interface LivePendingDemandEntry {
   ownerName: string;
   createdSimHour: number;
   blockedReason?: LiveWaitingDemandReason;
+  eligibleAskQty?: number;
 }
 
 export interface LivePriceHistoryPoint {
@@ -296,9 +298,11 @@ export function refreshWaitingDemandReasons(
       if (wd.qty < 1) continue;
       const maxQ = wd.acceptsHigherQuality && supportsQ ? 12 : wd.minQuality;
       let minEligiblePrice = Infinity;
+      let eligibleAskQty = 0;
       let hasEligibleAsk = false;
       let hasSelfAsk = false;
       let hasLowerQAsk = false;
+      let hasHigherQMismatchAsk = false;
 
       for (let q = wd.minQuality; q <= maxQ; q++) {
         const qb = lex.books[bookKey(wd.itemId, q)];
@@ -310,6 +314,7 @@ export function refreshWaitingDemandReasons(
             continue;
           }
           hasEligibleAsk = true;
+          eligibleAskQty += ask.qty;
           if (ask.unitPrice < minEligiblePrice) {
             minEligiblePrice = ask.unitPrice;
           }
@@ -326,6 +331,17 @@ export function refreshWaitingDemandReasons(
         }
       }
 
+      if (!hasEligibleAsk && !hasLowerQAsk && supportsQ && !wd.acceptsHigherQuality) {
+        for (let q = wd.minQuality + 1; q <= 12; q++) {
+          const qb = lex.books[bookKey(wd.itemId, q)];
+          if (qb && qb.asks.some((a) => a.qty > 0 && a.ownerId !== wd.ownerId)) {
+            hasHigherQMismatchAsk = true;
+            break;
+          }
+        }
+      }
+
+      wd.eligibleAskQty = Math.round(eligibleAskQty);
       if (hasEligibleAsk) {
         const buyer = lex.companyMap[wd.ownerId];
         if (buyer && buyer.cash < minEligiblePrice) {
@@ -338,6 +354,8 @@ export function refreshWaitingDemandReasons(
         wd.blockedReason = 'self_ask_only';
       } else if (hasLowerQAsk) {
         wd.blockedReason = 'quality_too_low';
+      } else if (hasHigherQMismatchAsk) {
+        wd.blockedReason = 'quality_mismatch';
       } else {
         wd.blockedReason = 'no_asks';
       }
@@ -1624,15 +1642,29 @@ export function runCompanyTryBuyDeficit(
     }
 
     let blockedReason: LiveWaitingDemandReason | undefined;
+    let eligibleAskQty = 0;
     if (remNeed >= 1) {
       const anyEligibleAskExisted = candidateAsks.length > 0;
       const remainingEligible = candidateAsks.filter((c) => c.ask.qty > 0);
+      eligibleAskQty = Math.round(remainingEligible.reduce((sum, c) => sum + c.ask.qty, 0));
+      let hasHigherQMismatchAsk = false;
+      if (!anyEligibleAskExisted && !hasLowerQAsk && supportsQ && !acceptsHigher) {
+        for (let q = reqQ + 1; q <= 12; q++) {
+          const qb = lex.books[bookKey(f.itemId, q)];
+          if (qb && qb.asks.some((a) => a.qty > 0 && a.ownerId !== co.id)) {
+            hasHigherQMismatchAsk = true;
+            break;
+          }
+        }
+      }
       if (remainingEligible.length > 0 && co.cash < remainingEligible[0].ask.unitPrice) {
         blockedReason = 'insufficient_cash';
       } else if (!anyEligibleAskExisted && hasSelfAsk) {
         blockedReason = 'self_ask_only';
       } else if (!anyEligibleAskExisted && hasLowerQAsk) {
         blockedReason = 'quality_too_low';
+      } else if (!anyEligibleAskExisted && hasHigherQMismatchAsk) {
+        blockedReason = 'quality_mismatch';
       } else {
         blockedReason = 'no_asks';
       }
@@ -1649,6 +1681,7 @@ export function runCompanyTryBuyDeficit(
       ownerName: co.name,
       createdSimHour: lex.simHour,
       blockedReason,
+      eligibleAskQty,
     });
 
     grandBought += totalBought;
@@ -1974,6 +2007,8 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
     waitingDemandDepth: number;
     pressure: number;
     isActive: boolean;
+    revPct: number;
+    preMonoSpot: number;
   }> = [];
 
   for (const book of Object.values(lex.books)) {
@@ -2030,14 +2065,23 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
       revWeight = 0.04 + clamp((0.75 - ratio) / (0.75 - 0.55), 0, 1) * 0.06;
     }
     const sensitivity = clamp(0.015 + vol * 0.35, 0.015, 0.055);
-    const pctMove = clamp(pressure * sensitivity + revForce * revWeight, -0.05, 0.05);
+    const revPct = revForce * revWeight;
+    const pctMove = clamp(pressure * sensitivity + revPct, -0.05, 0.05);
 
     book.prevSpot = book.spot;
     const rawNext = book.spot * (1 + pctMove);
     const nextSpot = r2(clamp(rawNext, book.basePrice * 0.45, book.basePrice * 2.4));
     book.spot = nextSpot;
 
-    staged.push({ book, askDepth, waitingDemandDepth, pressure, isActive });
+    staged.push({
+      book,
+      askDepth,
+      waitingDemandDepth,
+      pressure,
+      isActive,
+      revPct,
+      preMonoSpot: nextSpot,
+    });
   }
 
   // Light cross-quality monotonicity pass per quality-enabled item
@@ -2116,6 +2160,17 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
       why = `Demand excess (D ${roundDemand} > S ${roundSupply}, P +${pressure.toFixed(2)})`;
     } else {
       why = `Supply excess (S ${roundSupply} > D ${roundDemand}, asks ${Math.round(askDepth).toLocaleString()}, P ${pressure.toFixed(2)})`;
+    }
+
+    if (Math.abs(nextSpot - entry.preMonoSpot) >= 0.005) {
+      const monoDeltaPct = ((nextSpot - entry.preMonoSpot) / Math.max(0.01, entry.preMonoSpot)) * 100;
+      why += ` · Q-clamp ${monoDeltaPct >= 0 ? '+' : ''}${monoDeltaPct.toFixed(2)}%`;
+    }
+    if (
+      ((pressure > 0.03 && book.lastHourlyDeltaPct < 0) || (pressure < -0.03 && book.lastHourlyDeltaPct > 0)) &&
+      Math.abs(entry.revPct) > 0.0001
+    ) {
+      why += ` · mean-rev ${entry.revPct >= 0 ? '+' : ''}${(entry.revPct * 100).toFixed(2)}%`;
     }
 
     book.history.push({
