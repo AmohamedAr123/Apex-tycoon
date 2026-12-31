@@ -1,7 +1,9 @@
 import {
   BASE_STARTING_SLOTS,
   BUILDINGS,
+  LEGACY_ITEM_IDS,
   MAX_BUILDING_PLOTS,
+  NON_EXCHANGEABLE_ITEMS,
   RESOURCES,
   SLOTS_UNLOCKED_PER_5_LEVELS,
   itemSupportsQuality,
@@ -63,7 +65,7 @@ export interface Roster200Override {
 }
 
 export interface RosterCompany {
-  id: string; // "0" .. "199"
+  id: string; // "0" .. "399"
   name: string;
   level: number; // 1..45
   unlockedSlots: number; // exact game rule: 6 base, +2 every 5 levels, max 20
@@ -110,8 +112,50 @@ export interface RosterTokenStats {
 // Fixed baseline timestamp so tests are deterministic and idle minutes stay sensible.
 export const ROSTER_BASE_EPOCH_MS = 1_767_168_000_000; // 2026-12-31T08:00:00Z
 export const DEFAULT_ROSTER_SEED = 20261231;
-export const ROSTER_SIZE = 200;
+export const ROSTER_SIZE = 400;
 export const MAX_TAGS_PER_SIDE = 5;
+
+export const BACKBONE_ITEM_IDS: readonly ResourceId[] = [
+  'power',
+  'water',
+  'transport',
+  'bricks',
+  'cement',
+  'reinforced_concrete',
+  'steel',
+  'silicon',
+  'chemicals',
+  'crude_oil',
+  'wood',
+  'planks',
+];
+
+export interface BackboneItemHealth {
+  itemId: ResourceId;
+  name: string;
+  surplus: number;
+  deficit: number;
+  ratio: number;
+}
+
+export interface OrphanQualityEntry {
+  itemId: ResourceId;
+  quality: number;
+  deficit: number;
+  maxSupplierQ: number;
+}
+
+export interface RosterMarketHealth {
+  companyCount: number;
+  activePerBatch: number;
+  orphanCount: number;
+  orphans: OrphanQualityEntry[];
+  backbone: Record<string, BackboneItemHealth>;
+}
+
+function isTradeableRosterItem(itemId: ResourceId): boolean {
+  return Boolean(RESOURCES[itemId]) && !NON_EXCHANGEABLE_ITEMS.has(itemId) && !LEGACY_ITEM_IDS.has(itemId);
+}
 
 const RESOURCE_NAME_SET: Set<string> = new Set(Object.values(RESOURCES).map((r) => r.name));
 
@@ -319,7 +363,7 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     stages: [
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 0.8 },
       { buildingType: 'farm', items: ['grain', 'apples'], tier: 'input', weight: 1.3 },
-      { buildingType: 'mill', items: ['flour'], tier: 'mid', weight: 1.2 },
+      { buildingType: 'mill', items: ['flour', 'coffee'], tier: 'mid', weight: 1.2 },
       { buildingType: 'bakery', items: ['bread', 'dough', 'apple_pie'], tier: 'output', weight: 1.7 },
     ],
     prefixes: ['Hearth', 'Millstone', 'Crumb', 'Saffron', 'Bakers', 'Golden', 'Crust'],
@@ -337,7 +381,7 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
       { buildingType: 'reservoir', items: ['water'], tier: 'input', weight: 0.9 },
       { buildingType: 'farm', items: ['apples', 'oranges', 'sugarcane'], tier: 'input', weight: 1.4 },
       { buildingType: 'food_processing_plant', items: ['sugar'], tier: 'mid', weight: 0.9 },
-      { buildingType: 'beverage_factory', items: ['apple_juice', 'apple_cider', 'orange_juice', 'ginger_beer'], tier: 'output', weight: 1.7 },
+      { buildingType: 'beverage_factory', items: ['apple_juice', 'apple_cider', 'orange_juice', 'ginger_beer', 'ethanol'], tier: 'output', weight: 1.7 },
     ],
     prefixes: ['Crisp', 'Pressed', 'Frosty', 'Citrus', 'Amber', 'Orchard', 'Clear'],
     cores: ['Beverage', 'Cider', 'Juices', 'Bottling', 'Drinks'],
@@ -388,7 +432,7 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
       { buildingType: 'farm', items: ['vegetables', 'grain'], tier: 'input', weight: 1.0 },
       { buildingType: 'ranch', items: ['milk', 'cows'], tier: 'input', weight: 1.0 },
       { buildingType: 'food_processing_plant', items: ['cheese', 'pasta', 'vegetable_oil'], tier: 'mid', weight: 1.1 },
-      { buildingType: 'catering', items: ['cocktails', 'hamburger', 'lasagna', 'meat_balls', 'salad', 'samosa'], tier: 'output', weight: 1.8 },
+      { buildingType: 'catering', items: ['cocktails', 'hamburger', 'lasagna', 'meat_balls', 'salad', 'samosa', 'sauce'], tier: 'output', weight: 1.8 },
     ],
     prefixes: ['Bistro', 'Savory', 'Copper', 'Table', 'Metro', 'Gourmet', 'Kettle'],
     cores: ['Catering', 'Meals', 'Kitchens', 'Culinary', 'Foods'],
@@ -605,7 +649,7 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     stages: [
       { buildingType: 'mine', items: ['minerals', 'gold_ore'], tier: 'input', weight: 1.0 },
       { buildingType: 'factory', items: ['silicon', 'chemicals'], tier: 'mid', weight: 1.4 },
-      { buildingType: 'electronics_factory', items: ['processors', 'electronic_components', 'high_grade_e_comps', 'batteries'], tier: 'output', weight: 2.0 },
+      { buildingType: 'electronics_factory', items: ['processors', 'electronic_components', 'high_grade_e_comps', 'batteries', 'on_board_computer'], tier: 'output', weight: 2.0 },
     ],
     prefixes: ['Silicon', 'Circuit', 'Logic', 'Diode', 'Micro', 'Wafer', 'Signal'],
     cores: ['Semicon', 'Circuits', 'Electronics', 'Systems', 'Tech'],
@@ -640,7 +684,7 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
       { buildingType: 'mine', items: ['iron_ore', 'bauxite'], tier: 'input', weight: 0.9 },
       { buildingType: 'factory', items: ['steel', 'aluminium', 'glass'], tier: 'mid', weight: 1.2 },
       { buildingType: 'propulsion_factory', items: ['combustion_engine', 'electric_motor'], tier: 'mid', weight: 1.1 },
-      { buildingType: 'car_factory', items: ['car_body', 'economy_car', 'economy_e_car', 'luxury_car', 'luxury_e_car', 'truck', 'bulldozer'], tier: 'output', weight: 1.8 },
+      { buildingType: 'car_factory', items: ['car_body', 'basic_interior', 'luxury_car_interior', 'economy_car', 'economy_e_car', 'luxury_car', 'luxury_e_car', 'truck', 'bulldozer'], tier: 'output', weight: 1.8 },
     ],
     prefixes: ['Torque', 'Axle', 'Revline', 'Piston', 'Chassis', 'Turbo', 'Drive', 'Vanguard'],
     cores: ['Motors', 'Automotive', 'Coachworks', 'Vehicles', 'Carworks'],
@@ -658,8 +702,8 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
     stages: [
       { buildingType: 'factory', items: ['aluminium', 'carbon_composite', 'steel'], tier: 'input', weight: 1.1 },
       { buildingType: 'propulsion_factory', items: ['jet_engine', 'rocket_engine', 'solid_fuel_booster', 'ion_drive'], tier: 'mid', weight: 1.2 },
-      { buildingType: 'aerospace_electronics', items: ['attitude_control', 'flight_computer', 'cockpit', 'satellite'], tier: 'mid', weight: 1.2 },
-      { buildingType: 'aerospace_factory', items: ['fuselage', 'wing', 'orbital_booster', 'starship', 'sub_orbital_2nd_stage'], tier: 'output', weight: 1.7 },
+      { buildingType: 'aerospace_electronics', items: ['attitude_control', 'flight_computer', 'cockpit', 'satellite', 'quadcopter'], tier: 'mid', weight: 1.2 },
+      { buildingType: 'aerospace_factory', items: ['fuselage', 'wing', 'heat_shield', 'orbital_booster', 'starship', 'sub_orbital_2nd_stage'], tier: 'output', weight: 1.7 },
     ],
     prefixes: ['Orbital', 'Apogee', 'Strato', 'Zephyr', 'Thruster', 'Astro', 'Nova', 'Helios'],
     cores: ['Aerospace', 'Propulsion', 'Dynamics', 'Avionics', 'Skyworks'],
@@ -911,21 +955,21 @@ const PRODUCTION_LINES: readonly ProductionLineDef[] = [
   },
 ];
 
-// Specialty distribution quotas totaling exactly 200 companies per save.
-const SPECIALTY_QUOTAS: readonly { specialty: RosterSpecialty; count: number }[] = [
-  { specialty: 'Agriculture & Farming', count: 22 },
-  { specialty: 'Food Processing & Bakery', count: 20 },
-  { specialty: 'Raw Extraction', count: 16 },
-  { specialty: 'Energy, Water & Logistics', count: 16 },
-  { specialty: 'Construction & Contracting', count: 15 },
-  { specialty: 'Basic Materials & Refining', count: 16 },
-  { specialty: 'Electronics & Robotics', count: 16 },
-  { specialty: 'Automotive Manufacturing', count: 12 },
-  { specialty: 'Aerospace & Launch', count: 12 },
-  { specialty: 'Fashion & Luxury', count: 12 },
-  { specialty: 'Retail Chains', count: 20 },
-  { specialty: 'Research & Software', count: 11 },
-  { specialty: 'Conglomerate Trader', count: 12 },
+// Realistic economic-pyramid specialty distribution quotas totaling exactly 400 companies per save.
+export const SPECIALTY_QUOTAS: readonly { specialty: RosterSpecialty; count: number }[] = [
+  { specialty: 'Energy, Water & Logistics', count: 64 },
+  { specialty: 'Construction & Contracting', count: 44 },
+  { specialty: 'Raw Extraction', count: 40 },
+  { specialty: 'Basic Materials & Refining', count: 38 },
+  { specialty: 'Agriculture & Farming', count: 36 },
+  { specialty: 'Electronics & Robotics', count: 34 },
+  { specialty: 'Retail Chains', count: 32 },
+  { specialty: 'Food Processing & Bakery', count: 26 },
+  { specialty: 'Fashion & Luxury', count: 22 },
+  { specialty: 'Automotive Manufacturing', count: 22 },
+  { specialty: 'Conglomerate Trader', count: 18 },
+  { specialty: 'Research & Software', count: 14 },
+  { specialty: 'Aerospace & Launch', count: 10 },
 ];
 
 const LINES_BY_SPECIALTY = new Map<RosterSpecialty, ProductionLineDef[]>();
@@ -1613,7 +1657,472 @@ function buildCompanyBio(c: {
 
 const rosterCache = new Map<number, RosterCompany[]>();
 
-/** Generate a seeded 200-company roster with balanced, quality-graded production lines and IDs "0".."199". */
+function propagateCompanyQualitiesBackward(buildings: RosterBuilding[]): void {
+  for (let pass = 0; pass < 5; pass++) {
+    let changed = false;
+    const reqQByItem = new Map<ResourceId, number>();
+    for (const b of buildings) {
+      const r = getBuildingRecipe(b);
+      if (!r) continue;
+      const reqInQ = getRequiredInputQuality(b.quality ?? 0);
+      for (const inp of r.inputs) {
+        if (!itemSupportsQuality(inp.itemId)) continue;
+        const prev = reqQByItem.get(inp.itemId) ?? 0;
+        if (reqInQ > prev) reqQByItem.set(inp.itemId, reqInQ);
+      }
+    }
+    for (const b of buildings) {
+      const r = getBuildingRecipe(b);
+      if (!r) continue;
+      if (!itemSupportsQuality(r.outputId)) {
+        if (b.quality !== 0) {
+          b.quality = 0;
+          changed = true;
+        }
+        continue;
+      }
+      const needed = reqQByItem.get(r.outputId);
+      if (needed !== undefined && (b.quality ?? 0) < needed) {
+        b.quality = clamp(needed, 0, 12);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+}
+
+function recomputeCompanyDerived(c: RosterCompany): void {
+  for (const b of c.buildings) {
+    const stats = computeBuildingDailyStats(b);
+    b.dailyOutput = Math.round(stats.dailyOutput);
+  }
+  const totalDailyOutputUnits = Math.round(
+    c.buildings.reduce((acc, b) => acc + (b.dailyOutput ?? 0), 0)
+  );
+  const includeTransportBuy = c.buyingOffers.some((o) => o.itemId === 'transport');
+  const constrItems: ResourceId[] = c.isExpanding
+    ? c.buyingOffers
+        .filter((o) => o.note === 'Q0 (expansion)')
+        .map((o) => o.itemId)
+    : [];
+  const maxPerSide = c.isExpanding ? 5 : 4;
+  const derived = deriveCompanyTags(c.buildings, {
+    maxPerSide,
+    includeTransportBuy,
+    includeConstructionBuy: c.isExpanding && constrItems.length > 0,
+    constructionItems: constrItems,
+  });
+
+  c.itemFlows = derived.itemFlows;
+  c.buyingOffers = derived.buyingOffers;
+  c.sellingOffers = derived.sellingOffers;
+  c.buyingTags = derived.buyingTags;
+  c.sellingTags = derived.sellingTags;
+  c.totalDailyOutputUnits = totalDailyOutputUnits;
+  c.cv = c.cash + computeFacilityValue(c.buildings);
+  c.rating = computeRating(c.cv, c.level, c.trust);
+  c.productionChain = buildChainSummary(c.buildings);
+  c.bio = buildCompanyBio({
+    name: c.name,
+    specialty: c.specialty,
+    productionLineName: c.productionLineName,
+    buyingOffers: c.buyingOffers,
+    sellingOffers: c.sellingOffers,
+    totalDailyOutputUnits: c.totalDailyOutputUnits,
+    trait: c.trait,
+    buildings: c.buildings,
+    isExpanding: c.isExpanding,
+  });
+}
+
+function aggregateMarketFlows(
+  companies: ReadonlyArray<Pick<RosterCompany, 'itemFlows'>>
+): {
+  surplusByItemQ: Map<ResourceId, Map<number, number>>;
+  deficitByItemQ: Map<ResourceId, Map<number, number>>;
+  producerMaxQ: Map<ResourceId, number>;
+  surplusMaxQ: Map<ResourceId, number>;
+  totalSurplusByItem: Map<ResourceId, number>;
+  totalDeficitByItem: Map<ResourceId, number>;
+} {
+  const surplusByItemQ = new Map<ResourceId, Map<number, number>>();
+  const deficitByItemQ = new Map<ResourceId, Map<number, number>>();
+  const producerMaxQ = new Map<ResourceId, number>();
+  const surplusMaxQ = new Map<ResourceId, number>();
+  const totalSurplusByItem = new Map<ResourceId, number>();
+  const totalDeficitByItem = new Map<ResourceId, number>();
+
+  for (const c of companies) {
+    for (const f of c.itemFlows) {
+      if (!isTradeableRosterItem(f.itemId)) continue;
+      const q = itemSupportsQuality(f.itemId) ? sanitizeItemQuality(f.itemId, f.quality) : 0;
+
+      if (f.producedPerDay > 0) {
+        const curMax = producerMaxQ.get(f.itemId) ?? -1;
+        if (q > curMax) producerMaxQ.set(f.itemId, q);
+      }
+
+      if (f.status === 'surplus' && f.netPerDay > 0) {
+        const curSMax = surplusMaxQ.get(f.itemId) ?? -1;
+        if (q > curSMax) surplusMaxQ.set(f.itemId, q);
+
+        let qMap = surplusByItemQ.get(f.itemId);
+        if (!qMap) {
+          qMap = new Map();
+          surplusByItemQ.set(f.itemId, qMap);
+        }
+        qMap.set(q, (qMap.get(q) ?? 0) + f.netPerDay);
+        totalSurplusByItem.set(f.itemId, (totalSurplusByItem.get(f.itemId) ?? 0) + f.netPerDay);
+      } else if (f.status === 'deficit' && f.consumedPerDay > f.producedPerDay) {
+        const gap = f.consumedPerDay - f.producedPerDay;
+        let qMap = deficitByItemQ.get(f.itemId);
+        if (!qMap) {
+          qMap = new Map();
+          deficitByItemQ.set(f.itemId, qMap);
+        }
+        qMap.set(q, (qMap.get(q) ?? 0) + gap);
+        totalDeficitByItem.set(f.itemId, (totalDeficitByItem.get(f.itemId) ?? 0) + gap);
+      }
+    }
+  }
+
+  return {
+    surplusByItemQ,
+    deficitByItemQ,
+    producerMaxQ,
+    surplusMaxQ,
+    totalSurplusByItem,
+    totalDeficitByItem,
+  };
+}
+
+/** Compute live global market health metrics (orphan qualities + backbone supply/demand ratios). */
+export function computeRosterMarketHealth(
+  companies: ReadonlyArray<Pick<RosterCompany, 'itemFlows'>>,
+  activePerBatch?: number
+): RosterMarketHealth {
+  const agg = aggregateMarketFlows(companies);
+  const orphans: OrphanQualityEntry[] = [];
+
+  for (const [itemId, qMap] of agg.deficitByItemQ) {
+    const maxSupplierQ = agg.producerMaxQ.get(itemId) ?? -1;
+    for (const [reqQ, deficit] of qMap) {
+      if (deficit <= 0) continue;
+      if (maxSupplierQ < reqQ) {
+        orphans.push({
+          itemId,
+          quality: reqQ,
+          deficit: Math.round(deficit),
+          maxSupplierQ,
+        });
+      }
+    }
+  }
+
+  orphans.sort((a, b) => b.deficit - a.deficit || b.quality - a.quality);
+
+  const backbone: Record<string, BackboneItemHealth> = {};
+  for (const itemId of BACKBONE_ITEM_IDS) {
+    const def = RESOURCES[itemId];
+    if (!def) continue;
+    const surplus = Math.round(agg.totalSurplusByItem.get(itemId) ?? 0);
+    const deficit = Math.round(agg.totalDeficitByItem.get(itemId) ?? 0);
+    const ratio = deficit > 0 ? surplus / deficit : surplus > 0 ? Infinity : 1;
+    backbone[itemId] = { itemId, name: def.name, surplus, deficit, ratio };
+  }
+
+  return {
+    companyCount: companies.length,
+    activePerBatch: activePerBatch ?? Math.ceil(companies.length / 4),
+    orphanCount: orphans.length,
+    orphans,
+    backbone,
+  };
+}
+
+function getSupplyAtOrAboveQ(
+  surplusByItemQ: Map<ResourceId, Map<number, number>>,
+  itemId: ResourceId,
+  reqQ: number
+): number {
+  const qMap = surplusByItemQ.get(itemId);
+  if (!qMap) return 0;
+  let sum = 0;
+  for (const [q, qty] of qMap) {
+    if (q >= reqQ) sum += qty;
+  }
+  return sum;
+}
+
+/**
+ * Global post-generation market rebalancer:
+ * - Pass 1: Aggregate global supply/demand per (itemId, Q)
+ * - Pass 2: Eliminate orphan qualities (upgrade 1-3 top producers with backward Q-1 propagation,
+ *           or step down extreme outlier consumers; rescue missing tradeable item producers)
+ * - Pass 3: Gently nudge core backbone items into a soft 0.75x..1.35x macro S/D band
+ */
+export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => number): void {
+  const getValidBuildingTypes = (itemId: ResourceId): Set<BuildingType> => {
+    const out = new Set<BuildingType>();
+    for (const [bt, def] of Object.entries(BUILDINGS)) {
+      if (def.isRetail || def.category === 'Sales') continue;
+      if (def.recipes?.some((r) => r.outputId === itemId)) {
+        out.add(bt as BuildingType);
+      }
+    }
+    return out;
+  };
+
+  // Pass 2 (iterative convergence so backward Q-1 propagation never leaves new orphans)
+  for (let iter = 0; iter < 8; iter++) {
+    const agg = aggregateMarketFlows(companies);
+    const dirty = new Set<RosterCompany>();
+
+    const entries: Array<{ itemId: ResourceId; reqQ: number; deficit: number }> = [];
+    for (const [itemId, qMap] of agg.deficitByItemQ) {
+      for (const [reqQ, deficit] of qMap) {
+        if (deficit > 0) entries.push({ itemId, reqQ, deficit });
+      }
+    }
+    // Fix highest qualities first so backward propagation naturally satisfies lower Qs
+    entries.sort((a, b) => b.reqQ - a.reqQ || b.deficit - a.deficit);
+
+    for (const { itemId, reqQ, deficit } of entries) {
+      const supportsQ = itemSupportsQuality(itemId);
+      const effectiveReqQ = supportsQ ? reqQ : 0;
+      const producerCos = companies.filter((c) =>
+        c.buildings.some((b) => getBuildingRecipe(b)?.outputId === itemId)
+      );
+
+      // Rescue completely unproduced tradeable items by repurposing one duplicate building slot
+      if (producerCos.length === 0) {
+        const validTypes = getValidBuildingTypes(itemId);
+        let bestCo: RosterCompany | null = null;
+        let bestIdx = -1;
+        let bestScore = -1;
+        for (const c of companies) {
+          const typeCounts = new Map<BuildingType, number>();
+          for (const b of c.buildings) {
+            typeCounts.set(b.buildingType, (typeCounts.get(b.buildingType) ?? 0) + 1);
+          }
+          for (let i = 0; i < c.buildings.length; i++) {
+            const b = c.buildings[i];
+            if (!validTypes.has(b.buildingType)) continue;
+            const dupBonus = (typeCounts.get(b.buildingType) ?? 0) > 1 ? 100 : 0;
+            const roleBonus = b.stageRole === 'output' ? 20 : b.stageRole === 'mid' ? 10 : 0;
+            const score = dupBonus + roleBonus + c.level;
+            if (score > bestScore) {
+              bestScore = score;
+              bestCo = c;
+              bestIdx = i;
+            }
+          }
+        }
+        if (bestCo && bestIdx >= 0) {
+          bestCo.buildings[bestIdx].targetItemId = itemId;
+          bestCo.buildings[bestIdx].quality = supportsQ ? effectiveReqQ : 0;
+          propagateCompanyQualitiesBackward(bestCo.buildings);
+          dirty.add(bestCo);
+          continue;
+        }
+      }
+
+      const maxProdQ = agg.producerMaxQ.get(itemId) ?? -1;
+      const supplyAtOrAboveQ = getSupplyAtOrAboveQ(agg.surplusByItemQ, itemId, effectiveReqQ);
+      const hasProducerAtOrAboveQ = maxProdQ >= effectiveReqQ;
+
+      if (hasProducerAtOrAboveQ && supplyAtOrAboveQ >= deficit * 0.4) {
+        continue;
+      }
+
+      const demandCos = companies.filter((c) =>
+        c.itemFlows.some(
+          (f) =>
+            f.itemId === itemId &&
+            f.status === 'deficit' &&
+            f.consumedPerDay > f.producedPerDay &&
+            (supportsQ ? sanitizeItemQuality(itemId, f.quality) : 0) === effectiveReqQ
+        )
+      );
+
+      const isExtremeOutlier =
+        !hasProducerAtOrAboveQ &&
+        demandCos.length > 0 &&
+        demandCos.length <= 2 &&
+        maxProdQ >= 0 &&
+        effectiveReqQ > maxProdQ + 1;
+
+      if (!isExtremeOutlier && producerCos.length > 0) {
+        // Prefer surplus exporters, then highest-level producers, then closest existing Q
+        const rankedProds = [...producerCos].sort((a, b) => {
+          const aSurp = a.itemFlows.some((f) => f.itemId === itemId && f.status === 'surplus') ? 1 : 0;
+          const bSurp = b.itemFlows.some((f) => f.itemId === itemId && f.status === 'surplus') ? 1 : 0;
+          if (bSurp !== aSurp) return bSurp - aSurp;
+          if (b.level !== a.level) return b.level - a.level;
+          const aMax = Math.max(
+            0,
+            ...a.buildings
+              .filter((bl) => getBuildingRecipe(bl)?.outputId === itemId)
+              .map((bl) => bl.quality ?? 0)
+          );
+          const bMax = Math.max(
+            0,
+            ...b.buildings
+              .filter((bl) => getBuildingRecipe(bl)?.outputId === itemId)
+              .map((bl) => bl.quality ?? 0)
+          );
+          return bMax - aMax;
+        });
+
+        let upgraded = 0;
+        for (const sup of rankedProds) {
+          if (upgraded >= 3) break;
+          let touched = false;
+          for (const b of sup.buildings) {
+            if (getBuildingRecipe(b)?.outputId !== itemId) continue;
+            const curQ = b.quality ?? 0;
+            if (supportsQ && curQ < effectiveReqQ) {
+              b.quality = effectiveReqQ;
+              touched = true;
+            }
+          }
+          if (touched) {
+            propagateCompanyQualitiesBackward(sup.buildings);
+            dirty.add(sup);
+            upgraded += 1;
+          }
+        }
+        if (upgraded > 0) continue;
+      }
+
+      // If still orphaned or extreme outlier, step down consumer building quality so reqInQ <= maxProdQ
+      const capProdQ = Math.max(0, maxProdQ);
+      if (!hasProducerAtOrAboveQ && supportsQ) {
+        for (const cons of demandCos) {
+          let touched = false;
+          const maxConsumerQ = Math.min(12, capProdQ + 1);
+          for (const b of cons.buildings) {
+            const rec = getBuildingRecipe(b);
+            if (!rec) continue;
+            if (rec.inputs.some((inp) => inp.itemId === itemId)) {
+              const bQ = b.quality ?? 0;
+              if (getRequiredInputQuality(bQ) > capProdQ) {
+                b.quality = Math.min(bQ, maxConsumerQ);
+                touched = true;
+              }
+            }
+          }
+          if (touched) dirty.add(cons);
+        }
+      }
+    }
+
+    if (dirty.size === 0) break;
+    for (const c of dirty) {
+      recomputeCompanyDerived(c);
+    }
+  }
+
+  // Final strict safety guarantee: zero remaining orphan qualities
+  for (let pass = 0; pass < 4; pass++) {
+    const agg = aggregateMarketFlows(companies);
+    const dirty = new Set<RosterCompany>();
+    for (const [itemId, qMap] of agg.deficitByItemQ) {
+      const supportsQ = itemSupportsQuality(itemId);
+      if (!supportsQ) continue;
+      const maxProdQ = agg.producerMaxQ.get(itemId) ?? -1;
+      for (const [reqQ, deficit] of qMap) {
+        if (deficit <= 0 || maxProdQ >= reqQ) continue;
+        const capQ = Math.max(0, maxProdQ);
+        for (const c of companies) {
+          let touched = false;
+          for (const b of c.buildings) {
+            const rec = getBuildingRecipe(b);
+            if (!rec || !rec.inputs.some((inp) => inp.itemId === itemId)) continue;
+            if (getRequiredInputQuality(b.quality ?? 0) > capQ) {
+              b.quality = Math.min(b.quality ?? 0, Math.min(12, capQ + 1));
+              touched = true;
+            }
+          }
+          if (touched) dirty.add(c);
+        }
+      }
+    }
+    if (dirty.size === 0) break;
+    for (const c of dirty) {
+      recomputeCompanyDerived(c);
+    }
+  }
+
+  // Pass 3: Soft macro supply/demand band [0.75x .. 1.35x] for core backbone items.
+  // Process industrial/materials first and utilities (water, power) last so downstream adjustments settle first.
+  const MIN_RATIO = 0.75;
+  const MAX_RATIO = 1.35;
+  const pass3Order: ResourceId[] = [
+    ...BACKBONE_ITEM_IDS.filter((id) => id !== 'water' && id !== 'power'),
+    'water',
+    'power',
+  ];
+  for (const itemId of pass3Order) {
+    if (!RESOURCES[itemId]) continue;
+    const exporters = companies.filter((c) =>
+      c.buildings.some((b) => getBuildingRecipe(b)?.outputId === itemId)
+    );
+    if (exporters.length === 0) continue;
+
+    for (let step = 0; step < 100; step++) {
+      const agg = aggregateMarketFlows(companies);
+      const totalDef = agg.totalDeficitByItem.get(itemId) ?? 0;
+      const totalSup = agg.totalSurplusByItem.get(itemId) ?? 0;
+      if (totalDef <= 0) break;
+      const ratio = totalSup / totalDef;
+      if (ratio >= MIN_RATIO && ratio <= MAX_RATIO) break;
+
+      const growing = ratio < MIN_RATIO;
+      const candidates = exporters
+        .filter((c) => {
+          const matchingBldgs = c.buildings.filter((b) => getBuildingRecipe(b)?.outputId === itemId);
+          const canMove = matchingBldgs.some((b) => (growing ? b.level < 20 : b.level > 1));
+          if (!canMove) return false;
+          if (growing) return true;
+          return c.itemFlows.some((f) => f.itemId === itemId && f.status === 'surplus');
+        })
+        .sort((a, b) => {
+          const aSurp = a.itemFlows.some((f) => f.itemId === itemId && f.status === 'surplus') ? 1 : 0;
+          const bSurp = b.itemFlows.some((f) => f.itemId === itemId && f.status === 'surplus') ? 1 : 0;
+          if (bSurp !== aSurp) return bSurp - aSurp;
+          const aLv = a.buildings.find((bl) => getBuildingRecipe(bl)?.outputId === itemId)?.level ?? 1;
+          const bLv = b.buildings.find((bl) => getBuildingRecipe(bl)?.outputId === itemId)?.level ?? 1;
+          return growing ? aLv - bLv : bLv - aLv;
+        });
+      if (candidates.length === 0) break;
+
+      const pickCount = Math.min(12, candidates.length);
+      let anyChanged = false;
+      const deltaMag = randInt(rng, 1, 3);
+      for (let i = 0; i < pickCount; i++) {
+        const co = candidates[i];
+        let touched = 0;
+        for (const b of co.buildings) {
+          if (getBuildingRecipe(b)?.outputId !== itemId) continue;
+          const nextLv = clamp(b.level + (growing ? deltaMag : -deltaMag), 1, 20);
+          if (nextLv !== b.level) {
+            b.level = nextLv;
+            touched += 1;
+            if (touched >= 3) break;
+          }
+        }
+        if (touched > 0) {
+          recomputeCompanyDerived(co);
+          anyChanged = true;
+        }
+      }
+      if (!anyChanged) break;
+    }
+  }
+}
+
+/** Generate a seeded 400-company roster with balanced, quality-graded production lines and IDs "0".."399". */
 export function generateRoster200(seed = DEFAULT_ROSTER_SEED): RosterCompany[] {
   const normSeed = Number.isFinite(seed) && seed > 0 ? Math.floor(seed) : DEFAULT_ROSTER_SEED;
   const rng = mulberry32(normSeed);
@@ -1707,6 +2216,7 @@ export function generateRoster200(seed = DEFAULT_ROSTER_SEED): RosterCompany[] {
     }
   }
 
+  rebalanceRosterMarket(companies, rng);
   return companies;
 }
 

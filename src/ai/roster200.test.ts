@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BUILDINGS, RESOURCES } from '../data/catalog';
+import {
+  BUILDINGS,
+  LEGACY_ITEM_IDS,
+  NON_EXCHANGEABLE_ITEMS,
+  RESOURCES,
+  itemSupportsQuality,
+} from '../data/catalog';
 import {
   ROSTER_BASE_EPOCH_MS,
+  SPECIALTY_QUOTAS,
   applyRoster200Overrides,
   computeBuildingDailyStats,
+  computeRosterMarketHealth,
   deriveCompanyTags,
   estimateTokens,
   formatRoster200Row,
@@ -23,11 +31,11 @@ import {
   partitionRosterByYesIds,
 } from './roomRouter';
 
-test('roster200 generates 200 deterministic unique companies with valid catalog buildings', () => {
+test('roster200 generates 400 deterministic unique companies with valid catalog buildings', () => {
   const r1 = generateRoster200();
   const r2 = generateRoster200();
 
-  assert.equal(r1.length, 200);
+  assert.equal(r1.length, 400);
   assert.deepEqual(r1, r2, 'roster generation must be deterministic');
 
   const ids = new Set<string>();
@@ -256,7 +264,7 @@ test('automatic buy/sell tags use real resource names, cap at 5, and keep retail
     'different save seeds must produce different random companies'
   );
   for (const list of [seedA, seedB]) {
-    assert.equal(list.length, 200);
+    assert.equal(list.length, 400);
     for (const c of list) {
       assert.ok(c.productionLineId && c.productionLineName && c.productionChain && c.bio);
       assert.ok(c.cv >= c.cash, `CV must be >= cash for #${c.id}`);
@@ -271,7 +279,7 @@ test('automatic buy/sell tags use real resource names, cap at 5, and keep retail
   }
 });
 
-test('Stage-1 row format matches spec and fits within 10,000 total / 50 avg tokens per company', () => {
+test('Stage-1 row format matches spec and fits within scaled 400-company token budget / 50 avg tokens per company', () => {
   const roster = generateRoster200();
   const stats = measureRosterTokens(roster, ROSTER_BASE_EPOCH_MS);
 
@@ -321,15 +329,16 @@ test('Stage-1 row format matches spec and fits within 10,000 total / 50 avg toke
   const payloadTokens = estimateTokens(payload);
   const avgWithWrapper = payloadTokens / roster.length;
 
+  const totalBudget = STAGE1_MAX_TOTAL_TOKENS * 2;
   assert.ok(stats.avgTokensPerCompany <= STAGE1_MAX_AVG_TOKENS_PER_COMPANY, `roster avg ${stats.avgTokensPerCompany} > 50`);
-  assert.ok(payloadTokens <= STAGE1_MAX_TOTAL_TOKENS, `total payload tokens ${payloadTokens} > 10000`);
+  assert.ok(payloadTokens <= totalBudget, `total payload tokens ${payloadTokens} > ${totalBudget}`);
   assert.ok(avgWithWrapper <= STAGE1_MAX_AVG_TOKENS_PER_COMPANY, `payload avg ${avgWithWrapper} > 50`);
 
   const qs = buildRoomRouterQuestions(roster);
-  assert.equal(qs.length, 200);
+  assert.equal(qs.length, 400);
   const questionTokensEst = estimateTokens(qs.map((q) => q.prompt).join('\n'));
-  assert.ok(questionTokensEst <= 800, `expected shortened questions <= 800 tokens, got ${questionTokensEst}`);
-  assert.ok(payloadTokens + questionTokensEst <= STAGE1_MAX_TOTAL_TOKENS, `combined tokens ${payloadTokens + questionTokensEst} > 10000`);
+  assert.ok(questionTokensEst <= 1600, `expected shortened questions <= 1600 tokens, got ${questionTokensEst}`);
+  assert.ok(payloadTokens + questionTokensEst <= totalBudget, `combined tokens ${payloadTokens + questionTokensEst} > ${totalBudget}`);
   for (let i = 0; i < qs.length; i++) {
     assert.equal(qs[i].type, 'noul');
     assert.equal(qs[i].prompt, `Reply id=${i}?`);
@@ -349,7 +358,7 @@ test('applyRoster200Overrides clamps trust and preserves immutability', () => {
   assert.equal(base[5].trust, origTrust, 'base roster must not be mutated');
 });
 
-test('parseRoomRouteJson validates sparse JSON {"y":[...]} and partitionRosterByYesIds splits all 200', () => {
+test('parseRoomRouteJson validates sparse JSON {"y":[...]} and partitionRosterByYesIds splits all 400', () => {
   const empty = parseRoomRouteJson('{"y":[]}');
   assert.equal(empty.ok, true);
   assert.deepEqual(empty.yesIds, []);
@@ -377,8 +386,75 @@ test('parseRoomRouteJson validates sparse JSON {"y":[...]} and partitionRosterBy
     '0': 0.08,
   });
   assert.equal(yesCompanies.length, 2);
-  assert.equal(noCompanies.length, 198);
-  assert.equal(yesCompanies.length + noCompanies.length, 200);
+  assert.equal(noCompanies.length, 398);
+  assert.equal(yesCompanies.length + noCompanies.length, 400);
   assert.equal(yesCompanies[0].id, '14');
   assert.equal(yesCompanies[0].probability, 0.91);
+});
+
+test('SPECIALTY_QUOTAS sums to exactly 400 with realistic economic-pyramid ordering', () => {
+  const quotaSum = SPECIALTY_QUOTAS.reduce((acc, q) => acc + q.count, 0);
+  assert.equal(quotaSum, 400, `Expected SPECIALTY_QUOTAS sum to equal 400, got ${quotaSum}`);
+
+  const quotaMap = new Map(SPECIALTY_QUOTAS.map((q) => [q.specialty, q.count]));
+  const energy = quotaMap.get('Energy, Water & Logistics') ?? 0;
+  const retail = quotaMap.get('Retail Chains') ?? 0;
+  const food = quotaMap.get('Food Processing & Bakery') ?? 0;
+  const aero = quotaMap.get('Aerospace & Launch') ?? 0;
+
+  assert.equal(energy, 64);
+  assert.equal(retail, 32);
+  assert.equal(food, 26);
+  assert.equal(aero, 10);
+  assert.ok(energy > retail && retail > food && food > aero, 'Expected economic pyramid ordering');
+
+  const roster = generateRoster200();
+  assert.equal(roster.length, 400);
+  const actualCounts = new Map<string, number>();
+  for (const c of roster) {
+    actualCounts.set(c.specialty, (actualCounts.get(c.specialty) ?? 0) + 1);
+  }
+  for (const q of SPECIALTY_QUOTAS) {
+    assert.equal(actualCounts.get(q.specialty), q.count, `Mismatch for specialty ${q.specialty}`);
+  }
+});
+
+test('Zero Orphan Qualities holds across all 400 companies and multiple seeds', () => {
+  for (const seed of [undefined, 111111, 999999]) {
+    const roster = generateRoster200(seed);
+    assert.equal(roster.length, 400);
+
+    const health = computeRosterMarketHealth(roster);
+    assert.equal(
+      health.orphanCount,
+      0,
+      `Seed ${seed ?? 'default'} has orphan qualities: ${JSON.stringify(health.orphans.slice(0, 5))}`
+    );
+
+    // Independently verify every quality-enabled tradeable (itemId, reqQ) with active deficit
+    // has at least one supplier company producing itemId at Q >= reqQ.
+    const maxProducedQ = new Map<string, number>();
+    for (const c of roster) {
+      for (const f of c.itemFlows) {
+        if (f.producedPerDay <= 0) continue;
+        const effQ = itemSupportsQuality(f.itemId) ? f.quality : 0;
+        maxProducedQ.set(f.itemId, Math.max(maxProducedQ.get(f.itemId) ?? -1, effQ));
+      }
+    }
+
+    for (const c of roster) {
+      for (const f of c.itemFlows) {
+        if (f.status !== 'deficit' && f.status !== 'retail_buy') continue;
+        const activeDeficit = f.consumedPerDay - f.producedPerDay;
+        if (activeDeficit <= 0) continue;
+        if (NON_EXCHANGEABLE_ITEMS.has(f.itemId) || LEGACY_ITEM_IDS.has(f.itemId)) continue;
+        const reqQ = itemSupportsQuality(f.itemId) ? f.quality : 0;
+        const maxSupQ = maxProducedQ.get(f.itemId) ?? -1;
+        assert.ok(
+          maxSupQ >= reqQ,
+          `Seed ${seed ?? 'default'}: #${c.id} demands ${f.itemId} Q${reqQ} (${activeDeficit}/d) but max producer Q is ${maxSupQ}`
+        );
+      }
+    }
+  }
 });

@@ -43,13 +43,13 @@ import {
   tickLiveExchangeHour,
 } from './liveExchange';
 
-test('1. LiveExchange initializes 200 companies and stays isolated from GameState JSON / player cash & inventory', () => {
+test('1. LiveExchange initializes 400 companies and stays isolated from GameState JSON / player cash & inventory', () => {
   const s = createInitialState();
   const initialCash = s.cash;
   const initialInvJson = JSON.stringify(s.inventory);
 
   const lex = getLiveExchangeState(s);
-  assert.equal(lex.companies.length, 200);
+  assert.equal(lex.companies.length, 400);
   assert.ok(Object.keys(lex.books).length > 20);
 
   // Run several heavy operations
@@ -450,6 +450,15 @@ test('7. Experimental tab and Simulator render searchable icon item pickers and 
   assert.ok(labHtml.includes('Waiting Demand (Unpriced'), 'Exchange Lab must show Waiting Demand (Unpriced) panel');
   assert.ok(labHtml.includes('Lowest price first · Oldest wins ties · 4% seller fee · 48h refund'), 'Exchange Lab Asks subtitle must document FIFO and fee rules');
   assert.ok(labHtml.includes('Seq / Created'), 'Exchange Lab Asks table must show sequence/created column');
+
+  // Verify compact Market Health strip shows 400 companies, 100 active/batch, Orphan Qs, and backbone S/D pills
+  assert.ok(labHtml.includes('Market Health'), 'Exchange Lab must render Market Health strip');
+  assert.ok(labHtml.includes('400 companies · 100 active/batch'), 'Market Health strip must show 400 companies and 100 active/batch');
+  assert.ok(labHtml.includes('Orphan Qs: 0'), 'Market Health strip must show Orphan Qs: 0');
+  assert.ok(labHtml.includes('Power S/D'), 'Market Health strip must show Power S/D ratio');
+  assert.ok(labHtml.includes('Water S/D'), 'Market Health strip must show Water S/D ratio');
+  assert.ok(labHtml.includes('Transport S/D'), 'Market Health strip must show Transport S/D ratio');
+  assert.ok(labHtml.includes('Steel S/D'), 'Market Health strip must show Steel S/D ratio');
 
   const simUi = createDefaultSimulatorState(s);
   simUi.activeModule = 'chain';
@@ -969,10 +978,12 @@ test('12. Off-batch seller asks fill immediately in global unified market withou
     'Off-batch seller must NOT log cancel_stale when numId % 4 !== batchIdx'
   );
 
-  // 5) Summary banner clearly reports managing orders & unique/off-batch sellers filled
+  // 5) Batch rotates 100 active companies per hour out of 400 and summary reports off-batch fills
+  const batchCount = lex.companies.filter((co) => co.numId % 4 === activeBatchIdx).length;
+  assert.equal(batchCount, 100, `Expected exactly 100 active companies in batch ${activeBatchIdx}, got ${batchCount}`);
   assert.ok(
-    tickRes.summary.includes('managing orders — post/cancel/learn/buy'),
-    `Expected batch management wording in summary, got: ${tickRes.summary}`
+    tickRes.summary.includes('100 cos managing orders — post/cancel/learn/buy'),
+    `Expected 100-company batch management wording in summary, got: ${tickRes.summary}`
   );
   assert.ok(
     tickRes.summary.includes('off-batch included'),

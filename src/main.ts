@@ -176,6 +176,7 @@ import {
 import {
   clearCompanyEventLog,
   clearLiveExchangeLog,
+  getLiveExchangeState,
   resetLiveExchangeState,
   runAll200CompaniesNow,
   runCompanyCancelStaleOrders,
@@ -1844,15 +1845,17 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'exlab-prev-company': {
+      const count = Math.max(1, getLiveExchangeState(state).companies.length);
       const cur = Number(draft.exchangeLab.selectedCompanyId) || 0;
-      draft.exchangeLab.selectedCompanyId = String((cur + 199) % 200);
+      draft.exchangeLab.selectedCompanyId = String((cur + count - 1) % count);
       playSfx('click');
       renderExchangeLabFast();
       return;
     }
     case 'exlab-next-company': {
+      const count = Math.max(1, getLiveExchangeState(state).companies.length);
       const cur = Number(draft.exchangeLab.selectedCompanyId) || 0;
-      draft.exchangeLab.selectedCompanyId = String((cur + 1) % 200);
+      draft.exchangeLab.selectedCompanyId = String((cur + 1) % count);
       playSfx('click');
       renderExchangeLabFast();
       return;

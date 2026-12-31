@@ -1,3 +1,4 @@
+import { computeRosterMarketHealth, getRoster200 } from '../ai/roster200';
 import { RESOURCES, itemSupportsQuality, sanitizeItemQuality } from '../data/catalog';
 import { renderSearchableItemPicker, updateItemPickerButtonDom } from './itemPicker';
 import {
@@ -758,7 +759,7 @@ function buildCompanyOptionsHtml(lex: LiveExchangeState, search: string, selecte
     ? lex.companies.filter((c) => `${c.id} ${c.name} ${c.specialty}`.toLowerCase().includes(qSearch))
     : lex.companies;
   return matching
-    .slice(0, 200)
+    .slice(0, lex.companies.length)
     .map(
       (c) =>
         `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>#${c.id} · ${esc(c.name)} (${esc(c.specialty)})</option>`
@@ -943,11 +944,11 @@ function renderCompanyBehaviorView(s: GameState, ui: ExchangeLabUiState): string
     <div class="sub-card" style="margin-bottom:10px;">
       <div class="exlab-picker-row">
         <label class="exlab-field">
-          <span>Filter 200 Companies</span>
+          <span>Filter ${lex.companies.length} Companies</span>
           <input type="text" class="search-input" style="margin:0;min-width:160px;" placeholder="ID, name, specialty..." value="${esc(ui.companySearch)}" data-exlab-input="companySearch" />
         </label>
         <label class="exlab-field" style="flex:1;min-width:240px;">
-          <span>Selected Company (0..199)</span>
+          <span>Selected Company (0..${Math.max(0, lex.companies.length - 1)})</span>
           <select class="exlab-select" data-exlab="selectedCompanyId" data-search="${esc(ui.companySearch)}">
             ${buildCompanyOptionsHtml(lex, ui.companySearch, co.id)}
           </select>
@@ -1117,10 +1118,51 @@ function renderViewContent(s: GameState, ui: ExchangeLabUiState): string {
   return renderEventStreamView(s, ui);
 }
 
+function renderMarketHealthStripHtml(lex: LiveExchangeState): string {
+  const roster = getRoster200(lex.seed);
+  const activePerBatch = Math.ceil(lex.companies.length / 4);
+  const health = computeRosterMarketHealth(roster, activePerBatch);
+  const orphanCls = health.orphanCount === 0 ? 'good' : 'bad';
+  const keys: Array<{ id: ResourceId; label: string }> = [
+    { id: 'power', label: 'Power' },
+    { id: 'water', label: 'Water' },
+    { id: 'transport', label: 'Transport' },
+    { id: 'steel', label: 'Steel' },
+  ];
+  const pills = keys
+    .map(({ id, label }) => {
+      const b = health.backbone[id];
+      if (!b) return '';
+      const inBand = Number.isFinite(b.ratio) && b.ratio >= 0.75 && b.ratio <= 1.35;
+      const ratioText = Number.isFinite(b.ratio)
+        ? `${b.ratio.toFixed(2)}x`
+        : b.surplus > 0
+          ? 'Surp'
+          : '1.00x';
+      const title = `${label} S/D: ${b.surplus.toLocaleString()}/d surplus vs ${b.deficit.toLocaleString()}/d deficit`;
+      return `<span class="tag ${inBand ? 'good' : 'warn'}" title="${esc(title)}" style="font-family:var(--font-mono);font-size:11px;">${label} S/D ${ratioText}</span>`;
+    })
+    .join('');
+
+  return `
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <strong style="font-size:11px;text-transform:uppercase;letter-spacing:0.04em;">Market Health</strong>
+        <span class="tag blue" style="font-family:var(--font-mono);font-size:11px;">${health.companyCount} companies · ${health.activePerBatch} active/batch</span>
+        <span class="tag ${orphanCls}" style="font-family:var(--font-mono);font-size:11px;" title="Tradeable (item, Q) deficits without any supplier at Q >= reqQ">Orphan Qs: ${health.orphanCount}</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+        ${pills}
+      </div>
+    </div>
+  `;
+}
+
 export function renderExchangeLabTab(s: GameState, ui: ExchangeLabUiState): string {
   const lex = getLiveExchangeState(s);
   const selectedCo = lex.companyMap[ui.selectedCompanyId] ?? lex.companies[0];
   const selectedItemMeta = RESOURCES[ui.selectedItemId] ?? RESOURCES.steel;
+  const activePerBatch = Math.ceil(lex.companies.length / 4);
 
   const selectedItemSupportsQ = itemSupportsQuality(selectedItemMeta.id);
   const selectedItemTag = selectedItemSupportsQ
@@ -1136,7 +1178,7 @@ export function renderExchangeLabTab(s: GameState, ui: ExchangeLabUiState): stri
             <span class="tag warn" style="font-size:10px;vertical-align:middle;">EXPERIMENTAL</span>
           </div>
           <div class="panel-sub" id="exlab-hdr-stats">
-            200-Company Supply/Demand Engine · SimHour <b class="mono">h${lex.simHour}</b> ·
+            ${lex.companies.length}-Company Supply/Demand Engine · SimHour <b class="mono">h${lex.simHour}</b> ·
             Books <b class="mono">${Object.keys(lex.books).length}</b> ·
             Log <b class="mono">${lex.liveExchangeLog.length}/250</b> ·
             Player cash &amp; save isolated
@@ -1149,6 +1191,10 @@ export function renderExchangeLabTab(s: GameState, ui: ExchangeLabUiState): stri
         </div>
       </div>
 
+      <div class="sub-card" id="exlab-market-health" data-health-sig="${lex.seed}:${lex.companies.length}" style="margin-bottom:8px;padding:7px 10px;">
+        ${renderMarketHealthStripHtml(lex)}
+      </div>
+
       <div class="sub-card exlab-triggers-card">
         <div class="exlab-sec-head" style="margin-bottom:6px;">
           <strong>Experimental Triggers</strong>
@@ -1159,8 +1205,8 @@ export function renderExchangeLabTab(s: GameState, ui: ExchangeLabUiState): stri
           <div class="exlab-trigger-group">
             <span class="exlab-group-label">Global / Time</span>
             <div class="exlab-btn-row">
-              <button class="btn btn-xs btn-primary" data-action="exlab-trig-tick1h" title="50 cos managing orders (post/cancel/learn/buy); any company's open asks fill globally">Run 1h Exchange Tick</button>
-              <button class="btn btn-xs btn-primary" data-action="exlab-trig-all200">Run All 200 Companies Now</button>
+              <button class="btn btn-xs btn-primary" data-action="exlab-trig-tick1h" title="${activePerBatch} cos managing orders (post/cancel/learn/buy); any company's open asks fill globally">Run 1h Exchange Tick</button>
+              <button class="btn btn-xs btn-primary" data-action="exlab-trig-all200">Run All ${lex.companies.length} Companies Now</button>
               <button class="btn btn-xs" data-action="exlab-trig-step6h">Step +6h</button>
               <button class="btn btn-xs" data-action="exlab-trig-step24h">Step +24h</button>
               <button class="btn btn-xs" data-action="exlab-trig-price">Force Price Discovery Tick</button>
@@ -1217,8 +1263,17 @@ export function patchExchangeLabDom(rootEl: HTMLElement, s: GameState, ui: Excha
 
   const hdrStats = shell.querySelector('#exlab-hdr-stats');
   if (hdrStats) {
-    const nextHdr = `200-Company Supply/Demand Engine · SimHour <b class="mono">h${lex.simHour}</b> · Books <b class="mono">${Object.keys(lex.books).length}</b> · Log <b class="mono">${lex.liveExchangeLog.length}/250</b> · Player cash &amp; save isolated`;
+    const nextHdr = `${lex.companies.length}-Company Supply/Demand Engine · SimHour <b class="mono">h${lex.simHour}</b> · Books <b class="mono">${Object.keys(lex.books).length}</b> · Log <b class="mono">${lex.liveExchangeLog.length}/250</b> · Player cash &amp; save isolated`;
     if (hdrStats.innerHTML !== nextHdr) hdrStats.innerHTML = nextHdr;
+  }
+
+  const healthStrip = shell.querySelector('#exlab-market-health') as HTMLElement | null;
+  if (healthStrip) {
+    const hSig = `${lex.seed}:${lex.companies.length}`;
+    if (healthStrip.dataset.healthSig !== hSig) {
+      healthStrip.dataset.healthSig = hSig;
+      healthStrip.innerHTML = renderMarketHealthStripHtml(lex);
+    }
   }
 
   shell.querySelectorAll<HTMLButtonElement>('button[data-action="exlab-view"]').forEach((btn) => {

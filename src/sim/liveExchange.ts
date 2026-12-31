@@ -66,7 +66,7 @@ export interface LiveCompanyItemMemory {
 }
 
 export interface LiveExchangeCompany {
-  id: string; // "0" .. "199"
+  id: string; // "0" .. "399"
   numId: number;
   name: string;
   level: number;
@@ -83,7 +83,7 @@ export interface LiveExchangeCompany {
 export interface LiveExchangeOrder {
   id: string;
   side: 'ask' | 'bid';
-  ownerId: string; // "0".."199" or "PLAYER"
+  ownerId: string; // "0".."399" or "PLAYER"
   ownerName: string;
   itemId: ResourceId;
   quality: number;
@@ -1276,7 +1276,7 @@ export function runCompanyTryBuyDeficit(
   // Record intended demand immediately so real demand drives price discovery even when asks are empty (VOL = 0)
   reqBook.hourDemand += target.needQty;
 
-  // Unified global ask book: gather ALL open eligible asks across all 200 companies (never filtered by batchIdx or seller ID)
+  // Unified global ask book: gather ALL open eligible asks across all 400 companies (never filtered by batchIdx or seller ID)
   // where quality >= minQuality (reqQ..12 if acceptsHigherQuality, else reqQ only).
   const acceptsHigher = Boolean(f.acceptsHigherQuality && supportsQ);
   const maxQ = acceptsHigher ? 12 : reqQ;
@@ -1805,7 +1805,7 @@ export function tickLiveExchangeHour(s: GameState, options?: { allBatches?: bool
   const batchIdx = lex.simHour % 4;
   const logProd = Boolean(options?.allBatches);
 
-  // 1. All 200 companies produce/consume 1h of material flows
+  // 1. All 400 companies produce/consume 1h of material flows
   for (const co of lex.companies) {
     runCompanyProduceConsume(s, co.id, { logEntries: logProd && co.numId < 8 });
   }
@@ -1816,9 +1816,9 @@ export function tickLiveExchangeHour(s: GameState, options?: { allBatches?: bool
   // 3. Index open order books per company once (O(orders) instead of O(companies * books))
   const orderBookIndex = buildCompanyOrderBookIndex(lex);
 
-  // 4. Staggered active management batch (50 cos per hour, or all 200 if forced).
+  // 4. Staggered active management batch (100 cos per hour, or all 400 if forced).
   //    Execution order is deterministically shuffled per hour so low IDs don't always act first.
-  //    Selling/filling stays GLOBAL: any company's open asks (all 200 + player) can fill in ANY hour.
+  //    Selling/filling stays GLOBAL: any company's open asks (all 400 + player) can fill in ANY hour.
   const rawBatch = options?.allBatches
     ? lex.companies
     : lex.companies.filter((co) => co.numId % 4 === batchIdx);
