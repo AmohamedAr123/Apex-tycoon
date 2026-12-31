@@ -21,7 +21,10 @@ import {
   getBuildingTierMeta,
   getRequiredResearchItem,
   getRetailCurveForItem,
+  itemSupportsQuality,
+  sanitizeItemQuality,
 } from '../data/catalog';
+import { renderSearchableItemPicker } from './itemPicker';
 import {
   estimateRetailUnitsPerHour,
   getConstructionBreakdown,
@@ -199,9 +202,12 @@ function renderSim01Chain(s: GameState, ui: SimulatorUiState): string {
   let totalWageHr = 0;
   const treesHtml: string[] = [];
 
+  const chainSupportsQ = itemSupportsQuality(ui.chainProductId);
+  const chainQ = sanitizeItemQuality(ui.chainProductId, ui.chainQuality);
   for (const itemId of items) {
     const spot = s.market[itemId]?.price ?? RESOURCES[itemId]?.basePrice ?? 1;
-    const qMult = ui.chainQuality === 0 ? 1 : 1 + Math.log1p(ui.chainQuality * 0.45) * 0.22 + ui.chainQuality * 0.03;
+    const effQ = sanitizeItemQuality(itemId, chainQ);
+    const qMult = effQ === 0 ? 1 : 1 + Math.log1p(effQ * 0.45) * 0.22 + effQ * 0.03;
     totalRevHr += spot * qMult * ui.chainQtyPerHour * (1 - EXCHANGE_MARKET_FEE_RATE);
     const tree = buildChainTree(s, itemId, ui.chainQtyPerHour / phaseMult, ui.chainBuyMode);
     treesHtml.push(renderChainTreeHtml(tree));
@@ -251,13 +257,22 @@ function renderSim01Chain(s: GameState, ui: SimulatorUiState): string {
       <button class="btn btn-sm btn-primary" data-action="sim-save-scenario">Save Scenario</button>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:12px;">
-      <label class="field-lbl">Product
-        <select class="form-control" data-sim-field="chainProductId">
-          ${RESOURCE_LIST.filter((r) => !LEGACY_ITEM_IDS.has(r.id) && findRecipeForItem(r.id)).map((r) => `<option value="${r.id}" ${r.id === ui.chainProductId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
-        </select>
-      </label>
-      <label class="field-lbl">Quality (Q0–Q12)
-        <input class="form-control" type="number" min="0" max="12" value="${ui.chainQuality}" data-sim-field="chainQuality">
+      <div class="field-lbl">Product
+        ${renderSearchableItemPicker({
+          pickerId: 'sim-chain-product',
+          scope: 'producible',
+          value: ui.chainProductId,
+          field: 'chainProductId',
+          className: 'form-control',
+          ariaLabel: 'Select production chain product',
+        })}
+      </div>
+      <label class="field-lbl">${chainSupportsQ ? 'Quality (Q0–Q12)' : 'Quality'}
+        ${
+          chainSupportsQ
+            ? `<input class="form-control" type="number" min="0" max="12" value="${chainQ}" data-sim-field="chainQuality">`
+            : `<input class="form-control" type="text" value="Standard (No Q)" disabled>`
+        }
       </label>
       <label class="field-lbl">Qty / Hour
         <input class="form-control" type="number" min="1" max="10000" value="${ui.chainQtyPerHour}" data-sim-field="chainQtyPerHour">
@@ -433,11 +448,16 @@ function renderSim03Retail(s: GameState, ui: SimulatorUiState): string {
     <h3 style="margin-bottom:4px;">SIM-03 · Retail Price &amp; Demand Optimizer</h3>
     <div class="text-muted" style="font-size:12px;margin-bottom:10px;">Times #139 demand curve · finds optimal price &amp; compares Retail vs Exchange vs Contract net margin/unit.</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:12px;">
-      <label class="field-lbl">Retail Product
-        <select class="form-control" data-sim-field="retailItemId">
-          ${retailItems.map((r) => `<option value="${r.id}" ${r.id === item.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
-        </select>
-      </label>
+      <div class="field-lbl">Retail Product
+        ${renderSearchableItemPicker({
+          pickerId: 'sim-retail-item',
+          scope: 'retail',
+          value: item.id,
+          field: 'retailItemId',
+          className: 'form-control',
+          ariaLabel: 'Select retail product',
+        })}
+      </div>
       <label class="field-lbl">Quality
         <input class="form-control" type="number" min="0" max="12" value="${ui.retailQuality}" data-sim-field="retailQuality">
       </label>
@@ -461,8 +481,10 @@ function renderSim03Retail(s: GameState, ui: SimulatorUiState): string {
 
 function renderSim04Contract(s: GameState, ui: SimulatorUiState): string {
   const item = RESOURCES[ui.ctrItemId] ?? RESOURCE_LIST[0];
+  const ctrSupportsQ = itemSupportsQuality(item.id);
+  const ctrQ = sanitizeItemQuality(item.id, ui.ctrQuality);
   const spot = s.market[item.id]?.price ?? item.basePrice;
-  const qMult = ui.ctrQuality === 0 ? 1 : 1 + Math.log1p(ui.ctrQuality * 0.45) * 0.22 + ui.ctrQuality * 0.03;
+  const qMult = ctrQ === 0 ? 1 : 1 + Math.log1p(ctrQ * 0.45) * 0.22 + ctrQ * 0.03;
   const qSpot = spot * qMult;
   const trPrice = s.market.transport?.price ?? 0.37;
   const exTr = getTransportCost(item.id, ui.ctrQty, false);
@@ -478,13 +500,22 @@ function renderSim04Contract(s: GameState, ui: SimulatorUiState): string {
     <div class="text-muted" style="font-size:12px;margin-bottom:10px;">Compares net proceeds after ${Math.round(EXCHANGE_MARKET_FEE_RATE * 100)}% Exchange fee and 50% contract transport savings.</div>
     ${antiFeed ? `<div class="alert-banner bad" style="margin-bottom:10px;">⚠️ Warning: Discounts over 10% may trigger anti-feeding / unfair contract rules.</div>` : ''}
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:12px;">
-      <label class="field-lbl">Item
-        <select class="form-control" data-sim-field="ctrItemId">
-          ${RESOURCE_LIST.filter((r) => !LEGACY_ITEM_IDS.has(r.id)).map((r) => `<option value="${r.id}" ${r.id === item.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
-        </select>
-      </label>
+      <div class="field-lbl">Item
+        ${renderSearchableItemPicker({
+          pickerId: 'sim-contract-item',
+          scope: 'all_active',
+          value: item.id,
+          field: 'ctrItemId',
+          className: 'form-control',
+          ariaLabel: 'Select contract comparison item',
+        })}
+      </div>
       <label class="field-lbl">Quality
-        <input class="form-control" type="number" min="0" max="12" value="${ui.ctrQuality}" data-sim-field="ctrQuality">
+        ${
+          ctrSupportsQ
+            ? `<input class="form-control" type="number" min="0" max="12" value="${ctrQ}" data-sim-field="ctrQuality">`
+            : `<input class="form-control" type="text" value="Standard (No Q)" disabled>`
+        }
       </label>
       <label class="field-lbl">Quantity
         <input class="form-control" type="number" min="1" max="100000" value="${ui.ctrQty}" data-sim-field="ctrQty">
@@ -556,7 +587,10 @@ function renderSim06Research(s: GameState, ui: SimulatorUiState): string {
   const expectedUnits = ui.resUseParity && ctoSkill === 0
     ? Math.ceil(cumPatents * EXPECTED_RESEARCH_PER_PATENT)
     : Math.ceil(cumPatents / Math.max(0.01, prob));
-  const reqItem = getRequiredResearchItem(ui.resItemId);
+  const safeResItemId = itemSupportsQuality(ui.resItemId) && RESOURCES[ui.resItemId]?.category !== 'research'
+    ? ui.resItemId
+    : 'smart_phones';
+  const reqItem = getRequiredResearchItem(safeResItemId);
   const unitPrice = s.market[reqItem]?.price ?? RESOURCES[reqItem]?.basePrice ?? 40;
   const estCost = expectedUnits * unitPrice;
 
@@ -564,11 +598,16 @@ function renderSim06Research(s: GameState, ui: SimulatorUiState): string {
     <h3 style="margin-bottom:4px;">SIM-06 · Research &amp; Patent Cost Estimator</h3>
     <div class="text-muted" style="font-size:12px;margin-bottom:10px;">Cumulative patent requirements (Q1–Q12) and expected research unit cost. Toggle Apex parity (0.0625%/pt) vs legacy (0.25%/pt).</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:12px;">
-      <label class="field-lbl">Item
-        <select class="form-control" data-sim-field="resItemId">
-          ${RESOURCE_LIST.filter((r) => r.category !== 'research').map((r) => `<option value="${r.id}" ${r.id === ui.resItemId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
-        </select>
-      </label>
+      <div class="field-lbl">Item
+        ${renderSearchableItemPicker({
+          pickerId: 'sim-research-item',
+          scope: 'researchable',
+          value: safeResItemId,
+          field: 'resItemId',
+          className: 'form-control',
+          ariaLabel: 'Select research item',
+        })}
+      </div>
       <label class="field-lbl">From Q
         <input class="form-control" type="number" min="0" max="11" value="${fromQ}" data-sim-field="resFromQ">
       </label>

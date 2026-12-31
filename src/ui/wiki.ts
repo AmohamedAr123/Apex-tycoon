@@ -9,6 +9,8 @@ import {
   REF_PRICES_Q0,
   RESOURCE_LIST,
   RESOURCES,
+  itemSupportsQuality,
+  sanitizeItemQuality,
 } from '../data/catalog';
 import {
   getBuildingVisualTier,
@@ -165,8 +167,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
   if (!det) return `<div class="panel-body">Item not found.</div>`;
   const { item, entry, producerBuilding, producerRecipe, usedIn, soldAtBuildings, activeMod, ownedPlot } = det;
 
+  const supportsQ = itemSupportsQuality(itemId);
   const lv = Math.max(1, draft.encCalcLevel ?? 1);
-  const q = Math.max(0, Math.min(12, draft.encCalcQuality ?? 0));
+  const q = sanitizeItemQuality(itemId, draft.encCalcQuality ?? 0);
   const withRobots = Boolean(draft.encCalcRobots);
   const liveSpeedBonusPct = Math.round((getProductionSpeedMult(s) - 1) * 100);
   const liveAoPct = Math.round(getEffectiveAoPct(s) * 10) / 10;
@@ -337,7 +340,7 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
         }
         ${ownedPlot ? `<button class="btn btn-xs" data-action="jump-plot" data-plot="${ownedPlot.index}">Go to Plot #${ownedPlot.index + 1}</button>` : ''}
         <button class="btn btn-xs" data-action="jump-rd">R&amp;D Lab</button>
-        <span class="tiny muted" style="align-self:center;">Owned: <b class="mono">${Math.floor(det.totalOwnedQty).toLocaleString()}</b> · Unlocked: <b class="mono">Q${det.unlockedQ}</b></span>
+        <span class="tiny muted" style="align-self:center;">Owned: <b class="mono">${Math.floor(det.totalOwnedQty).toLocaleString()}</b>${supportsQ ? ` · Unlocked: <b class="mono">Q${det.unlockedQ}</b>` : ' · Standard (No Q)'}</span>
       </div>
     </div>
 
@@ -415,14 +418,21 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
       <div class="wcalc-split">
         <div class="wcalc-left">
           <div class="wcalc-title">PROFIT CALCULATOR</div>
-          <div class="wcalc-stepper-row">
-            <div class="wcalc-stepper-lbl">Quality tier</div>
-            <div class="wcalc-stepper">
-              <button class="wcalc-step-btn" data-action="wiki-step" data-field="quality" data-delta="-1">−</button>
-              <span class="wcalc-step-val">Q${q}</span>
-              <button class="wcalc-step-btn" data-action="wiki-step" data-field="quality" data-delta="1">+</button>
-            </div>
-          </div>
+          ${
+            supportsQ
+              ? `<div class="wcalc-stepper-row">
+                  <div class="wcalc-stepper-lbl">Quality tier</div>
+                  <div class="wcalc-stepper">
+                    <button class="wcalc-step-btn" data-action="wiki-step" data-field="quality" data-delta="-1">−</button>
+                    <span class="wcalc-step-val">Q${q}</span>
+                    <button class="wcalc-step-btn" data-action="wiki-step" data-field="quality" data-delta="1">+</button>
+                  </div>
+                </div>`
+              : `<div class="wcalc-stepper-row">
+                  <div class="wcalc-stepper-lbl">Quality tier</div>
+                  <span class="tiny muted">Standard (No quality tiers)</span>
+                </div>`
+          }
           <div class="wcalc-mini-selects">
             <label>Source
               <select data-wiki-calc="source">
@@ -456,7 +466,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
       </div>
     </div>
 
-    <!-- RESEARCH (Matches Photo 1) -->
+    ${
+      supportsQ
+        ? `<!-- RESEARCH (Matches Photo 1) -->
     <div class="wcalc-card">
       <div class="wcalc-split">
         <div class="wcalc-left">
@@ -483,7 +495,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
           </button>
         </div>
       </div>
-    </div>
+    </div>`
+        : ''
+    }
 
     ${
       !draft.encShowPriceChart
@@ -498,7 +512,9 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
         : ''
     }
 
-    <div class="wiki-section">
+    ${
+      supportsQ
+        ? `<div class="wiki-section">
       <div class="wiki-section-title">Q0–Q12 Quality &amp; Price Table</div>
       <div style="overflow-x:auto;">
         <table class="wiki-table">
@@ -524,7 +540,12 @@ function renderItemDetail(s: GameState, draft: UiDraft, itemId: string): string 
           </tbody>
         </table>
       </div>
-    </div>
+    </div>`
+        : `<div class="wiki-section">
+      <div class="wiki-section-title">Quality Tiers</div>
+      <div class="tiny muted" style="padding:6px 2px;">${esc(item.name)} has no quality tiers (standard commodity only).</div>
+    </div>`
+    }
   `;
 }
 

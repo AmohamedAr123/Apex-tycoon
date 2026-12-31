@@ -86,7 +86,9 @@ import {
   getRequiredResearchItem,
   getResearchTypeForItem,
   getRetailCurveForItem,
+  itemSupportsQuality,
   researchCostForQuality,
+  sanitizeItemQuality,
 } from '../data/catalog';
 import { ACHIEVEMENT_DEFS } from '../data/libraryGuides';
 import type {
@@ -98,6 +100,7 @@ import type {
   AiTriggerEvent,
 } from '../ai/types';
 import {
+  compareAskPriceTime,
   hasLiveExchangeState,
   isTradeableOnExchange,
   recordPlayerExchangeImpact,
@@ -126,6 +129,7 @@ import type {
   GameSettings,
   GameState,
   GovernmentOrder,
+  InventoryLot,
   MarketEntry,
   NewsEntry,
   NewspaperIssue,
@@ -212,6 +216,27 @@ function emptyLedger(): AccountingLedger {
   };
 }
 
+function compareBookAsksOldestFirst(a: OrderBookLevel, b: OrderBookLevel): number {
+  return compareAskPriceTime(
+    a.price,
+    a.createdTotalHours ?? 0,
+    a.seq ?? 0,
+    b.price,
+    b.createdTotalHours ?? 0,
+    b.seq ?? 0
+  );
+}
+
+function compareBookBidsOldestFirst(a: OrderBookLevel, b: OrderBookLevel): number {
+  if (Math.abs(a.price - b.price) >= 0.0001) {
+    return b.price - a.price;
+  }
+  if ((a.createdTotalHours ?? 0) !== (b.createdTotalHours ?? 0)) {
+    return (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0);
+  }
+  return (a.seq ?? 0) - (b.seq ?? 0);
+}
+
 function buildOrderBook(mid: number, baseQty: number): {
   bids: OrderBookLevel[];
   asks: OrderBookLevel[];
@@ -224,12 +249,16 @@ function buildOrderBook(mid: number, baseQty: number): {
       qty: Math.max(1, Math.round(baseQty * (0.7 + i * 0.45))),
       seller: SELLER_NAMES[(i * 2) % SELLER_NAMES.length],
       quality: i === 1 ? 0 : Math.min(3, i - 1),
+      createdTotalHours: 0,
+      seq: i,
     });
     asks.push({
       price: round2(mid * (1 + i * 0.008)),
       qty: Math.max(1, Math.round(baseQty * (0.7 + i * 0.45))),
       seller: SELLER_NAMES[(i * 3 + 1) % SELLER_NAMES.length],
       quality: i === 1 ? 0 : Math.min(3, i - 1),
+      createdTotalHours: 0,
+      seq: i,
     });
   }
   return { bids, asks };
@@ -934,6 +963,72 @@ export function hydrateState(raw: unknown): GameState {
   if (hydrated.bondMarketListings.length === 0) generateBondMarketListings(hydrated);
   if (hydrated.auctions.length === 0) generateDailyAuctions(hydrated);
   if (hydrated.govOrders.length === 0) generateGovOrders(hydrated);
+
+  // Strip any legacy quality tiers from no-quality items (e.g. transport)
+  const cleanLockedKeys: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(hydrated.lockedInventoryKeys ?? {})) {
+    const [itemPart, qPart] = k.split(':');
+    const cleanQ = sanitizeItemQuality(itemPart, Number(qPart ?? 0));
+    if (v) cleanLockedKeys[`${itemPart}:${cleanQ}`] = true;
+  }
+  hydrated.lockedInventoryKeys = cleanLockedKeys;
+
+  const mergedInvMap = new Map<string, InventoryLot>();
+  for (const lot of hydrated.inventory) {
+    const cleanQ = sanitizeItemQuality(lot.itemId, lot.quality);
+    const key = `${lot.itemId}:${cleanQ}`;
+    const existing = mergedInvMap.get(key);
+    if (!existing) {
+      mergedInvMap.set(key, {
+        ...lot,
+        quality: cleanQ,
+        isLocked: Boolean(lot.isLocked || cleanLockedKeys[key]),
+      });
+    } else {
+      const totalQty = round2(existing.qty + lot.qty);
+      existing.avgCost = totalQty > 0 ? round2((existing.avgCost * existing.qty + lot.avgCost * lot.qty) / totalQty) : existing.avgCost;
+      existing.qty = totalQty;
+      existing.isLocked = Boolean(existing.isLocked || lot.isLocked || cleanLockedKeys[key]);
+      existing.isBlocked = Boolean(existing.isBlocked && lot.isBlocked);
+      existing.displayOnProfile = Boolean(existing.displayOnProfile || lot.displayOnProfile);
+    }
+  }
+  hydrated.inventory = Array.from(mergedInvMap.values()).sort(
+    (a, b) => a.itemId.localeCompare(b.itemId) || a.quality - b.quality
+  );
+
+  for (const r of RESOURCE_LIST) {
+    if (itemSupportsQuality(r.id)) continue;
+    hydrated.qualityUnlocks[r.id] = 0;
+    delete hydrated.patents[r.id];
+    const mEntry = hydrated.market[r.id];
+    if (mEntry?.ordersByQuality) {
+      const q0Book = mEntry.ordersByQuality[0];
+      mEntry.ordersByQuality = q0Book ? { 0: q0Book } : undefined;
+    }
+  }
+  if (hydrated.activeResearch && !itemSupportsQuality(hydrated.activeResearch.itemId)) {
+    hydrated.activeResearch = null;
+  }
+  if (!itemSupportsQuality(hydrated.selectedMarketItem)) {
+    hydrated.selectedMarketQuality = 0;
+  } else {
+    hydrated.selectedMarketQuality = sanitizeItemQuality(hydrated.selectedMarketItem, hydrated.selectedMarketQuality);
+  }
+  for (const p of hydrated.plots) {
+    if (p.production && !itemSupportsQuality(p.production.outputId)) p.production.quality = 0;
+    if (Array.isArray(p.productionQueue)) {
+      for (const qOrd of p.productionQueue) {
+        if (!itemSupportsQuality(qOrd.outputId)) qOrd.quality = 0;
+      }
+    }
+  }
+  for (const o of hydrated.exchangeOrders) o.quality = sanitizeItemQuality(o.itemId, o.quality);
+  for (const c of hydrated.contracts) c.quality = sanitizeItemQuality(c.itemId, c.quality);
+  for (const c of hydrated.contractHistory) c.quality = sanitizeItemQuality(c.itemId, c.quality);
+  for (const so of hydrated.standingOrders ?? []) so.quality = sanitizeItemQuality(so.itemId, so.quality);
+  for (const tpl of hydrated.contractTemplates ?? []) tpl.quality = sanitizeItemQuality(tpl.itemId, tpl.quality);
+
   return hydrated;
 }
 
@@ -1453,7 +1548,7 @@ export function getCreditRating(s: GameState): {
 // ---------- Valuation ----------
 
 export function getQualityOrderBook(s: GameState, itemId: ResourceId, quality = 0): QualityOrderBook {
-  const q = Math.max(0, Math.min(12, Math.floor(quality)));
+  const q = sanitizeItemQuality(itemId, quality);
   const entry = s.market[itemId];
   const basePrice = entry ? entry.price : RESOURCES[itemId]?.basePrice ?? 1;
   const qCurve = q === 0 ? 1 : 1 + Math.log1p(q * 0.45) * 0.22 + q * 0.03;
@@ -1484,7 +1579,7 @@ export function getQualityOrderBook(s: GameState, itemId: ResourceId, quality = 
 
 export function getSpotPrice(s: GameState, itemId: ResourceId, quality = 0): number {
   const entry = s.market[itemId];
-  const q = Math.max(0, Math.min(12, Math.floor(quality)));
+  const q = sanitizeItemQuality(itemId, quality);
   if (q === 0) {
     const base = entry ? entry.price : RESOURCES[itemId]?.basePrice ?? 1;
     return round2(base);
@@ -1571,7 +1666,8 @@ export function getTotalResearchPoints(s: GameState): number {
 }
 
 export function getLotQty(s: GameState, itemId: ResourceId, quality: number): number {
-  const lot = s.inventory.find((l) => l.itemId === itemId && l.quality === quality);
+  const q = sanitizeItemQuality(itemId, quality);
+  const lot = s.inventory.find((l) => l.itemId === itemId && l.quality === q);
   return lot ? lot.qty : 0;
 }
 
@@ -1603,7 +1699,7 @@ export function addInventory(
   unitCost: number
 ): void {
   if (qty <= 0 || !RESOURCES[itemId]) return;
-  const q = Math.max(0, Math.min(12, Math.floor(quality)));
+  const q = sanitizeItemQuality(itemId, quality);
   const existing = s.inventory.find((l) => l.itemId === itemId && l.quality === q);
   if (existing) {
     const totalQty = round2(existing.qty + qty);
@@ -1621,7 +1717,8 @@ export function consumeInventoryExact(
   quality: number,
   qty: number
 ): { ok: boolean; costBasis: number } {
-  const idx = s.inventory.findIndex((l) => l.itemId === itemId && l.quality === quality && !l.isBlocked);
+  const q = sanitizeItemQuality(itemId, quality);
+  const idx = s.inventory.findIndex((l) => l.itemId === itemId && l.quality === q && !l.isBlocked);
   if (idx < 0 || s.inventory[idx].qty < qty) return { ok: false, costBasis: 0 };
   const lot = s.inventory[idx];
   const costBasis = lot.avgCost * qty;
@@ -1676,12 +1773,13 @@ export function consumeInventoryMinQuality(
 }
 
 export function inventoryLockKey(itemId: ResourceId, quality: number): string {
-  return `${itemId}:${quality}`;
+  return `${itemId}:${sanitizeItemQuality(itemId, quality)}`;
 }
 
 export function isInventoryLocked(s: GameState, itemId: ResourceId, quality: number): boolean {
-  const lot = s.inventory.find((l) => l.itemId === itemId && l.quality === quality);
-  return Boolean(lot?.isLocked || s.lockedInventoryKeys?.[inventoryLockKey(itemId, quality)]);
+  const q = sanitizeItemQuality(itemId, quality);
+  const lot = s.inventory.find((l) => l.itemId === itemId && l.quality === q);
+  return Boolean(lot?.isLocked || s.lockedInventoryKeys?.[inventoryLockKey(itemId, q)]);
 }
 
 export function toggleInventoryLock(s: GameState, itemId: ResourceId, quality: number): boolean {
@@ -1690,8 +1788,9 @@ export function toggleInventoryLock(s: GameState, itemId: ResourceId, quality: n
 
 export function toggleLotLocked(s: GameState, itemId: ResourceId, quality: number): boolean {
   if (!s.lockedInventoryKeys) s.lockedInventoryKeys = {};
-  const k = inventoryLockKey(itemId, quality);
-  const lot = s.inventory.find((l) => l.itemId === itemId && l.quality === quality);
+  const q = sanitizeItemQuality(itemId, quality);
+  const k = inventoryLockKey(itemId, q);
+  const lot = s.inventory.find((l) => l.itemId === itemId && l.quality === q);
   const next = !(lot?.isLocked || Boolean(s.lockedInventoryKeys[k]));
   if (lot) lot.isLocked = next;
   if (next) s.lockedInventoryKeys[k] = true;
@@ -2477,8 +2576,12 @@ export function startProduction(
   }
 
   const isForestNursery = plot.buildingType === 'forest_nursery';
-  const unlockedQ = isForestNursery ? 12 : (s.qualityUnlocks[recipe.outputId] ?? 0);
-  const q = Math.max(0, Math.min(unlockedQ, quality));
+  const unlockedQ = !itemSupportsQuality(recipe.outputId)
+    ? 0
+    : isForestNursery
+      ? 12
+      : (s.qualityUnlocks[recipe.outputId] ?? 0);
+  const q = sanitizeItemQuality(recipe.outputId, Math.max(0, Math.min(unlockedQ, quality)));
 
   const levelScale = Math.max(1, plot.level);
   const baseBatchHrsRaw = isForestNursery
@@ -2744,40 +2847,91 @@ export function getPartnerLastContractPrice(
 export function marketBuy(
   s: GameState,
   itemId: ResourceId,
-  quality: number,
+  minQuality: number,
   qty: number,
   cb?: SimCallbacks
 ): boolean {
+  const reqQ = sanitizeItemQuality(itemId, minQuality);
   if (NON_EXCHANGEABLE_ITEMS.has(itemId)) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`${RESOURCES[itemId]?.name ?? itemId} cannot be traded on the Exchange (use Sales Office or Contracts).`, 'warn');
     return false;
   }
   const count = Math.max(1, Math.floor(qty));
-  const unitPrice = getSpotPrice(s, itemId, quality);
-  // ECON-01: Buyers pay 0% Exchange fee and 0 transport units
-  const totalCost = round2(unitPrice * count);
-  if (!hasEnoughCash(s, totalCost)) {
+  const entry = s.market[itemId];
+  const reqBook = getQualityOrderBook(s, itemId, reqQ);
+  const supportsQ = itemSupportsQuality(itemId);
+  const maxQ = supportsQ ? 12 : 0;
+
+  // Gather eligible asks across reqQ..maxQ (pure ask-book execution: lowest price first, oldest first on ties)
+  const candidates: Array<{ book: QualityOrderBook; q: number; ask: OrderBookLevel }> = [];
+  for (let q = reqQ; q <= maxQ; q++) {
+    const qb = q === reqQ ? reqBook : entry?.ordersByQuality?.[q];
+    if (!qb || qb.asks.length === 0) continue;
+    for (const ask of qb.asks) {
+      if (ask.qty <= 0) continue;
+      candidates.push({ book: qb, q, ask });
+    }
+  }
+  candidates.sort((a, b) => compareBookAsksOldestFirst(a.ask, b.ask));
+
+  let rem = count;
+  let filledQty = 0;
+  let totalCost = 0;
+  const filledByQ = new Map<number, { qty: number; cost: number }>();
+
+  if (candidates.length > 0) {
+    for (const cand of candidates) {
+      if (rem <= 0) break;
+      const askPrice = Math.max(0.01, cand.ask.price);
+      if (s.cash < askPrice) break;
+      const maxAfford = Math.floor(s.cash / askPrice);
+      const take = Math.min(cand.ask.qty, rem, maxAfford);
+      if (take <= 0) break;
+      const sliceCost = round2(take * askPrice);
+      deductCash(s, sliceCost);
+      addInventory(s, itemId, cand.q, take, askPrice);
+      cand.ask.qty -= take;
+      rem -= take;
+      filledQty += take;
+      totalCost = round2(totalCost + sliceCost);
+      const prev = filledByQ.get(cand.q) ?? { qty: 0, cost: 0 };
+      filledByQ.set(cand.q, { qty: prev.qty + take, cost: round2(prev.cost + sliceCost) });
+    }
+  } else {
+    // Fallback if book had zero asks at purchase time: buy at current spot price
+    const unitPrice = getSpotPrice(s, itemId, reqQ);
+    const estCost = round2(unitPrice * count);
+    if (!hasEnoughCash(s, estCost)) {
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Need $${estCost.toLocaleString()} for market purchase.`, 'bad');
+      return false;
+    }
+    deductCash(s, estCost);
+    addInventory(s, itemId, reqQ, count, unitPrice);
+    filledQty = count;
+    totalCost = estCost;
+    filledByQ.set(reqQ, { qty: count, cost: estCost });
+  }
+
+  if (filledQty <= 0) {
+    const minAskPrice = candidates[0]?.ask.price ?? getSpotPrice(s, itemId, reqQ);
     cb?.onSfx?.('error');
-    cb?.onToast?.(`Need $${totalCost.toLocaleString()} for market purchase.`, 'bad');
+    cb?.onToast?.(`Need at least $${minAskPrice.toFixed(2)} for 1 ${RESOURCES[itemId].name}.`, 'bad');
     return false;
   }
-  deductCash(s, totalCost);
-  // BUG-10: Inventory acquisition is an asset transfer, not an immediate expense (COGS recognized on sale)
-  addInventory(s, itemId, quality, count, unitPrice);
 
-  const entry = s.market[itemId];
   if (entry) {
-    entry.volume24h += count;
-    // ECON-02: Deduct bought units from persistent order-book asks
-    let rem = count;
-    for (const ask of entry.asks) {
-      if (rem <= 0) break;
-      const take = Math.min(ask.qty, rem);
-      ask.qty -= take;
-      rem -= take;
+    entry.volume24h += filledQty;
+    for (let q = reqQ; q <= maxQ; q++) {
+      const qb = q === reqQ ? reqBook : entry.ordersByQuality?.[q];
+      if (!qb) continue;
+      qb.asks = qb.asks.filter((a) => a.qty > 0);
+      qb.asks.sort(compareBookAsksOldestFirst);
+      if (q === 0) {
+        entry.asks = qb.asks.map((a) => ({ ...a }));
+      }
     }
-    entry.asks = entry.asks.filter((a) => a.qty > 0);
     if (entry.asks.length === 0) {
       const fresh = buildOrderBook(
         entry.price,
@@ -2785,48 +2939,49 @@ export function marketBuy(
       );
       entry.asks = fresh.asks;
     }
-    const qBook = getQualityOrderBook(s, itemId, quality);
-    let qRem = count;
-    for (const ask of qBook.asks) {
-      if (qRem <= 0) break;
-      const take = Math.min(ask.qty, qRem);
-      ask.qty -= take;
-      qRem -= take;
-    }
-    qBook.asks = qBook.asks.filter((a) => a.qty > 0);
-    if (qBook.asks.length === 0) {
+    if (reqBook.asks.length === 0) {
       const freshQ = buildOrderBook(
-        qBook.lastPrice,
-        Math.max(8, Math.round(500 / Math.sqrt(Math.max(0.25, RESOURCES[itemId].basePrice)) / (1 + quality * 0.35)))
+        reqBook.lastPrice,
+        Math.max(8, Math.round(500 / Math.sqrt(Math.max(0.25, RESOURCES[itemId].basePrice)) / (1 + reqQ * 0.35)))
       );
-      qBook.asks = freshQ.asks.map((a) => ({ ...a, quality }));
+      reqBook.asks = freshQ.asks.map((a) => ({ ...a, quality: reqQ }));
+      if (reqQ === 0) {
+        entry.asks = reqBook.asks.map((a) => ({ ...a }));
+      }
     }
     // ECON-02: Value-scaled price impact instead of raw unit count
     const liquidityUsd = Math.max(25000, RESOURCES[itemId].basePrice * 18000);
     const impact = Math.min(0.03, totalCost / liquidityUsd);
-    if (quality === 0) {
+    if (reqQ === 0) {
       entry.price = round2(Math.min(RESOURCES[itemId].basePrice * 1.65, entry.price * (1 + impact)));
-      qBook.lastPrice = entry.price;
+      reqBook.lastPrice = entry.price;
     } else {
-      const baseQ = getSpotPrice(s, itemId, 0) * (1 + Math.log1p(quality * 0.45) * 0.22 + quality * 0.03);
-      qBook.lastPrice = round2(Math.min(baseQ * 1.45, qBook.lastPrice * (1 + impact * 1.25)));
+      const baseQ = getSpotPrice(s, itemId, 0) * (1 + Math.log1p(reqQ * 0.45) * 0.22 + reqQ * 0.03);
+      reqBook.lastPrice = round2(Math.min(baseQ * 1.45, reqBook.lastPrice * (1 + impact * 1.25)));
     }
   }
 
-  recordTransaction(s, 'trade', `Bought ${count} ${RESOURCES[itemId].name} Q${quality}`, -totalCost, itemId, count, {
-    quality,
-    unitPrice,
+  const avgPrice = round2(totalCost / Math.max(1, filledQty));
+  const qLabel = supportsQ ? ` Q${reqQ}+` : '';
+  recordTransaction(s, 'trade', `Bought ${filledQty} ${RESOURCES[itemId].name}${qLabel}`, -totalCost, itemId, filledQty, {
+    quality: reqQ,
+    unitPrice: avgPrice,
   });
   recordPlayerExchangeImpact(s, {
     action: 'buy',
     itemId,
-    quality,
-    qty: count,
-    price: unitPrice,
-    reason: `Player bought ${count} ${RESOURCES[itemId].name} Q${quality} @ $${unitPrice.toFixed(2)}`,
+    quality: reqQ,
+    qty: filledQty,
+    price: avgPrice,
+    reason: `Player bought ${filledQty} ${RESOURCES[itemId].name}${qLabel} @ avg $${avgPrice.toFixed(2)}${rem > 0 ? ` (${rem} unfilled)` : ''}`,
   });
   cb?.onSfx?.('cash');
-  cb?.onToast?.(`Bought ${count} ${RESOURCES[itemId].name} (Q${quality}) for $${totalCost.toLocaleString()} (0% buyer fee).`, 'good');
+  cb?.onToast?.(
+    rem > 0
+      ? `Bought ${filledQty}/${count} ${RESOURCES[itemId].name}${qLabel} for $${totalCost.toLocaleString()} (${rem} unfilled — low cash or asks depleted).`
+      : `Bought ${filledQty} ${RESOURCES[itemId].name}${qLabel} for $${totalCost.toLocaleString()} (0% buyer fee).`,
+    'good'
+  );
   checkOnboarding(s, 'tradedSpot', cb);
   checkAchievements(s, cb);
   return true;
@@ -2840,6 +2995,7 @@ export function marketSell(
   customPrice?: number,
   cb?: SimCallbacks
 ): boolean {
+  quality = sanitizeItemQuality(itemId, quality);
   const count = Math.max(1, Math.floor(qty));
   if (NON_EXCHANGEABLE_ITEMS.has(itemId)) {
     cb?.onSfx?.('error');
@@ -2890,7 +3046,7 @@ export function marketSell(
   let filledQty = 0;
   let filledGross = 0;
   if (qBook.bids.length > 0) {
-    qBook.bids.sort((a, b) => b.price - a.price);
+    qBook.bids.sort(compareBookBidsOldestFirst);
     for (let i = 0; i < qBook.bids.length && filledQty < count; ) {
       const bid = qBook.bids[i];
       if (bid.price < unitPrice) break;
@@ -2940,9 +3096,15 @@ export function marketSell(
       s.exchangeOrders.unshift(order);
       s.accounting.marketFees = round2(s.accounting.marketFees + remFee);
       deductCash(s, remFee);
-      qBook.asks.unshift({ price: unitPrice, qty: remQty, seller: s.companyName, quality });
-      qBook.asks.sort((a, b) => a.price - b.price);
-      if (qBook.asks.length > 10) qBook.asks.length = 10;
+      qBook.asks.push({
+        price: unitPrice,
+        qty: remQty,
+        seller: s.companyName,
+        quality,
+        createdTotalHours: s.totalHours,
+        seq: s.nextOrderSeq,
+      });
+      qBook.asks.sort(compareBookAsksOldestFirst);
       if (filledQty === 0) {
         recordPlayerExchangeImpact(s, {
           action: 'sell',
@@ -3038,6 +3200,7 @@ export function placeExchangeBuyOrder(
   unitPrice: number,
   cb?: SimCallbacks
 ): boolean {
+  quality = sanitizeItemQuality(itemId, quality);
   if (s.playerLevel < BUY_ORDER_UNLOCK_LEVEL) {
     cb?.onSfx?.('error');
     cb?.onToast?.(`Limit Buy Orders unlock at Company Level ${BUY_ORDER_UNLOCK_LEVEL}.`, 'warn');
@@ -3708,6 +3871,7 @@ export function sendOutgoingContract(
   unitPrice: number,
   cb?: SimCallbacks
 ): boolean {
+  quality = sanitizeItemQuality(itemId, quality);
   // D-55: Enforce CONTRACT_UNLOCK_LEVEL (Lv.5) on outgoing contracts
   if (s.playerLevel < CONTRACT_UNLOCK_LEVEL && !s.devMode) {
     cb?.onSfx?.('error');
@@ -3826,6 +3990,11 @@ export function rollPatents(
   units: number,
   cb?: SimCallbacks
 ): boolean {
+  if (!itemSupportsQuality(itemId)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`${RESOURCES[itemId]?.name ?? itemId} has no quality tiers and cannot be researched.`, 'info');
+    return false;
+  }
   // D-03: Enforce Level 10 unlock gate on Research & Patents
   if (s.playerLevel < RESEARCH_UNLOCK_LEVEL && !s.devMode) {
     cb?.onSfx?.('error');
@@ -3888,6 +4057,11 @@ export function startQualityResearch(
   itemId: ResourceId,
   cb?: SimCallbacks
 ): boolean {
+  if (!itemSupportsQuality(itemId)) {
+    cb?.onSfx?.('error');
+    cb?.onToast?.(`${RESOURCES[itemId]?.name ?? itemId} has no quality tiers and cannot be researched.`, 'info');
+    return false;
+  }
   // D-03: Enforce Level 10 unlock gate on Research & Patents
   if (s.playerLevel < RESEARCH_UNLOCK_LEVEL && !s.devMode) {
     cb?.onSfx?.('error');
@@ -4066,6 +4240,10 @@ function tickMarketHour(s: GameState): void {
       for (const qKey of Object.keys(entry.ordersByQuality)) {
         const q = Number(qKey);
         if (!Number.isInteger(q) || q <= 0) continue;
+        if (!itemSupportsQuality(r.id)) {
+          delete entry.ordersByQuality[q];
+          continue;
+        }
         const qb = entry.ordersByQuality[q];
         const anchor = round2(entry.price * (1 + Math.log1p(q * 0.45) * 0.22 + q * 0.03));
         const rev = (anchor - qb.lastPrice) * 0.12;
@@ -5928,11 +6106,14 @@ export function getWikiItemDetails(s: GameState, itemId: ResourceId) {
   }
 
   const reqResearchItemId = getRequiredResearchItem(itemId);
-  const ownedPatents = s.patents[itemId] ?? 0;
-  const unlockedQ = s.qualityUnlocks[itemId] ?? 0;
+  const supportsQ = itemSupportsQuality(itemId);
+  const ownedPatents = supportsQ ? (s.patents[itemId] ?? 0) : 0;
+  const unlockedQ = supportsQ ? (s.qualityUnlocks[itemId] ?? 0) : 0;
   let cumulativeNext = 0;
-  for (let q = 1; q <= Math.min(12, unlockedQ + 1); q++) {
-    cumulativeNext += PATENTS_PER_QUALITY[q] ?? 10000;
+  if (supportsQ) {
+    for (let q = 1; q <= Math.min(12, unlockedQ + 1); q++) {
+      cumulativeNext += PATENTS_PER_QUALITY[q] ?? 10000;
+    }
   }
 
   const activeMod = s.activeModifiers.find((m) => m.itemId === itemId) ?? null;
@@ -5983,7 +6164,7 @@ export function computeWikiProfitPerHour(
   const b = details.producerBuilding;
   const r = details.producerRecipe;
   const lv = Math.max(1, level);
-  const q = Math.max(0, Math.min(12, quality));
+  const q = sanitizeItemQuality(itemId, quality);
   const reqInQ = Math.max(0, q - 1);
 
   const l1Uph = r.l1UnitsPerHour ?? (r.outputQty / Math.max(0.1, r.hoursPerBatch));
@@ -7267,6 +7448,7 @@ export function createStandingOrder(
   if (!Array.isArray(s.standingOrders)) s.standingOrders = [];
   const next: StandingOrder = {
     ...order,
+    quality: sanitizeItemQuality(order.itemId, order.quality),
     id: `STD-${s.nextContractSeq++}`,
     createdDay: s.day,
     lastExecutedDay: 0,

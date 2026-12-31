@@ -1,11 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createInitialState, marketSell } from './engine';
 import {
+  addInventory,
+  createInitialState,
+  getLotQty,
+  getQualityOrderBook,
+  getSpotPrice,
+  hydrateState,
+  marketBuy,
+  marketSell,
+  rollPatents,
+  startQualityResearch,
+} from './engine';
+import { itemSupportsQuality, sanitizeItemQuality } from '../data/catalog';
+import { createExchangeLabState, renderExchangeLabTab } from '../ui/exchangeLab';
+import { createDefaultSimulatorState, renderSimulatorTab } from '../ui/simulator';
+import {
+  bookKey,
+  clearCompanyEventLog,
   clearLiveExchangeLog,
+  compareAsksOldestFirst,
+  compareBidsOldestFirst,
   getCombinedOrderBookWithPlayer,
+  getCompanyEventLog,
   getCompanyOpenOrders,
   getLiveExchangeState,
+  LIVE_COMPANY_EVENT_LOG_MAX,
   LIVE_EXCHANGE_LOG_MAX,
   resetLiveExchangeState,
   runAll200CompaniesNow,
@@ -18,6 +38,7 @@ import {
   runRetailConsumerDrain,
   simulateDemandSpike,
   simulateSupplyDump,
+  sortAsksPriority,
   stepLiveExchangeHours,
   tickLiveExchangeHour,
 } from './liveExchange';
@@ -175,6 +196,7 @@ test('5. Supply Dump drops spot price, Demand Spike raises spot price, Retail Dr
   assert.equal(spikeRes.ok, true);
   assert.ok(bookBefore.spot > spotAfterDump, `Demand spike should raise spot (${spotAfterDump} -> ${bookBefore.spot})`);
   assert.ok(bookBefore.lastHourPressure > 0, `Demand spike pressure should be positive (${bookBefore.lastHourPressure})`);
+  assert.equal(bookBefore.bids.length, 0, 'Ask-only book must never create priced bids on demand spike');
 
   const retailRes = runRetailConsumerDrain(s);
   assert.equal(retailRes.ok, true);
@@ -203,3 +225,760 @@ test('5. Supply Dump drops spot price, Demand Spike raises spot price, Retail Dr
   assert.equal(getLiveExchangeState(s).liveExchangeLog.length, 0);
   assert.ok(lex !== getLiveExchangeState(s), 'Reset should allocate fresh LiveExchangeState');
 });
+
+test('6. Same-price asks/bids prioritize oldest order first (FIFO) and seeded books keep full >3 lists', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+
+  // Verify seeded books retain more than 3 asks and keep ZERO priced bids (ask-only order book)
+  const maxAsksAcrossBooks = Math.max(...Object.values(lex.books).map((b) => b.asks.length));
+  const maxBidsAcrossBooks = Math.max(...Object.values(lex.books).map((b) => b.bids.length));
+  assert.ok(maxAsksAcrossBooks > 3, `Expected >3 seeded asks in active books, got ${maxAsksAcrossBooks}`);
+  assert.equal(maxBidsAcrossBooks, 0, `Ask-only exchange must seed 0 priced bids, got ${maxBidsAcrossBooks}`);
+
+  // Verify compareAsksOldestFirst & compareBidsOldestFirst put older createdSimHour (then lower seq) first on equal price
+  const book = getCombinedOrderBookWithPlayer(s, 'power', 0).book;
+  book.asks = [
+    {
+      id: 'LX-102',
+      side: 'ask',
+      ownerId: '2',
+      ownerName: 'Newer Ask',
+      itemId: 'power',
+      quality: 0,
+      qty: 100,
+      unitPrice: 0.50,
+      feePaid: 2,
+      createdSimHour: 20,
+      feeRefundableAtSimHour: 68,
+      expiresAtSimHour: 188,
+    },
+    {
+      id: 'LX-100',
+      side: 'ask',
+      ownerId: '0',
+      ownerName: 'Oldest Ask',
+      itemId: 'power',
+      quality: 0,
+      qty: 100,
+      unitPrice: 0.50,
+      feePaid: 2,
+      createdSimHour: 10,
+      feeRefundableAtSimHour: 58,
+      expiresAtSimHour: 178,
+    },
+    {
+      id: 'LX-101',
+      side: 'ask',
+      ownerId: '1',
+      ownerName: 'Middle Ask',
+      itemId: 'power',
+      quality: 0,
+      qty: 100,
+      unitPrice: 0.50,
+      feePaid: 2,
+      createdSimHour: 10,
+      feeRefundableAtSimHour: 58,
+      expiresAtSimHour: 178,
+    },
+  ];
+  book.bids = [
+    {
+      id: 'LX-202',
+      side: 'bid',
+      ownerId: '5',
+      ownerName: 'Newer Bid',
+      itemId: 'power',
+      quality: 0,
+      qty: 100,
+      unitPrice: 0.45,
+      feePaid: 0,
+      createdSimHour: 25,
+      feeRefundableAtSimHour: 73,
+      expiresAtSimHour: 193,
+    },
+    {
+      id: 'LX-200',
+      side: 'bid',
+      ownerId: '3',
+      ownerName: 'Oldest Bid',
+      itemId: 'power',
+      quality: 0,
+      qty: 100,
+      unitPrice: 0.45,
+      feePaid: 0,
+      createdSimHour: 12,
+      feeRefundableAtSimHour: 60,
+      expiresAtSimHour: 180,
+    },
+  ];
+
+  const sortedAsks = [...book.asks].sort(compareAsksOldestFirst);
+  assert.deepEqual(
+    sortedAsks.map((a) => a.id),
+    ['LX-100', 'LX-101', 'LX-102'],
+    'Same-price asks must sort oldest createdSimHour and lowest seq first'
+  );
+  const sortedBids = [...book.bids].sort(compareBidsOldestFirst);
+  assert.deepEqual(
+    sortedBids.map((b) => b.id),
+    ['LX-200', 'LX-202'],
+    'Same-price bids must sort oldest createdSimHour first'
+  );
+
+  // Demand spike at 120 qty must consume LX-100 (100) completely and take 20 from LX-101, leaving LX-102 untouched
+  simulateDemandSpike(s, 'power', 0, 120);
+  const remainingAskIds = book.asks.map((a) => ({ id: a.id, qty: a.qty }));
+  assert.equal(remainingAskIds.some((a) => a.id === 'LX-100'), false, 'Oldest ask LX-100 must fill first');
+  assert.equal(remainingAskIds.find((a) => a.id === 'LX-101')?.qty, 80, 'Second-oldest ask LX-101 must fill next');
+  assert.equal(remainingAskIds.find((a) => a.id === 'LX-102')?.qty, 100, 'Newest ask LX-102 must remain untouched');
+
+  // Engine.ts marketBuy / marketSell FIFO check + no 10-ask cap
+  s.cash = 100000;
+  s.inventory.push({ itemId: 'steel', quality: 0, qty: 200, avgCost: 10 });
+  s.inventory.push({ itemId: 'transport', quality: 0, qty: 500, avgCost: 0.37 });
+  s.market.steel.ordersByQuality = {};
+  const qBook = getQualityOrderBook(s, 'steel', 0);
+  qBook.bids = [];
+  qBook.asks = [
+    { price: 25, qty: 10, seller: 'Newer Seller', createdTotalHours: 50, seq: 2 },
+    { price: 25, qty: 10, seller: 'Oldest Seller', createdTotalHours: 10, seq: 1 },
+  ];
+  s.market.steel.asks = [
+    { price: 25, qty: 10, seller: 'Newer Seller', createdTotalHours: 50, seq: 2 },
+    { price: 25, qty: 10, seller: 'Oldest Seller', createdTotalHours: 10, seq: 1 },
+  ];
+  const bought = marketBuy(s, 'steel', 0, 10);
+  assert.equal(bought, true);
+  assert.equal(qBook.asks.length, 1);
+  assert.equal(qBook.asks[0].seller, 'Newer Seller', 'marketBuy must fill Oldest Seller before Newer Seller');
+
+  // marketSell should fill oldest same-price bid first
+  qBook.bids = [
+    { price: 40, qty: 5, seller: 'Newer Buyer', createdTotalHours: 60, seq: 2 },
+    { price: 40, qty: 5, seller: 'Oldest Buyer', createdTotalHours: 15, seq: 1 },
+  ];
+  const soldBidFill = marketSell(s, 'steel', 0, 5, 40);
+  assert.equal(soldBidFill, true);
+  assert.equal(qBook.bids.length, 1);
+  assert.equal(qBook.bids[0].seller, 'Newer Buyer', 'marketSell must fill Oldest Buyer bid before Newer Buyer bid');
+
+  // Ensure marketSell appends after existing same-price asks and keeps >10 asks
+  qBook.bids = [];
+  qBook.asks = Array.from({ length: 12 }, (_, idx) => ({
+    price: 30 + idx,
+    qty: 5,
+    seller: `Seed ${idx}`,
+    createdTotalHours: idx,
+    seq: idx + 1,
+  }));
+  s.totalHours = 999;
+  const soldExtra = marketSell(s, 'steel', 0, 5, 30);
+  assert.equal(soldExtra, true);
+  assert.equal(qBook.asks.length, 13, 'qBook.asks must not be truncated at 10');
+  const price30Asks = qBook.asks.filter((a) => a.price === 30);
+  assert.equal(price30Asks.length, 2);
+  assert.equal(price30Asks[0].seller, 'Seed 0', 'Older Seed 0 ask must precede newer player ask at $30');
+  assert.equal(price30Asks[1].seller, s.companyName);
+});
+
+test('6. Transport has no quality tiers anywhere in engine, hydration, R&D, or liveExchange', () => {
+  assert.equal(itemSupportsQuality('transport'), false);
+  assert.equal(sanitizeItemQuality('transport', 7), 0);
+  assert.equal(itemSupportsQuality('steel'), true);
+  assert.equal(sanitizeItemQuality('steel', 7), 7);
+  assert.equal(bookKey('transport', 5), 'transport:Q0');
+
+  const s = createInitialState();
+  s.playerLevel = 20;
+  s.cash = 500_000;
+  const baseTr = getLotQty(s, 'transport', 0);
+  addInventory(s, 'transport', 4, 100, 0.5);
+  assert.equal(getLotQty(s, 'transport', 0), baseTr + 100, 'addInventory must store transport at quality 0');
+  assert.equal(getLotQty(s, 'transport', 4), baseTr + 100, 'getLotQty must sanitize transport quality lookups to 0');
+  assert.equal(getSpotPrice(s, 'transport', 0), getSpotPrice(s, 'transport', 9), 'transport spot price must ignore quality');
+  assert.equal(rollPatents(s, 'transport', 1), false, 'rollPatents must reject transport');
+  assert.equal(startQualityResearch(s, 'transport'), false, 'startQualityResearch must reject transport');
+
+  // Legacy save hydration collapses Q>0 transport lots and removes unlocks/patents/ordersByQuality
+  const raw = structuredClone(s);
+  raw.inventory = [
+    { itemId: 'transport', quality: 0, qty: 20, avgCost: 0.4 },
+    { itemId: 'transport', quality: 3, qty: 30, avgCost: 0.6 },
+  ];
+  raw.qualityUnlocks.transport = 5;
+  raw.patents.transport = 25;
+  raw.market.transport.ordersByQuality = {
+    0: { bids: [], asks: [], lastPrice: 0.37 },
+    3: { bids: [], asks: [], lastPrice: 0.99 },
+  };
+  raw.selectedMarketItem = 'transport';
+  raw.selectedMarketQuality = 6;
+  const hydrated = hydrateState(raw);
+  const trLots = hydrated.inventory.filter((l) => l.itemId === 'transport');
+  assert.equal(trLots.length, 1);
+  assert.equal(trLots[0].quality, 0);
+  assert.equal(trLots[0].qty, 50);
+  assert.equal(hydrated.qualityUnlocks.transport, 0);
+  assert.equal(hydrated.patents.transport, undefined);
+  assert.equal(hydrated.market.transport.ordersByQuality?.[3], undefined);
+  assert.equal(hydrated.selectedMarketQuality, 0);
+
+  // LiveExchange must never seed transport:Q1..Q12 books
+  const lex = getLiveExchangeState(hydrated);
+  const badTrBooks = Object.keys(lex.books).filter(
+    (k) => k.startsWith('transport:Q') && k !== 'transport:Q0'
+  );
+  assert.deepEqual(badTrBooks, [], 'liveExchange must not seed Q>0 books for transport');
+});
+
+test('7. Experimental tab and Simulator render searchable icon item pickers and hide Q controls for transport', () => {
+  const s = createInitialState();
+  const ui = createExchangeLabState();
+  ui.selectedItemId = 'transport';
+  ui.selectedQuality = 8;
+
+  const labHtml = renderExchangeLabTab(s, ui);
+  assert.ok(labHtml.includes('data-action="item-picker-toggle"'), 'Exchange Lab must use searchable item picker');
+  assert.ok(labHtml.includes('data-picker-id="exlab-item"'), 'Exchange Lab commodity picker ID missing');
+  assert.ok(labHtml.includes('class="item-img"'), 'Item picker must render real item artwork icon');
+  assert.ok(labHtml.includes('No Quality (Standard)'), 'Transport quality selector must be replaced with No Quality pill');
+  assert.ok(labHtml.includes('display:none;'), 'Multi-quality chart toggles must be hidden for transport');
+  assert.ok(!labHtml.includes('Transport Q0'), 'Transport labels must not display Q0');
+  assert.ok(!labHtml.includes('Transport Q8'), 'Transport labels must not display Q8');
+
+  assert.ok(labHtml.includes('Waiting Demand (Unpriced'), 'Exchange Lab must show Waiting Demand (Unpriced) panel');
+  assert.ok(labHtml.includes('Lowest price first · Oldest wins ties · 4% seller fee · 48h refund'), 'Exchange Lab Asks subtitle must document FIFO and fee rules');
+  assert.ok(labHtml.includes('Seq / Created'), 'Exchange Lab Asks table must show sequence/created column');
+
+  const simUi = createDefaultSimulatorState(s);
+  simUi.activeModule = 'chain';
+  simUi.chainProductId = 'transport';
+  simUi.chainQuality = 5;
+  const simChainHtml = renderSimulatorTab(s, simUi);
+  assert.ok(simChainHtml.includes('data-picker-id="sim-chain-product"'));
+  assert.ok(simChainHtml.includes('Standard (No Q)'));
+
+  simUi.activeModule = 'research';
+  simUi.resItemId = 'transport';
+  const simResHtml = renderSimulatorTab(s, simUi);
+  assert.ok(simResHtml.includes('data-picker-id="sim-research-item"'));
+  assert.ok(!simResHtml.includes('data-picker-value="transport"'), 'SIM-06 must exclude transport from research item picker');
+});
+
+test('8. Same unitPrice asks always fill older ask first (different createdSimHour and same-hour seq)', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const book = getCombinedOrderBookWithPlayer(s, 'power', 0).book;
+
+  // Test sortAsksPriority directly with price epsilon (< 0.0001), createdSimHour, and createdSeq / id fallback
+  const aNewerHour = {
+    id: 'LX-10',
+    side: 'ask' as const,
+    ownerId: '2',
+    ownerName: 'Newer Hour',
+    itemId: 'power' as const,
+    quality: 0,
+    qty: 50,
+    unitPrice: 1.0,
+    feePaid: 2,
+    createdSimHour: 15,
+    createdSeq: 10,
+    feeRefundableAtSimHour: 63,
+    expiresAtSimHour: 183,
+  };
+  const bOlderHourHighSeq = {
+    id: 'LX-50',
+    side: 'ask' as const,
+    ownerId: '0',
+    ownerName: 'Older Hour',
+    itemId: 'power' as const,
+    quality: 0,
+    qty: 50,
+    unitPrice: 1.00004, // within 0.0001 epsilon -> treated as tie
+    feePaid: 2,
+    createdSimHour: 10,
+    createdSeq: 50,
+    feeRefundableAtSimHour: 58,
+    expiresAtSimHour: 178,
+  };
+  const cOlderHourLowSeq = {
+    id: 'LX-12',
+    side: 'ask' as const,
+    ownerId: '1',
+    ownerName: 'Older Hour Low Seq',
+    itemId: 'power' as const,
+    quality: 0,
+    qty: 50,
+    unitPrice: 1.0,
+    feePaid: 2,
+    createdSimHour: 10,
+    createdSeq: 12,
+    feeRefundableAtSimHour: 58,
+    expiresAtSimHour: 178,
+  };
+  const dSameHourHigherSeq = {
+    id: 'LX-13',
+    side: 'ask' as const,
+    ownerId: '3',
+    ownerName: 'Same Hour Higher Seq',
+    itemId: 'power' as const,
+    quality: 0,
+    qty: 50,
+    unitPrice: 1.0,
+    feePaid: 2,
+    createdSimHour: 10,
+    createdSeq: 13,
+    feeRefundableAtSimHour: 58,
+    expiresAtSimHour: 178,
+  };
+  const eCheaper = {
+    id: 'LX-999',
+    side: 'ask' as const,
+    ownerId: '4',
+    ownerName: 'Cheaper Newer',
+    itemId: 'power' as const,
+    quality: 0,
+    qty: 50,
+    unitPrice: 0.99,
+    feePaid: 2,
+    createdSimHour: 99,
+    createdSeq: 999,
+    feeRefundableAtSimHour: 147,
+    expiresAtSimHour: 267,
+  };
+
+  const sorted = [aNewerHour, bOlderHourHighSeq, dSameHourHigherSeq, cOlderHourLowSeq, eCheaper].sort(sortAsksPriority);
+  assert.deepEqual(
+    sorted.map((o) => o.id),
+    ['LX-999', 'LX-12', 'LX-13', 'LX-50', 'LX-10'],
+    'sortAsksPriority must order lowest price first, then oldest createdSimHour, then lowest seq'
+  );
+
+  // Real execution check: same unitPrice with same createdSimHour (LX-12 vs LX-13) fills LX-12 first
+  book.asks = [dSameHourHigherSeq, cOlderHourLowSeq, aNewerHour];
+  book.bids = [];
+  lex.simHour = 20;
+  simulateDemandSpike(s, 'power', 0, 75);
+  assert.equal(book.asks.some((o) => o.id === 'LX-12'), false, 'Lower sequence LX-12 at same hour & price must fill completely first');
+  assert.equal(book.asks.find((o) => o.id === 'LX-13')?.qty, 25, 'Higher sequence LX-13 must fill remaining 25 units');
+  assert.equal(book.asks.find((o) => o.id === 'LX-10')?.qty, 50, 'Newer hour LX-10 must remain untouched');
+  assert.equal(book.bids.length, 0);
+});
+
+test('9. Unpriced buyer (itemId, minQuality, qty) fills lowest-priced eligible ask first and leaves zero priced bids', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+
+  const buyer = lex.companies.find((c) =>
+    c.itemFlows.some((f) => (f.status === 'deficit' || f.status === 'retail_buy') && itemSupportsQuality(f.itemId))
+  )!;
+  assert.ok(buyer);
+  const flow = buyer.itemFlows.find((f) => (f.status === 'deficit' || f.status === 'retail_buy') && itemSupportsQuality(f.itemId))!;
+  const seller = lex.companies.find((c) => c.id !== buyer.id)!;
+
+  // Ensure buyer has ONLY this deficit flow so test is deterministic
+  const origFlows = buyer.itemFlows;
+  const minQ = 2;
+  buyer.itemFlows = [
+    {
+      ...flow,
+      quality: minQ,
+      acceptsHigherQuality: true,
+      consumedPerDay: 240,
+      producedPerDay: 0,
+      netPerDay: -240,
+    },
+  ];
+  for (let q = 0; q <= 12; q++) {
+    delete buyer.stock[`${flow.itemId}:Q${q}`];
+  }
+  // Clear all asks/bids/waitingDemand for this item across Q0..12
+  for (let q = 0; q <= 12; q++) {
+    const b = getCombinedOrderBookWithPlayer(s, flow.itemId, q).book;
+    b.asks = [];
+    b.bids = [];
+    b.waitingDemand = [];
+    b.hourDemand = 0;
+  }
+
+  const q1Book = lex.books[`${flow.itemId}:Q1`];
+  const q2Book = lex.books[`${flow.itemId}:Q2`];
+  const q4Book = lex.books[`${flow.itemId}:Q4`];
+  const targetNeed = Math.max(1, Math.round((240 / 24) * buyer.personality.restockThresholdHours));
+
+  // Ineligible ask below minQuality (Q1 at $1)
+  q1Book.asks.push({
+    id: 'LX-LOWQ',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: flow.itemId,
+    quality: 1,
+    qty: 1000,
+    unitPrice: 1,
+    feePaid: 1,
+    createdSimHour: 1,
+    createdSeq: 1,
+    feeRefundableAtSimHour: 49,
+    expiresAtSimHour: 169,
+  });
+  // Own ask at Q2 ($2) must be skipped (cannot self-trade)
+  q2Book.asks.push({
+    id: 'LX-SELF',
+    side: 'ask',
+    ownerId: buyer.id,
+    ownerName: buyer.name,
+    itemId: flow.itemId,
+    quality: 2,
+    qty: 1000,
+    unitPrice: 2,
+    feePaid: 1,
+    createdSimHour: 1,
+    createdSeq: 2,
+    feeRefundableAtSimHour: 49,
+    expiresAtSimHour: 169,
+  });
+  // Eligible higher-Q ask priced slightly higher ($12 at Q4) — must NOT beat cheaper $10 Q2 under strict lowest-price-first
+  q4Book.asks.push({
+    id: 'LX-HIQ-PRICIER',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: flow.itemId,
+    quality: 4,
+    qty: 500,
+    unitPrice: 12,
+    feePaid: 1,
+    createdSimHour: 2,
+    createdSeq: 3,
+    feeRefundableAtSimHour: 50,
+    expiresAtSimHour: 170,
+  });
+  // Eligible cheapest ask ($10 at Q2, qty = 20)
+  q2Book.asks.push({
+    id: 'LX-CHEAPEST-Q2',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: flow.itemId,
+    quality: 2,
+    qty: 20,
+    unitPrice: 10,
+    feePaid: 1,
+    createdSimHour: 5,
+    createdSeq: 4,
+    feeRefundableAtSimHour: 53,
+    expiresAtSimHour: 173,
+  });
+
+  // Give buyer cash for all 20u @ $10 ($200) + only 3u @ $12 ($36 -> give $240 total -> buys 20 + 3 = 23)
+  buyer.cash = 240;
+  const buyRes = runCompanyTryBuyDeficit(s, buyer.id);
+  assert.equal(buyRes.ok, true);
+  assert.equal(q1Book.asks[0].qty, 1000, 'Must skip asks below minQuality');
+  assert.equal(q2Book.asks.find((a) => a.id === 'LX-SELF')?.qty, 1000, 'Must skip own ask');
+  assert.equal(q2Book.asks.some((a) => a.id === 'LX-CHEAPEST-Q2'), false, 'Cheapest eligible ask Q2 ($10) must fill first');
+  assert.equal(q4Book.asks.find((a) => a.id === 'LX-HIQ-PRICIER')?.qty, 497, 'Next cheapest ask ($12) must fill whole affordable units (3) then stop');
+  assert.equal(q2Book.bids.length, 0, 'Must leave ZERO priced bid orders on the book');
+  assert.equal(q4Book.bids.length, 0, 'Must leave ZERO priced bid orders on higher-Q books');
+  assert.equal(q2Book.hourDemand, targetNeed, 'Must add target.needQty to hourDemand up front');
+  assert.ok(q2Book.waitingDemand.some((d) => d.ownerId === buyer.id && d.qty === targetNeed - 23), 'Unfilled demand must be tracked in waitingDemand');
+
+  // Empty-book demand check: when all asks are empty, hourDemand still increases and zero bids are created
+  q2Book.asks = [];
+  q4Book.asks = [];
+  q2Book.hourDemand = 0;
+  buyer.cash = 1000;
+  for (let q = 0; q <= 12; q++) delete buyer.stock[`${flow.itemId}:Q${q}`];
+  runCompanyTryBuyDeficit(s, buyer.id);
+  assert.equal(q2Book.hourDemand, targetNeed, 'Empty ask book must still record hourDemand for price discovery');
+  assert.equal(q2Book.bids.length, 0, 'Empty ask book must still leave zero priced bids');
+
+  // Restore original flows
+  buyer.itemFlows = origFlows;
+
+  // Player marketBuy check: itemId, minQuality=2, qty=10 skips Q1, fills lowest price Q3 ($15) before Q2 ($20)
+  s.cash = 10000;
+  s.market.steel.ordersByQuality = {
+    1: { lastPrice: 10, bids: [], asks: [{ price: 5, qty: 20, seller: 'Too Low Q', quality: 1, createdTotalHours: 1, seq: 1 }] },
+    2: { lastPrice: 20, bids: [], asks: [{ price: 20, qty: 20, seller: 'Q2 Seller', quality: 2, createdTotalHours: 1, seq: 2 }] },
+    3: { lastPrice: 25, bids: [], asks: [{ price: 15, qty: 6, seller: 'Q3 Cheaper', quality: 3, createdTotalHours: 5, seq: 3 }] },
+  };
+  const q3Before = getLotQty(s, 'steel', 3);
+  const q2Before = getLotQty(s, 'steel', 2);
+  const q1Before = getLotQty(s, 'steel', 1);
+  assert.equal(marketBuy(s, 'steel', 2, 10), true);
+  assert.equal(getLotQty(s, 'steel', 1), q1Before, 'Player marketBuy must skip asks below minQuality');
+  assert.equal(getLotQty(s, 'steel', 3), q3Before + 6, 'Player marketBuy must fill cheapest eligible ask (Q3 @ $15) first');
+  assert.equal(getLotQty(s, 'steel', 2), q2Before + 4, 'Player marketBuy must fill remaining qty from next cheapest eligible ask (Q2 @ $20)');
+});
+
+test('10. Per-company long event track logs independently, records seller fills, caps at 200, and renders in Company Behavior tab', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+
+  // Advance 24h so global 250-entry log wraps heavily while companies retain their own long event tracks
+  stepLiveExchangeHours(s, 24);
+  const sampleCo = lex.companies.find((c) => c.eventLog.length > 0)!;
+  assert.ok(sampleCo, 'Expected at least one company to have events after 24h');
+  assert.ok(
+    lex.companies.every((c) => c.eventLog.length <= LIVE_COMPANY_EVENT_LOG_MAX),
+    `Every company eventLog must cap at ${LIVE_COMPANY_EVENT_LOG_MAX}`
+  );
+
+  // Seller fill tracking: clearing global log does NOT wipe company eventLog, and fills record for seller too
+  const buyer = lex.companies[0];
+  const seller = lex.companies[1];
+  const book = getCombinedOrderBookWithPlayer(s, 'power', 0).book;
+  const sellLastSeqBefore = seller.eventLog[seller.eventLog.length - 1]?.seq ?? 0;
+  book.asks = [
+    {
+      id: 'LX-TRACK-SELL',
+      side: 'ask',
+      ownerId: seller.id,
+      ownerName: seller.name,
+      itemId: 'power',
+      quality: 0,
+      qty: 10,
+      unitPrice: 1.0,
+      feePaid: 0.4,
+      createdSimHour: lex.simHour,
+      createdSeq: 999999,
+      feeRefundableAtSimHour: lex.simHour + 48,
+      expiresAtSimHour: lex.simHour + 168,
+    },
+  ];
+  buyer.itemFlows = [
+    {
+      itemId: 'power',
+      name: 'Power',
+      quality: 0,
+      producedPerDay: 0,
+      consumedPerDay: 240,
+      netPerDay: -240,
+      coveragePct: 0,
+      status: 'deficit',
+      acceptsHigherQuality: false,
+    },
+  ];
+  for (let q = 0; q <= 12; q++) delete buyer.stock[`power:Q${q}`];
+  buyer.cash = 5000;
+  runCompanyTryBuyDeficit(s, buyer.id);
+  const sellLastSeqAfter = seller.eventLog[seller.eventLog.length - 1]?.seq ?? 0;
+  assert.ok(sellLastSeqAfter > sellLastSeqBefore, 'Seller must receive a new fill event in its own eventLog');
+  assert.ok(
+    seller.eventLog.some((e) => e.type === 'fill' && e.deltaUsd > 0 && e.reason.includes('Sold 10 Power')),
+    'Seller eventLog fill must record positive deltaUsd and sale description'
+  );
+
+  // Global save JSON stays clean
+  assert.equal(JSON.stringify(s).includes('eventLog'), false, 'eventLog must NOT be serialized into GameState save JSON');
+
+  // Render Company Behavior tab and confirm Long Event Track UI appears
+  const ui = createExchangeLabState();
+  ui.activeView = 'company';
+  ui.selectedCompanyId = seller.id;
+  const html = renderExchangeLabTab(s, ui);
+  assert.ok(html.includes('Long Event Track'), 'Company Behavior tab must render Long Event Track header');
+  assert.ok(html.includes('data-exlab="companyEventTypeFilter"'), 'Company Behavior tab must render event type filter');
+  assert.ok(html.includes('data-exlab-input="companyEventSearch"'), 'Company Behavior tab must render item/reason search filter');
+  assert.ok(html.includes('data-action="exlab-co-clear-log"'), 'Company Behavior tab must render Clear Track button');
+  assert.ok(html.includes('data-action="exlab-co-copy-json"'), 'Company Behavior tab must render Copy JSON button');
+  assert.ok(html.includes('Sold 10 Power'), 'Long Event Track table must show seller fill entry');
+
+  // Clear Track only clears selected company
+  const otherLen = getCompanyEventLog(s, buyer.id).length;
+  const cleared = clearCompanyEventLog(s, seller.id);
+  assert.equal(cleared.ok, true);
+  assert.equal(getCompanyEventLog(s, seller.id).length, 0);
+  assert.equal(getCompanyEventLog(s, buyer.id).length, otherLen, 'Clearing one company track must not affect other companies');
+});
+
+test('11. Graph timeframe controls (6h/24h/3d/1w/1m), 720h retention, and Event Trace Stream Seq column', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const ui = createExchangeLabState();
+  ui.activeView = 'book';
+  ui.selectedItemId = 'steel';
+  ui.selectedQuality = 0;
+
+  // Render default 24h Market view and verify all 5 timeframe buttons exist
+  const bookHtml24 = renderExchangeLabTab(s, ui);
+  for (const [hours, label] of [
+    ['6', '6h'],
+    ['24', '24h'],
+    ['72', '3d'],
+    ['168', '1w'],
+    ['720', '1m'],
+  ]) {
+    assert.ok(
+      bookHtml24.includes(`data-action="exlab-chart-range" data-range="${hours}"`),
+      `Market graph must render timeframe button for ${label} (${hours}h)`
+    );
+  }
+  assert.ok(bookHtml24.includes('Last 24h ·'), 'Default SVG chart footer must reflect 24h range');
+
+  // Switch to 1 month (720h) and verify SVG footer reflects 1m
+  ui.chartRangeHours = 720;
+  const bookHtmlMonth = renderExchangeLabTab(s, ui);
+  assert.ok(bookHtmlMonth.includes('Last 1m ·'), 'SVG chart footer must reflect 1m (720h) range');
+
+  // Verify book.history retains beyond 72h (up to 720h)
+  const book = getCombinedOrderBookWithPlayer(s, 'steel', 0).book;
+  book.history = Array.from({ length: 120 }, (_, i) => ({
+    simHour: i,
+    spot: 10 + i * 0.01,
+    pressure: 0,
+    deltaPct: 0,
+    supply: 100,
+    demand: 100,
+    vol: 0,
+    reason: 'test',
+  }));
+  lex.simHour = 120;
+  runPriceDiscoveryTick(s, { logQuiet: true });
+  assert.ok(book.history.length > 72, `Expected history > 72 after price tick, got ${book.history.length}`);
+
+  // Verify Event Trace Stream includes sticky scroll wrapper + Seq column
+  ui.activeView = 'stream';
+  const streamHtml = renderExchangeLabTab(s, ui);
+  assert.ok(streamHtml.includes('data-scroll-id="exlab-stream"'), 'Event Trace Stream must preserve scroll container id');
+  assert.ok(streamHtml.includes('<th>Hour</th><th>Seq</th><th>Type</th>'), 'Event Trace Stream must show Seq column matching company event track');
+
+  // Verify Company Long Event Track keeps the same sticky header structure
+  ui.activeView = 'company';
+  const companyHtml = renderExchangeLabTab(s, ui);
+  assert.ok(companyHtml.includes('data-scroll-id="exlab-co-events"'), 'Company Long Event Track must preserve scroll container id');
+  assert.ok(companyHtml.includes('<th>Hour</th><th>Seq</th><th>Type</th>'), 'Company Long Event Track must show Hour | Seq | Type header');
+});
+
+test('12. Off-batch seller asks fill immediately in global unified market without posting or cancelling out of turn', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const nextHour = lex.simHour + 1;
+  const activeBatchIdx = nextHour % 4;
+
+  // Choose an active-batch buyer with a deficit flow
+  const buyer = lex.companies.find(
+    (co) =>
+      co.numId % 4 === activeBatchIdx &&
+      co.itemFlows.some((f) => f.status === 'deficit' || f.status === 'retail_buy')
+  )!;
+  assert.ok(buyer, 'Expected an active-batch buyer with a deficit flow');
+  const buyFlow = buyer.itemFlows.find((f) => f.status === 'deficit' || f.status === 'retail_buy')!;
+  const reqQ = sanitizeItemQuality(buyFlow.itemId, buyFlow.quality);
+
+  // Ensure buyer urgently needs buyFlow and has cash
+  for (let q = 0; q <= 12; q++) {
+    delete buyer.stock[`${buyFlow.itemId}:Q${q}`];
+  }
+  buyer.cash = 500_000;
+
+  // Choose an off-batch seller (numId % 4 !== activeBatchIdx) with at least one surplus flow
+  const seller = lex.companies.find(
+    (co) => co.numId % 4 !== activeBatchIdx && co.itemFlows.some((f) => f.status === 'surplus')
+  )!;
+  assert.ok(seller, 'Expected an off-batch seller with a surplus flow');
+  const sellSurplusFlow = seller.itemFlows.find((f) => f.status === 'surplus')!;
+
+  // Give seller massive surplus stock so it WOULD post a new ask if it ran out of turn
+  seller.stock[`${sellSurplusFlow.itemId}:Q${sellSurplusFlow.quality}`] = 5000;
+  seller.cash = 10_000;
+
+  // Place a super-cheap open ask from the off-batch seller at the buyer's exact item/minQuality
+  const book = getCombinedOrderBookWithPlayer(s, buyFlow.itemId, reqQ).book;
+  const cheapAskId = `LX-${lex.nextOrderSeq++}`;
+  const cheapUnitPrice = 0.05;
+  const cheapQty = 50;
+  book.asks.push({
+    id: cheapAskId,
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: buyFlow.itemId,
+    quality: reqQ,
+    qty: cheapQty,
+    unitPrice: cheapUnitPrice,
+    feePaid: 0.1,
+    createdSimHour: lex.simHour - 1,
+    createdSeq: 1,
+    feeRefundableAtSimHour: lex.simHour + 47,
+    expiresAtSimHour: lex.simHour + 167,
+  });
+  book.asks.sort(sortAsksPriority);
+
+  // Place a VERY stale overpriced ask from the same off-batch seller on a different high-Q book
+  // so we can confirm the off-batch seller does NOT cancel stale orders out of turn.
+  const staleBook = getCombinedOrderBookWithPlayer(s, 'steel', 12).book;
+  const staleAskId = `LX-${lex.nextOrderSeq++}`;
+  staleBook.asks.push({
+    id: staleAskId,
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'steel',
+    quality: 12,
+    qty: 10,
+    unitPrice: 9999,
+    feePaid: 50,
+    createdSimHour: lex.simHour - 200,
+    createdSeq: 2,
+    feeRefundableAtSimHour: lex.simHour - 152,
+    expiresAtSimHour: lex.simHour - 32,
+  });
+
+  const sellerCashBefore = seller.cash;
+  const sellerMemKey = bookKey(buyFlow.itemId, reqQ);
+  const sellerFillsBefore = seller.memory[sellerMemKey]?.fillsCount ?? 0;
+
+  const tickRes = tickLiveExchangeHour(s);
+  assert.equal(tickRes.ok, true);
+  assert.equal(lex.simHour, nextHour);
+
+  // 1) Off-batch seller's cheap ask was filled immediately
+  const cheapAskAfter = book.asks.find((a) => a.id === cheapAskId);
+  assert.ok(!cheapAskAfter || cheapAskAfter.qty < cheapQty, 'Off-batch seller ask must be filled (or reduced) immediately by active-batch buyer');
+
+  // 2) Off-batch seller received cash immediately and recorded lastFillSimHour + fillsCount
+  assert.ok(seller.cash > sellerCashBefore, `Off-batch seller cash must increase (${sellerCashBefore} -> ${seller.cash})`);
+  const sellerMemAfter = seller.memory[sellerMemKey];
+  assert.ok(sellerMemAfter, 'Off-batch seller memory must be created/updated on fill');
+  assert.equal(sellerMemAfter.lastFillSimHour, nextHour, 'Off-batch seller lastFillSimHour must record fill hour immediately');
+  assert.ok(sellerMemAfter.fillsCount > sellerFillsBefore, 'Off-batch seller fillsCount must increment');
+
+  // 3) Fill event logged to off-batch seller's eventLog and global ring buffer
+  assert.ok(
+    seller.eventLog.some((e) => e.type === 'fill' && e.simHour === nextHour && e.deltaUsd > 0),
+    'Off-batch seller eventLog must record the immediate fill'
+  );
+
+  // 4) Off-batch seller did NOT cancel its stale ask or post any new surplus asks out of turn
+  assert.ok(
+    staleBook.asks.some((a) => a.id === staleAskId),
+    'Off-batch seller must NOT cancel stale asks when numId % 4 !== batchIdx'
+  );
+  assert.equal(
+    lex.liveExchangeLog.some((e) => e.type === 'post_ask' && e.companyId === seller.id && e.simHour === nextHour),
+    false,
+    'Off-batch seller must NOT post new asks when numId % 4 !== batchIdx'
+  );
+  assert.equal(
+    lex.liveExchangeLog.some((e) => e.type === 'cancel_stale' && e.companyId === seller.id && e.simHour === nextHour),
+    false,
+    'Off-batch seller must NOT log cancel_stale when numId % 4 !== batchIdx'
+  );
+
+  // 5) Summary banner clearly reports managing orders & unique/off-batch sellers filled
+  assert.ok(
+    tickRes.summary.includes('managing orders — post/cancel/learn/buy'),
+    `Expected batch management wording in summary, got: ${tickRes.summary}`
+  );
+  assert.ok(
+    tickRes.summary.includes('off-batch included'),
+    `Expected off-batch seller count wording in summary, got: ${tickRes.summary}`
+  );
+});
+
+
+

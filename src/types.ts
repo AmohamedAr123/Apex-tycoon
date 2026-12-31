@@ -240,6 +240,8 @@ export interface OrderBookLevel {
   qty: number;
   seller?: string;
   quality?: number;
+  createdTotalHours?: number;
+  seq?: number;
 }
 
 export interface QualityOrderBook {

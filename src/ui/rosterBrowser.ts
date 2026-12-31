@@ -6,7 +6,7 @@ import {
   type RosterStageRole,
 } from '../ai/roster200';
 import { getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
-import { BUILDINGS, RESOURCES } from '../data/catalog';
+import { BUILDINGS, RESOURCES, itemSupportsQuality } from '../data/catalog';
 import { getBuildingVisualTier } from '../sim/engine';
 import type { GameState } from '../types';
 import type { UiDraft } from './render';
@@ -159,13 +159,14 @@ function renderRosterCompanyProfile(c: RosterCompany, nowMs: number, saveSeed: n
           const visualTier = getBuildingVisualTier(st.maxLv);
           const lvLabel = st.minLv === st.maxLv ? `Lv ${st.minLv}` : `Lv ${st.minLv}–${st.maxLv}`;
           const isRetail = Boolean(def?.isRetail || def?.category === 'Sales');
+          const nodeSupportsQ = st.targetItemId ? itemSupportsQuality(st.targetItemId) : true;
           const outLabel = !isRetail && st.dailyOutput > 0 ? `${fmtQty(st.dailyOutput)}/d` : isRetail ? `Q${st.quality}+ retail` : '';
           return `
             <div class="rp-flow-node">
               ${st.count > 1 ? `<span class="rp-flow-count mono">×${st.count}</span>` : ''}
               <img src="${getBuildingArtworkUrl(st.buildingType, visualTier)}" alt="${esc(bName)}" class="rp-flow-img" loading="lazy" />
               <div class="rp-flow-name">${esc(bName)}</div>
-              <div class="rp-flow-lv mono">${lvLabel} · Q${st.quality}</div>
+              <div class="rp-flow-lv mono">${lvLabel}${nodeSupportsQ ? ` · Q${st.quality}` : ''}</div>
               ${outLabel ? `<div class="rp-flow-out mono">${outLabel}</div>` : ''}
               ${
                 itemDef
@@ -245,13 +246,14 @@ function renderRosterCompanyProfile(c: RosterCompany, nowMs: number, saveSeed: n
     c.buyingOffers.length > 0
       ? c.buyingOffers
           .map((o) => {
-            const qBadge = o.acceptsHigherQuality ? `Q${o.quality}+` : `Q${o.quality}`;
+            const supportsQ = itemSupportsQuality(o.itemId);
+            const qBadge = supportsQ ? (o.acceptsHigherQuality ? `Q${o.quality}+` : `Q${o.quality}`) : '';
             const qtyTxt = o.dailyQty > 0 ? ` <span class="rb-tag-qty mono">${fmtQty(o.dailyQty)}/d</span>` : '';
             const partTxt =
               o.coveragePct !== null && o.coveragePct > 0
                 ? ` <span class="rb-tag-part mono">${o.coveragePct}% self</span>`
                 : '';
-            return `<button type="button" class="rb-tag buy" title="${esc(o.note)}" data-action="roster-profile-filter-tag" data-tag="${esc(o.name)}" data-side="buy"><span class="rb-q buy mono">${qBadge}</span> ${esc(o.name)}${qtyTxt}${partTxt}</button>`;
+            return `<button type="button" class="rb-tag buy" title="${esc(o.note)}" data-action="roster-profile-filter-tag" data-tag="${esc(o.name)}" data-side="buy">${qBadge ? `<span class="rb-q buy mono">${qBadge}</span> ` : ''}${esc(o.name)}${qtyTxt}${partTxt}</button>`;
           })
           .join('')
       : `<span class="rb-none">Self-supplied (no external buying tags)</span>`;
@@ -260,15 +262,16 @@ function renderRosterCompanyProfile(c: RosterCompany, nowMs: number, saveSeed: n
     c.sellingOffers.length > 0
       ? c.sellingOffers
           .map((o) => {
+            const supportsQ = itemSupportsQuality(o.itemId);
             const qtyTxt = o.dailyQty > 0 ? ` <span class="rb-tag-qty mono">${fmtQty(o.dailyQty)}/d</span>` : '';
-            return `<button type="button" class="rb-tag sell" title="${esc(o.note)}" data-action="roster-profile-filter-tag" data-tag="${esc(o.name)}" data-side="sell"><span class="rb-q sell mono">Q${o.quality}</span> ${esc(o.name)}${qtyTxt}</button>`;
+            return `<button type="button" class="rb-tag sell" title="${esc(o.note)}" data-action="roster-profile-filter-tag" data-tag="${esc(o.name)}" data-side="sell">${supportsQ ? `<span class="rb-q sell mono">Q${o.quality}</span> ` : ''}${esc(o.name)}${qtyTxt}</button>`;
           })
           .join('')
       : `<span class="rb-none">Pure retail (sells directly to NPC consumers)</span>`;
 
   const balanceRowsHtml = c.itemFlows
     .map((f) => {
-      const qTxt = f.acceptsHigherQuality ? `Q${f.quality}+` : `Q${f.quality}`;
+      const qTxt = itemSupportsQuality(f.itemId) ? (f.acceptsHigherQuality ? `Q${f.quality}+` : `Q${f.quality}`) : '—';
       const statusBadge =
         f.status === 'balanced'
           ? `<span class="rp-bal-pill balanced">Balanced ${f.coveragePct ?? 100}%</span>`
@@ -490,8 +493,8 @@ export function renderRoster200Browser(s: GameState, draft: UiDraft): string {
                 ? c.buyingOffers
                     .map((o) => {
                       const isHit = activeTag === o.name && (side === 'any' || side === 'buy');
-                      const qBadge = o.acceptsHigherQuality ? `Q${o.quality}+` : `Q${o.quality}`;
-                      return `<button type="button" class="rb-tag buy ${isHit ? 'active' : ''}" title="${esc(o.note)}" data-action="roster-filter-tag" data-tag="${esc(o.name)}" data-side="buy"><span class="rb-q buy mono">${qBadge}</span> ${esc(o.name)}</button>`;
+                      const qBadge = itemSupportsQuality(o.itemId) ? (o.acceptsHigherQuality ? `Q${o.quality}+` : `Q${o.quality}`) : '';
+                      return `<button type="button" class="rb-tag buy ${isHit ? 'active' : ''}" title="${esc(o.note)}" data-action="roster-filter-tag" data-tag="${esc(o.name)}" data-side="buy">${qBadge ? `<span class="rb-q buy mono">${qBadge}</span> ` : ''}${esc(o.name)}</button>`;
                     })
                     .join('')
                 : `<span class="rb-none">—</span>`;
@@ -500,7 +503,8 @@ export function renderRoster200Browser(s: GameState, draft: UiDraft): string {
                 ? c.sellingOffers
                     .map((o) => {
                       const isHit = activeTag === o.name && (side === 'any' || side === 'sell');
-                      return `<button type="button" class="rb-tag sell ${isHit ? 'active' : ''}" title="${esc(o.note)}" data-action="roster-filter-tag" data-tag="${esc(o.name)}" data-side="sell"><span class="rb-q sell mono">Q${o.quality}</span> ${esc(o.name)}</button>`;
+                      const qBadge = itemSupportsQuality(o.itemId) ? `<span class="rb-q sell mono">Q${o.quality}</span> ` : '';
+                      return `<button type="button" class="rb-tag sell ${isHit ? 'active' : ''}" title="${esc(o.note)}" data-action="roster-filter-tag" data-tag="${esc(o.name)}" data-side="sell">${qBadge}${esc(o.name)}</button>`;
                     })
                     .join('')
                 : `<span class="rb-none">—</span>`;

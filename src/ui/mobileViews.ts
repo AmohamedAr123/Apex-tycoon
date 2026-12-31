@@ -10,7 +10,9 @@ import {
   PARTNERS,
   RESOURCE_LIST,
   RESOURCES,
+  itemSupportsQuality,
   resolvePartnerByName,
+  sanitizeItemQuality,
 } from '../data/catalog';
 import {
   getAccountingOverheadBreakdown,
@@ -225,7 +227,8 @@ function buildMobileOhlcv(s: GameState, itemId: string, res: UiDraft['mobileChar
 
 function renderMobilePriceChartHtml(s: GameState, draft: UiDraft, itemId: string, itemName: string): string {
   const res = draft.mobileChartRes || '1h';
-  const qual = draft.mobileChartQuality ?? 'all';
+  const supportsQ = itemSupportsQuality(itemId);
+  const qual = supportsQ ? (draft.mobileChartQuality ?? 'all') : 0;
   const data = buildMobileOhlcv(s, itemId, res, qual);
   const resBtns: Array<{ id: UiDraft['mobileChartRes']; label: string }> = [
     { id: 'month', label: 'Month' },
@@ -323,11 +326,15 @@ function renderMobilePriceChartHtml(s: GameState, draft: UiDraft, itemId: string
               )
               .join('')}
           </div>
-          <div class="mob-chart-q-row">
-            <select id="mob-chart-q-select" class="mob-chart-q-select" aria-label="Quality filter">
-              ${qOpts}
-            </select>
-          </div>
+          ${
+            supportsQ
+              ? `<div class="mob-chart-q-row">
+                  <select id="mob-chart-q-select" class="mob-chart-q-select" aria-label="Quality filter">
+                    ${qOpts}
+                  </select>
+                </div>`
+              : ''
+          }
         </div>
 
         <div class="mob-chart-card">
@@ -479,8 +486,18 @@ export function computeMobileMarketAction(
   // BUY walks cheapest asks upward; SELL walks highest bids downward.
   const sortedBook =
     side === 'buy'
-      ? [...book.asks].sort((a, b) => a.price - b.price)
-      : [...book.bids].sort((a, b) => b.price - a.price);
+      ? [...book.asks].sort(
+          (a, b) =>
+            a.price - b.price ||
+            (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
+            (a.seq ?? 0) - (b.seq ?? 0)
+        )
+      : [...book.bids].sort(
+          (a, b) =>
+            b.price - a.price ||
+            (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
+            (a.seq ?? 0) - (b.seq ?? 0)
+        );
 
   let rem = parsed;
   let totalRaw = 0;
@@ -549,7 +566,8 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
   const prevItem = tradable[(curIdx - 1 + tradable.length) % tradable.length];
   const nextItem = tradable[(curIdx + 1) % tradable.length];
 
-  const q = Math.max(0, Math.min(12, s.selectedMarketQuality));
+  const supportsQ = itemSupportsQuality(item.id);
+  const q = sanitizeItemQuality(item.id, s.selectedMarketQuality);
   const book = getQualityOrderBook(s, item.id, q);
   const side = draft.mobileMarketSide === 'sell' ? 'sell' : 'buy';
 
@@ -558,8 +576,18 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
   // Tapping any company row fills cumulative qty from the cheapest ask up through that row!
   const rawOrders =
     side === 'buy'
-      ? [...book.asks].sort((a, b) => b.price - a.price)
-      : [...book.bids].sort((a, b) => a.price - b.price);
+      ? [...book.asks].sort(
+          (a, b) =>
+            b.price - a.price ||
+            (b.createdTotalHours ?? 0) - (a.createdTotalHours ?? 0) ||
+            (b.seq ?? 0) - (a.seq ?? 0)
+        )
+      : [...book.bids].sort(
+          (a, b) =>
+            a.price - b.price ||
+            (b.createdTotalHours ?? 0) - (a.createdTotalHours ?? 0) ||
+            (b.seq ?? 0) - (a.seq ?? 0)
+        );
 
   // Precompute cumulative qty from the bottom (best price) upward
   const cumQtys: number[] = new Array(rawOrders.length).fill(0);
@@ -595,7 +623,7 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
                   <span class="mob-mkt-sname">${esc(sellerName)}</span>
                 </div>
                 <div class="mob-mkt-right">
-                  ${qualityBadgeHtml(rowQ)}
+                  ${supportsQ ? qualityBadgeHtml(rowQ) : ''}
                   <span class="mob-mkt-qty">${Math.round(ord.qty).toLocaleString('en-US')}</span>
                   <span class="mob-mkt-price">${fmtBookPrice(ord.price)}</span>
                 </div>
@@ -611,7 +639,7 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
         <div class="mob-mkt-item-mid">
           <button class="mob-mkt-nav-arr" data-action="mob-mkt-open-item" data-item="${prevItem.id}" aria-label="Previous item">«</button>
           <img class="mob-mkt-item-ico" src="${getItemArtworkUrl(item.id)}" alt="${esc(item.name)}" />
-          <span class="mob-mkt-item-name">${esc(item.name)}${q > 0 ? ` Q${q}` : ''}</span>
+          <span class="mob-mkt-item-name">${esc(item.name)}${supportsQ && q > 0 ? ` Q${q}` : ''}</span>
           <button class="mob-q-help mob-mkt-help-btn" data-action="enc-open-item" data-item="${item.id}" aria-label="Encyclopedia">?</button>
           <button class="mob-mkt-chart-btn" data-action="mob-mkt-toggle-chart" aria-label="Price Chart">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="10" width="3" height="10" rx="0.5"/><rect x="10.5" y="4" width="3" height="16" rx="0.5"/><rect x="17" y="13" width="3" height="7" rx="0.5"/></svg>
@@ -679,7 +707,7 @@ function renderMobileExchangeOrdersHtml(s: GameState): string {
                     <div style="display:flex;align-items:center;gap:8px;min-width:0;">
                       <img src="${getItemArtworkUrl(o.itemId)}" alt="" style="width:24px;height:24px;object-fit:contain;" />
                       <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                        <strong>${o.type}</strong> ${o.quantity.toLocaleString()} ${esc(res?.name ?? o.itemId)} Q${o.quality} @ ${fmtBookPrice(o.unitPrice)}
+                        <strong>${o.type}</strong> ${o.quantity.toLocaleString()} ${esc(res?.name ?? o.itemId)}${itemSupportsQuality(o.itemId) ? ` Q${o.quality}` : ''} @ ${fmtBookPrice(o.unitPrice)}
                       </div>
                     </div>
                     <button class="mob-mini-btn" data-action="cancel-exch-order" data-id="${o.id}">Cancel</button>
@@ -1364,7 +1392,7 @@ function renderMobileWhTotalHtml(s: GameState): string {
             .map(
               (r) => `
               <button class="mob-acc-row" data-action="mob-mkt-open-item" data-item="${r.itemId}">
-                <span class="mob-acc-name">${esc(r.name)} Q${r.quality}</span>
+                <span class="mob-acc-name">${esc(r.name)}${itemSupportsQuality(r.itemId) ? ` Q${r.quality}` : ''}</span>
                 <span class="mob-acc-qty">${r.qty.toLocaleString('en-US')}</span>
                 <span class="mob-acc-val">${fmtUsdPlain(r.val)}</span>
               </button>
@@ -1395,7 +1423,7 @@ function renderMobileWhTotalHtml(s: GameState): string {
               .map(
                 (o) => `
                 <div class="mob-acc-row">
-                  <span class="mob-acc-name">${esc(RESOURCES[o.itemId]?.name ?? o.itemId)} Q${o.quality}</span>
+                  <span class="mob-acc-name">${esc(RESOURCES[o.itemId]?.name ?? o.itemId)}${itemSupportsQuality(o.itemId) ? ` Q${o.quality}` : ''}</span>
                   <span class="mob-acc-qty">${o.quantity.toLocaleString('en-US')}</span>
                   <span class="mob-acc-val">${fmtUsdPlain(o.quantity * o.unitPrice)}</span>
                 </div>`
@@ -1414,7 +1442,7 @@ function renderMobileWhTotalHtml(s: GameState): string {
               .map(
                 (c) => `
                 <div class="mob-acc-row">
-                  <span class="mob-acc-name">${esc(RESOURCES[c.itemId]?.name ?? c.itemId)} Q${c.quality}</span>
+                  <span class="mob-acc-name">${esc(RESOURCES[c.itemId]?.name ?? c.itemId)}${itemSupportsQuality(c.itemId) ? ` Q${c.quality}` : ''}</span>
                   <span class="mob-acc-qty">${c.qty.toLocaleString('en-US')}</span>
                   <span class="mob-acc-val">${fmtUsdPlain(c.qty * c.unitPrice)}</span>
                 </div>`
@@ -1516,7 +1544,7 @@ function renderMobileWhInventoryHtml(s: GameState, draft: UiDraft): string {
                     .map(
                       (it) => `
                       <button type="button" class="mob-wh-card ${it.qty <= 0 ? 'empty' : ''}" data-action="mob-mkt-open-item" data-item="${it.itemId}">
-                        ${it.quality > 0 ? `<span class="mob-wh-q">Q${it.quality}</span>` : ''}
+                        ${itemSupportsQuality(it.itemId) && it.quality > 0 ? `<span class="mob-wh-q">Q${it.quality}</span>` : ''}
                         <div class="mob-wh-card-top">
                           <img class="mob-wh-card-art" src="${getItemArtworkUrl(it.itemId)}" alt="${esc(it.name)}" loading="lazy" />
                           <div class="mob-wh-card-stats">
@@ -1634,7 +1662,7 @@ function renderMobileWhContractsHtml(s: GameState, draft: UiDraft, kind: 'out' |
                   <div class="mob-ctr-card">
                     <img src="${getItemArtworkUrl(c.itemId)}" alt="" />
                     <div class="mob-ctr-meta">
-                      <strong>${c.qty.toLocaleString()} ${esc(res?.name ?? c.itemId)} Q${c.quality}</strong>
+                      <strong>${c.qty.toLocaleString()} ${esc(res?.name ?? c.itemId)}${itemSupportsQuality(c.itemId) ? ` Q${c.quality}` : ''}</strong>
                       <span>${esc(partner?.name ?? c.partnerId)} · ${fmtBookPrice(c.unitPrice)}/u (${fmtUsdPlain(c.qty * c.unitPrice)})</span>
                     </div>
                     ${

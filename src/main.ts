@@ -142,7 +142,8 @@ import type {
   ResourceId,
   TabId,
 } from './types';
-import { BUILDINGS, RESOURCES } from './data/catalog';
+import { BUILDINGS, RESOURCES, itemSupportsQuality, sanitizeItemQuality } from './data/catalog';
+import { openItemPickerForButton } from './ui/itemPicker';
 import {
   buildCompetitorViewState,
   createInitialDraft,
@@ -173,6 +174,7 @@ import {
   type AiLabMode,
 } from './ui/aiLab';
 import {
+  clearCompanyEventLog,
   clearLiveExchangeLog,
   resetLiveExchangeState,
   runAll200CompaniesNow,
@@ -191,7 +193,11 @@ import {
   type LiveTriggerResult,
 } from './sim/liveExchange';
 import {
+  ensureChartVisibleQualities,
+  getActiveBookQualitiesForItem,
+  getFilteredCompanyEvents,
   getFilteredExchangeLogs,
+  type ExchangeChartRange,
   type ExchangeLabView,
 } from './ui/exchangeLab';
 import { createDefaultSimulatorState, type SimModuleId, type SimulatorUiState } from './ui/simulator';
@@ -402,6 +408,15 @@ function renderAll(forceWorkspace = false): void {
   } else {
     campusMap.unmount();
   }
+  uiDirty = false;
+}
+
+function renderExchangeLabFast(): void {
+  if (state.screen !== 'playing' || state.selectedTab !== 'exchange_lab') {
+    renderAll(true);
+    return;
+  }
+  renderWorkspace(workspaceEl, state, draft);
   uiDirty = false;
 }
 
@@ -657,6 +672,7 @@ document.addEventListener('click', (e) => {
       const id = target.dataset.item as ResourceId | undefined;
       if (id && RESOURCES[id]) {
         state.selectedMarketItem = id;
+        state.selectedMarketQuality = sanitizeItemQuality(id, state.selectedMarketQuality);
         state.selectedTab = 'market';
         draft.mobileMarketSubTab = 'resources';
         draft.mobileMarketItemOpen = true;
@@ -701,6 +717,10 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'mob-mkt-cycle-q': {
+      if (!itemSupportsQuality(state.selectedMarketItem)) {
+        state.selectedMarketQuality = 0;
+        break;
+      }
       const maxQ = Math.max(0, state.qualityUnlocks[state.selectedMarketItem] ?? 0);
       const cap = Math.max(maxQ, 2);
       state.selectedMarketQuality = (state.selectedMarketQuality + 1) % (cap + 1);
@@ -1240,6 +1260,7 @@ document.addEventListener('click', (e) => {
       const item = target.dataset.item as ResourceId;
       if (item) {
         state.selectedMarketItem = item;
+        state.selectedMarketQuality = sanitizeItemQuality(item, state.selectedMarketQuality);
         state.selectedTab = 'market';
         playSfx('click');
       }
@@ -1314,7 +1335,9 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'select-market-item': {
-      state.selectedMarketItem = target.dataset.item as ResourceId;
+      const nextItem = target.dataset.item as ResourceId;
+      state.selectedMarketItem = nextItem;
+      state.selectedMarketQuality = sanitizeItemQuality(nextItem, state.selectedMarketQuality);
       playSfx('click');
       break;
     }
@@ -1758,11 +1781,56 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'item-picker-toggle': {
+      const pickerId = target.dataset.pickerId ?? '';
+      openItemPickerForButton(target, (picked) => {
+        if (pickerId === 'exlab-item' && picked !== 'all') {
+          draft.exchangeLab.selectedItemId = picked;
+          draft.exchangeLab.selectedQuality = sanitizeItemQuality(
+            picked,
+            draft.exchangeLab.selectedQuality
+          );
+          playSfx('click');
+          renderExchangeLabFast();
+          return;
+        }
+        if (pickerId === 'exlab-log-item') {
+          draft.exchangeLab.logItemFilter = picked;
+          playSfx('click');
+          renderExchangeLabFast();
+          return;
+        }
+        if (pickerId === 'contract-item' && picked !== 'all') {
+          draft.contractItem = picked;
+          draft.contractQuality = sanitizeItemQuality(picked, draft.contractQuality);
+          draft.contractPrice =
+            Math.round(getSpotPrice(state, draft.contractItem, draft.contractQuality) * 1.04 * 100) /
+            100;
+          playSfx('click');
+          renderAll(true);
+          return;
+        }
+        const simField = target.dataset.pickerField as keyof SimulatorUiState | undefined;
+        if (simField && picked !== 'all') {
+          if (!draft.simulator) draft.simulator = createDefaultSimulatorState(state);
+          (draft.simulator as unknown as Record<string, unknown>)[simField] = picked;
+          if (simField === 'chainProductId') {
+            draft.simulator.chainQuality = sanitizeItemQuality(picked, draft.simulator.chainQuality);
+          } else if (simField === 'ctrItemId') {
+            draft.simulator.ctrQuality = sanitizeItemQuality(picked, draft.simulator.ctrQuality);
+          }
+          playSfx('click');
+          renderAll(true);
+        }
+      });
+      return;
+    }
     case 'exlab-view': {
       const v = (target.dataset.view ?? 'book') as ExchangeLabView;
       draft.exchangeLab.activeView = v;
       playSfx('click');
-      break;
+      renderExchangeLabFast();
+      return;
     }
     case 'exlab-inspect-company': {
       const cid = target.dataset.cid;
@@ -1770,6 +1838,8 @@ document.addEventListener('click', (e) => {
         draft.exchangeLab.selectedCompanyId = cid;
         draft.exchangeLab.activeView = 'company';
         playSfx('click');
+        renderExchangeLabFast();
+        return;
       }
       break;
     }
@@ -1777,13 +1847,59 @@ document.addEventListener('click', (e) => {
       const cur = Number(draft.exchangeLab.selectedCompanyId) || 0;
       draft.exchangeLab.selectedCompanyId = String((cur + 199) % 200);
       playSfx('click');
-      break;
+      renderExchangeLabFast();
+      return;
     }
     case 'exlab-next-company': {
       const cur = Number(draft.exchangeLab.selectedCompanyId) || 0;
       draft.exchangeLab.selectedCompanyId = String((cur + 1) % 200);
       playSfx('click');
-      break;
+      renderExchangeLabFast();
+      return;
+    }
+    case 'exlab-chart-q-all': {
+      const vis = ensureChartVisibleQualities(draft.exchangeLab);
+      for (let q = 0; q <= 12; q++) vis[q] = true;
+      playSfx('click');
+      renderExchangeLabFast();
+      return;
+    }
+    case 'exlab-chart-q-active': {
+      const vis = ensureChartVisibleQualities(draft.exchangeLab);
+      const active = getActiveBookQualitiesForItem(state, draft.exchangeLab.selectedItemId);
+      const anyActive = active.some(Boolean);
+      for (let q = 0; q <= 12; q++) {
+        vis[q] = anyActive ? active[q] : q === 0 || q === draft.exchangeLab.selectedQuality;
+      }
+      vis[draft.exchangeLab.selectedQuality] = true;
+      playSfx('click');
+      renderExchangeLabFast();
+      return;
+    }
+    case 'exlab-chart-q-selected': {
+      const vis = ensureChartVisibleQualities(draft.exchangeLab);
+      const selQ = Math.max(0, Math.min(12, Math.floor(draft.exchangeLab.selectedQuality)));
+      for (let q = 0; q <= 12; q++) vis[q] = q === selQ;
+      playSfx('click');
+      renderExchangeLabFast();
+      return;
+    }
+    case 'exlab-chart-q-none': {
+      const vis = ensureChartVisibleQualities(draft.exchangeLab);
+      for (let q = 0; q <= 12; q++) vis[q] = false;
+      playSfx('click');
+      renderExchangeLabFast();
+      return;
+    }
+    case 'exlab-chart-range': {
+      const raw = Number(target.dataset.range) || 24;
+      const allowed: ExchangeChartRange[] = [6, 24, 72, 168, 720];
+      draft.exchangeLab.chartRangeHours = allowed.includes(raw as ExchangeChartRange)
+        ? (raw as ExchangeChartRange)
+        : 24;
+      playSfx('click');
+      renderExchangeLabFast();
+      return;
     }
     case 'exlab-trig-tick1h':
     case 'exlab-trig-all200':
@@ -1824,12 +1940,14 @@ document.addEventListener('click', (e) => {
     case 'exlab-reset-ask': {
       draft.exchangeLab.confirmResetOpen = true;
       playSfx('click');
-      break;
+      renderExchangeLabFast();
+      return;
     }
     case 'exlab-reset-cancel': {
       draft.exchangeLab.confirmResetOpen = false;
       playSfx('click');
-      break;
+      renderExchangeLabFast();
+      return;
     }
     case 'exlab-reset-confirm': {
       draft.exchangeLab.confirmResetOpen = false;
@@ -1843,6 +1961,51 @@ document.addEventListener('click', (e) => {
       const res = clearLiveExchangeLog(state);
       draft.exchangeLab.lastResult = res;
       pushToast(res.summary, 'info');
+      playSfx('click');
+      break;
+    }
+    case 'exlab-co-clear-log': {
+      const res = clearCompanyEventLog(state, draft.exchangeLab.selectedCompanyId);
+      draft.exchangeLab.lastResult = res;
+      pushToast(res.summary, 'info');
+      playSfx('click');
+      break;
+    }
+    case 'exlab-co-copy-json': {
+      const logs = getFilteredCompanyEvents(state, draft.exchangeLab);
+      const json = JSON.stringify(logs, null, 2);
+      const copyWithFallback = async (): Promise<boolean> => {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(json);
+            return true;
+          }
+        } catch {
+          // fallback below
+        }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = json;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          return ok;
+        } catch {
+          return false;
+        }
+      };
+      void copyWithFallback().then((ok) => {
+        const res: LiveTriggerResult = ok
+          ? { ok: true, summary: `Copied ${logs.length} event track entries for #${draft.exchangeLab.selectedCompanyId} (JSON) to clipboard.` }
+          : { ok: false, summary: `Could not access clipboard (${logs.length} entries ready).` };
+        draft.exchangeLab.lastResult = res;
+        pushToast(res.summary, ok ? 'good' : 'warn');
+        uiDirty = true;
+        renderAll(true);
+      });
       playSfx('click');
       break;
     }
@@ -2028,7 +2191,10 @@ document.addEventListener('click', (e) => {
       if (field === 'level') {
         draft.encCalcLevel = Math.max(1, (draft.encCalcLevel ?? 1) + delta);
       } else if (field === 'quality') {
-        draft.encCalcQuality = Math.max(0, Math.min(12, (draft.encCalcQuality ?? 0) + delta));
+        const curItem = draft.encSelectedType === 'item' ? (draft.encSelectedId ?? '') : '';
+        draft.encCalcQuality = curItem && !itemSupportsQuality(curItem)
+          ? 0
+          : Math.max(0, Math.min(12, (draft.encCalcQuality ?? 0) + delta));
       } else if (field === 'robots') {
         draft.encCalcRobots = delta > 0 ? true : delta < 0 ? false : !draft.encCalcRobots;
       } else if (field === 'speed') {
@@ -2852,22 +3018,45 @@ document.addEventListener('change', (e) => {
   }
   if (el.dataset.exlab) {
     const k = el.dataset.exlab;
-    if (k === 'selectedItemId') draft.exchangeLab.selectedItemId = el.value as ResourceId;
-    else if (k === 'selectedQuality') draft.exchangeLab.selectedQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
-    else if (k === 'selectedCompanyId') draft.exchangeLab.selectedCompanyId = el.value;
+    if (k === 'selectedItemId') {
+      draft.exchangeLab.selectedItemId = el.value as ResourceId;
+      draft.exchangeLab.selectedQuality = sanitizeItemQuality(
+        draft.exchangeLab.selectedItemId,
+        draft.exchangeLab.selectedQuality
+      );
+    } else if (k === 'selectedQuality') {
+      draft.exchangeLab.selectedQuality = sanitizeItemQuality(
+        draft.exchangeLab.selectedItemId,
+        Number(el.value) || 0
+      );
+    } else if (k === 'selectedCompanyId') draft.exchangeLab.selectedCompanyId = el.value;
+    else if (k === 'companyEventTypeFilter') draft.exchangeLab.companyEventTypeFilter = el.value as 'all' | LiveExchangeEventType;
     else if (k === 'logTypeFilter') draft.exchangeLab.logTypeFilter = el.value as 'all' | LiveExchangeEventType;
     else if (k === 'logItemFilter') draft.exchangeLab.logItemFilter = el.value as 'all' | ResourceId;
     playSfx('click');
-    renderAll(true);
+    renderExchangeLabFast();
+    return;
+  }
+  if (el.dataset.exlabChartQ !== undefined) {
+    const q = Math.max(0, Math.min(12, Math.floor(Number(el.dataset.exlabChartQ) || 0)));
+    const vis = ensureChartVisibleQualities(draft.exchangeLab);
+    vis[q] = Boolean((el as HTMLInputElement).checked);
+    playSfx('click');
+    renderExchangeLabFast();
     return;
   }
   if (el.dataset.action === 'select-market-quality') {
-    state.selectedMarketQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
+    state.selectedMarketQuality = sanitizeItemQuality(state.selectedMarketItem, Number(el.value) || 0);
     renderAll(true);
     return;
   }
   if (el.id === 'mob-chart-q-select') {
-    draft.mobileChartQuality = el.value === 'all' ? 'all' : Math.max(0, Math.min(12, Number(el.value) || 0));
+    draft.mobileChartQuality =
+      !itemSupportsQuality(state.selectedMarketItem)
+        ? 0
+        : el.value === 'all'
+          ? 'all'
+          : Math.max(0, Math.min(12, Number(el.value) || 0));
     playSfx('click');
     renderAll(true);
     return;
@@ -2875,7 +3064,12 @@ document.addEventListener('change', (e) => {
   if (el.dataset.wikiCalc) {
     const wc = el.dataset.wikiCalc;
     if (wc === 'level') draft.encCalcLevel = Math.max(1, Number(el.value) || 1);
-    else if (wc === 'quality') draft.encCalcQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
+    else if (wc === 'quality') {
+      const curItem = draft.encSelectedType === 'item' ? (draft.encSelectedId ?? '') : '';
+      draft.encCalcQuality = curItem && !itemSupportsQuality(curItem)
+        ? 0
+        : Math.max(0, Math.min(12, Number(el.value) || 0));
+    }
     else if (wc === 'source') draft.encCalcSourceMode = el.value === 'own' ? 'own' : 'spot';
     else if (wc === 'channel') {
       draft.encCalcChannel = el.value === 'contract' ? 'contract' : el.value === 'retail' ? 'retail' : 'exchange';
@@ -2941,6 +3135,18 @@ document.addEventListener('change', (e) => {
     const curVal = draft.simulator[f];
     const nextVal = typeof curVal === 'number' ? Number(el.value) : el.value;
     (draft.simulator as unknown as Record<string, unknown>)[f] = nextVal;
+    if (f === 'chainProductId' || f === 'chainQuality') {
+      draft.simulator.chainQuality = sanitizeItemQuality(
+        draft.simulator.chainProductId,
+        draft.simulator.chainQuality
+      );
+    }
+    if (f === 'ctrItemId' || f === 'ctrQuality') {
+      draft.simulator.ctrQuality = sanitizeItemQuality(
+        draft.simulator.ctrItemId,
+        draft.simulator.ctrQuality
+      );
+    }
     renderAll(true);
     return;
   }
@@ -3002,13 +3208,14 @@ document.addEventListener('change', (e) => {
       break;
     case 'contractItem': {
       draft.contractItem = el.value as ResourceId;
+      draft.contractQuality = sanitizeItemQuality(draft.contractItem, draft.contractQuality);
       draft.contractPrice =
         Math.round(getSpotPrice(state, draft.contractItem, draft.contractQuality) * 1.04 * 100) /
         100;
       break;
     }
     case 'contractQuality': {
-      draft.contractQuality = Math.max(0, Math.min(12, Number(el.value) || 0));
+      draft.contractQuality = sanitizeItemQuality(draft.contractItem, Number(el.value) || 0);
       draft.contractPrice =
         Math.round(getSpotPrice(state, draft.contractItem, draft.contractQuality) * 1.04 * 100) /
         100;
@@ -3134,19 +3341,10 @@ document.addEventListener('input', (e) => {
   }
   if (el.dataset.exlabInput) {
     const k = el.dataset.exlabInput;
-    const selStart = el.selectionStart ?? el.value.length;
     if (k === 'companySearch') draft.exchangeLab.companySearch = el.value;
+    else if (k === 'companyEventSearch') draft.exchangeLab.companyEventSearch = el.value;
     else if (k === 'logCompanyFilter') draft.exchangeLab.logCompanyFilter = el.value;
-    renderAll(true);
-    const restored = workspaceEl.querySelector(`input[data-exlab-input="${k}"]`) as HTMLInputElement | null;
-    if (restored) {
-      restored.focus();
-      try {
-        restored.setSelectionRange(selStart, selStart);
-      } catch {
-        // ignore
-      }
-    }
+    renderExchangeLabFast();
     return;
   }
   const di = el.dataset.draftInput;

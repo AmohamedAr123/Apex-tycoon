@@ -4,6 +4,8 @@ import {
   MAX_BUILDING_PLOTS,
   RESOURCES,
   SLOTS_UNLOCKED_PER_5_LEVELS,
+  itemSupportsQuality,
+  sanitizeItemQuality,
 } from '../data/catalog';
 import type { BuildingType, ResourceId } from '../types';
 
@@ -1205,6 +1207,12 @@ export function computeCompanyItemFlows(buildings: readonly RosterBuilding[]): I
       quality = outQual.get(itemId) ?? 0;
     }
 
+    const supportsQ = itemSupportsQuality(itemId);
+    if (!supportsQ) {
+      quality = 0;
+      acceptsHigherQuality = false;
+    }
+
     flows.push({
       itemId,
       name: def.name,
@@ -1240,7 +1248,11 @@ function balanceAndGradeBuildings(
 ): RosterBuilding[] {
   const maxLv = clamp(Math.max(3, Math.round(companyLevel * 0.85) + 2), 3, 20);
   const baseQ = sampleBaseOutputQuality(rng, companyLevel, trait);
-  const graded = buildings.map((b) => ({ ...b, quality: baseQ }));
+  const graded = buildings.map((b) => {
+    const r = getBuildingRecipe(b);
+    const q = r && !itemSupportsQuality(r.outputId) ? 0 : baseQ;
+    return { ...b, quality: q };
+  });
 
   // Assign a company-wide supply balance style per internal item:
   // ~65% balanced/near-balanced (0.95..1.25x), ~25% partial self-supply (0.42..0.76x, buys rest), ~10% surplus exporter (1.55..1.9x).
@@ -1322,12 +1334,17 @@ function balanceAndGradeBuildings(
       if (!r) continue;
       const reqInQ = getRequiredInputQuality(b.quality ?? 0);
       for (const inp of r.inputs) {
+        if (!itemSupportsQuality(inp.itemId)) continue;
         reqQByItem.set(inp.itemId, Math.max(reqQByItem.get(inp.itemId) ?? 0, reqInQ));
       }
     }
     for (const b of graded) {
       const r = getBuildingRecipe(b);
       if (!r) continue;
+      if (!itemSupportsQuality(r.outputId)) {
+        b.quality = 0;
+        continue;
+      }
       const needed = reqQByItem.get(r.outputId);
       if (needed !== undefined) {
         // Keep upstream at needed Q (or baseQ-1 if pure primary, never below required input Q).
@@ -1449,14 +1466,17 @@ export function deriveCompanyTags(
 
   for (const f of surplusFlows) {
     if (addUniqueDisjoint(selling, sellSeen, buySeen, f.itemId, maxPerSide)) {
+      const cleanQ = sanitizeItemQuality(f.itemId, f.quality);
       sellingOffers.push({
         itemId: f.itemId,
         name: f.name,
-        quality: f.quality,
+        quality: cleanQ,
         acceptsHigherQuality: false,
         dailyQty: Math.max(0, f.netPerDay),
         coveragePct: f.coveragePct,
-        note: `Q${f.quality} · ${fmtCompactQty(f.netPerDay)}/day`,
+        note: itemSupportsQuality(f.itemId)
+          ? `Q${cleanQ} · ${fmtCompactQty(f.netPerDay)}/day`
+          : `${fmtCompactQty(f.netPerDay)}/day`,
       });
     }
   }
@@ -1474,16 +1494,22 @@ export function deriveCompanyTags(
   for (const f of buyFlows) {
     if (addUniqueDisjoint(buying, buySeen, blockedFromBuy, f.itemId, maxPerSide)) {
       const deficitQty = f.status === 'retail_buy' ? 0 : Math.max(0, f.consumedPerDay - f.producedPerDay);
-      const qTxt = f.acceptsHigherQuality ? `Q${f.quality}+` : `Q${f.quality}`;
+      const cleanQ = sanitizeItemQuality(f.itemId, f.quality);
+      const supportsQ = itemSupportsQuality(f.itemId);
+      const acceptsHigher = supportsQ && f.acceptsHigherQuality;
+      const qTxt = acceptsHigher ? `Q${cleanQ}+` : `Q${cleanQ}`;
       buyingOffers.push({
         itemId: f.itemId,
         name: f.name,
-        quality: f.quality,
-        acceptsHigherQuality: f.acceptsHigherQuality,
+        quality: cleanQ,
+        acceptsHigherQuality: acceptsHigher,
         dailyQty: deficitQty,
         coveragePct: f.coveragePct,
-        note:
-          f.status === 'retail_buy'
+        note: !supportsQ
+          ? deficitQty > 0
+            ? `${fmtCompactQty(deficitQty)}/day`
+            : 'logistics'
+          : f.status === 'retail_buy'
             ? `${qTxt} (higher Q OK at good cost)`
             : `${qTxt} · ${fmtCompactQty(deficitQty)}/day (higher Q OK at good cost)`,
       });
@@ -1511,7 +1537,7 @@ export function deriveCompanyTags(
     }
   }
 
-  // Transport buy for non-shipping B2B sellers (always Q0 — quality does not matter for Transport).
+  // Transport buy for non-shipping B2B sellers (no quality tiers for Transport).
   const hasShipping = buildings.some((b) => b.buildingType === 'shipping_depot');
   if (opts.includeTransportBuy && !hasShipping && selling.length > 0 && buying.length < maxPerSide) {
     if (addUniqueDisjoint(buying, buySeen, blockedFromBuy, 'transport', maxPerSide)) {
@@ -1522,7 +1548,7 @@ export function deriveCompanyTags(
         acceptsHigherQuality: false,
         dailyQty: 0,
         coveragePct: null,
-        note: 'Q0 (shipping)',
+        note: 'shipping',
       });
     }
   }

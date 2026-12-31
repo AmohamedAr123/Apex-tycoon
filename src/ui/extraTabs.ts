@@ -1,5 +1,5 @@
 import { getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
-import { BUILDINGS, PARTNERS, RESOURCES, resolvePartnerByName } from '../data/catalog';
+import { BUILDINGS, PARTNERS, RESOURCES, itemSupportsQuality, resolvePartnerByName } from '../data/catalog';
 import {
   ACHIEVEMENT_DEFS,
   LIBRARY_GUIDES,
@@ -384,7 +384,7 @@ export function renderProfileTab(s: GameState, draft: UiDraft): string {
                       <button class="wiki-chip-card" data-action="enc-open-item" data-item="${esc(l.itemId)}">
                         <div style="display:flex;align-items:center;gap:6px;">
                           <img src="${getItemArtworkUrl(l.itemId)}" style="width:22px;height:22px;object-fit:contain;" loading="lazy" decoding="async" />
-                          <b class="tiny">${esc(RESOURCES[l.itemId]?.name ?? l.itemId)} Q${l.quality}</b>
+                          <b class="tiny">${esc(RESOURCES[l.itemId]?.name ?? l.itemId)}${itemSupportsQuality(l.itemId) ? ` Q${l.quality}` : ''}</b>
                         </div>
                         <span class="mono tiny muted">Qty: ${Math.floor(l.qty).toLocaleString()}</span>
                       </button>`

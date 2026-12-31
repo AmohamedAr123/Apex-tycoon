@@ -567,6 +567,17 @@ export const NON_EXCHANGEABLE_ITEMS = new Set<string>([
   'satellite',
 ]);
 
+export const NO_QUALITY_ITEMS = new Set<string>(['transport']);
+
+export function itemSupportsQuality(itemId: ResourceId): boolean {
+  return !NO_QUALITY_ITEMS.has(itemId);
+}
+
+export function sanitizeItemQuality(itemId: ResourceId, quality: number): number {
+  if (!itemSupportsQuality(itemId)) return 0;
+  return Math.max(0, Math.min(12, Math.floor(Number.isFinite(quality) ? quality : 0)));
+}
+
 export const SALES_OFFICE_PRODUCTS: string[] = [
   'sub_orbital_rocket',
   'bfr',

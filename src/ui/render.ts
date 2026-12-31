@@ -39,8 +39,11 @@ import {
   UTC_TICKS_SCHEDULE,
   getRequiredResearchItem,
   getResearchTypeForItem,
+  itemSupportsQuality,
   researchCostForQuality,
+  sanitizeItemQuality,
 } from '../data/catalog';
+import { renderSearchableItemPicker } from './itemPicker';
 import {
   renderAuctionsTab,
   renderChatChannelsTab,
@@ -54,6 +57,8 @@ import { renderEncyclopediaWiki } from './wiki';
 import { createAiLabState, renderAiLabTab, type AiLabState } from './aiLab';
 import {
   createExchangeLabState,
+  ensureChartVisibleQualities,
+  patchExchangeLabDom,
   renderExchangeLabTab,
   type ExchangeLabUiState,
 } from './exchangeLab';
@@ -1423,7 +1428,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
           .map(
             (o) => `<div class="sub-card" style="margin-top:4px;font-size:12px;">
               <div style="display:flex;justify-content:space-between;">
-                <span class="item-cell"><span class="item-ico">${resourceIconSvg(o.itemId, 20)}</span>${o.qty}× ${RESOURCES[o.itemId]?.name ?? o.itemId} Q${o.quality}</span>
+                <span class="item-cell"><span class="item-ico">${resourceIconSvg(o.itemId, 20)}</span>${o.qty}× ${RESOURCES[o.itemId]?.name ?? o.itemId}${itemSupportsQuality(o.itemId) ? ` Q${o.quality}` : ''}</span>
                 <strong class="mono pos">${fmtMoney(o.qty * o.rewardPerUnit)}</strong>
               </div>
               <div style="display:flex;gap:4px;">
@@ -1526,7 +1531,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
     const qParsed = parseSmartProductionInput(draft.prodSmartInput, qRate, Math.max(0.1, remainingQueueCapHrs));
     const queueRows = qList.map((qo, qi) => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 8px;border:1px solid var(--border);border-radius:5px;font-size:12px;">
-        <span>#${qi + 1} · <b>${qo.targetUnits ?? qo.batchesTotal}</b>× ${RESOURCES[qo.outputId]?.name ?? qo.outputId} <span class="q-badge q${qo.quality}">Q${qo.quality}</span></span>
+        <span>#${qi + 1} · <b>${qo.targetUnits ?? qo.batchesTotal}</b>× ${RESOURCES[qo.outputId]?.name ?? qo.outputId}${itemSupportsQuality(qo.outputId) ? ` <span class="q-badge q${qo.quality}">Q${qo.quality}</span>` : ''}</span>
         <button class="btn btn-xs btn-danger" data-action="cancel-queued-prod" data-plot="${plotIndex}" data-qidx="${qi}">✕</button>
       </div>
     `).join('');
@@ -1537,7 +1542,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
             <span class="item-ico">${resourceIconSvg(ord.outputId)}</span>
             <span>Producing ${RESOURCES[ord.outputId]?.name ?? ord.outputId}</span>
           </div>
-          <span class="q-badge q${ord.quality}">${qualityStars(ord.quality)} Q${ord.quality}</span>
+          ${itemSupportsQuality(ord.outputId) ? `<span class="q-badge q${ord.quality}">${qualityStars(ord.quality)} Q${ord.quality}</span>` : `<span class="tiny muted">Standard</span>`}
         </div>
         <div class="progress-track" style="height:10px;"><div class="progress-fill" id="insp-prod-bar" style="width:${pct}%"></div></div>
         <div style="display:flex;justify-content:space-between;font-size:12px;">
@@ -1560,7 +1565,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
             </div>
             <div style="display:flex;gap:6px;align-items:center;">
               <input id="smart-prod-input" type="text" class="smart-prod-input" placeholder="e.g. 200 or 2hr or 30m" value="${(draft.prodSmartInput ?? '').replace(/"/g, '&quot;')}" data-draft-input="prodSmartInput" data-plot="${plotIndex}" data-recipe="${activeRecipeId}" autocomplete="off" />
-              <button class="btn btn-success btn-sm" data-action="smart-prod-go" data-plot="${plotIndex}" data-recipe="${activeRecipeId}" data-quality="${draft.prodQuality}" data-units="${qParsed.units}" ${qParsed.valid && remainingQueueCapHrs >= 0.05 ? '' : 'disabled'}>Queue</button>
+              <button class="btn btn-success btn-sm" data-action="smart-prod-go" data-plot="${plotIndex}" data-recipe="${activeRecipeId}" data-quality="${sanitizeItemQuality(activeRecipeObj.outputId, draft.prodQuality)}" data-units="${qParsed.units}" ${qParsed.valid && remainingQueueCapHrs >= 0.05 ? '' : 'disabled'}>Queue</button>
             </div>
             <div class="tiny muted" style="margin-top:3px;">${remainingQueueCapHrs.toFixed(1)}h remaining in cap · ${qParsed.summary}</div>
           </div>
@@ -1585,8 +1590,8 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
     const activeRecipeObj = def.recipes.find((r) => r.id === activeRecipeId) ?? def.recipes[0];
 
     const calcRateFor = (rec: typeof def.recipes[number]) => {
-      const maxQ = isForest ? 12 : (s.qualityUnlocks[rec.outputId] ?? 0);
-      const useQ = Math.min(draft.prodQuality, maxQ);
+      const maxQ = !itemSupportsQuality(rec.outputId) ? 0 : isForest ? 12 : (s.qualityUnlocks[rec.outputId] ?? 0);
+      const useQ = sanitizeItemQuality(rec.outputId, Math.min(draft.prodQuality, maxQ));
       const effSpeed = getEffectiveProductionSpeed(s, plot, rec.outputId);
       const baseBatchHrsRaw = isForest ? round2(rec.hoursPerBatch * (1 + useQ * 0.25)) : rec.hoursPerBatch;
       const levelBatchHrs = baseBatchHrsRaw / levelScale;
@@ -1672,7 +1677,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
               <div class="item-cell">
                 <span class="item-ico">${resourceIconSvg(rec.outputId)}</span>
                 <span>${outDef.name}</span>
-                <span class="q-badge q${useQ}">${qualityStars(useQ)}</span>
+                ${itemSupportsQuality(rec.outputId) ? `<span class="q-badge q${useQ}">${qualityStars(useQ)}</span>` : ''}
                 ${modPct !== 0 ? `<span class="mod-chip ${modPct > 0 ? 'pos' : 'neg'}">${modPct > 0 ? '+' : ''}${modPct}% Event</span>` : ''}
               </div>
               <div style="font-size:11px;color:var(--text-2);">
@@ -1683,11 +1688,15 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">${inpPills || `<span class="pos" style="font-size:11px;">No raw inputs required</span>`}</div>
             </div>
             <div class="action-button">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
-                <button class="btn btn-xs" data-action="step-prod-q" data-delta="-1">−</button>
-                <span class="q-badge q${useQ}">Q${useQ} ${useQ > 0 ? qualityStars(useQ) : ''}</span>
-                <button class="btn btn-xs" data-action="step-prod-q" data-delta="1">+</button>
-              </div>
+              ${
+                itemSupportsQuality(rec.outputId)
+                  ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                      <button class="btn btn-xs" data-action="step-prod-q" data-delta="-1">−</button>
+                      <span class="q-badge q${useQ}">Q${useQ} ${useQ > 0 ? qualityStars(useQ) : ''}</span>
+                      <button class="btn btn-xs" data-action="step-prod-q" data-delta="1">+</button>
+                    </div>`
+                  : `<div class="tiny muted" style="text-align:center;padding:3px 0;">Standard (No Q)</div>`
+              }
               <button class="btn btn-success btn-sm" ${canProduce ? '' : 'disabled'} data-action="start-prod" data-plot="${plotIndex}" data-recipe="${rec.id}" data-quality="${useQ}" data-batches="${batches}" ${targetUnitsAttr}>
                 Produce +${totalOut.toLocaleString()}
               </button>
@@ -2009,7 +2018,7 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
             <div class="item-cell">
               <span class="item-ico item-ico-lg">${resourceIconSvg(selItem, 40)}</span>
               <div>
-                <div style="font-size:15px;"><button class="wiki-link" data-action="enc-open-item" data-item="${selItem}">${def.name}</button> <span class="q-badge q${selQ}">${qualityStars(selQ)} Q${selQ}</span> ${blocked ? '<span class="mod-chip neg">Sales Office Only</span>' : ''} ${lotBlocked ? '<span class="mod-chip neg">⛔ Blocked</span>' : ''} ${locked ? '<span class="mod-chip neg">🔒 Locked</span>' : ''} ${lotShowcased ? '<span class="mod-chip pos">★ Profile</span>' : ''}</div>
+                <div style="font-size:15px;"><button class="wiki-link" data-action="enc-open-item" data-item="${selItem}">${def.name}</button> ${itemSupportsQuality(selItem) ? `<span class="q-badge q${selQ}">${qualityStars(selQ)} Q${selQ}</span>` : ''} ${blocked ? '<span class="mod-chip neg">Sales Office Only</span>' : ''} ${lotBlocked ? '<span class="mod-chip neg">⛔ Blocked</span>' : ''} ${locked ? '<span class="mod-chip neg">🔒 Locked</span>' : ''} ${lotShowcased ? '<span class="mod-chip pos">★ Profile</span>' : ''}</div>
                 <div class="panel-sub">Owned: <strong class="mono">${lotQty}</strong> · Spot: <strong class="mono">${fmtMoney(spot)}</strong> · Transport: <strong class="mono">${trUnits}</strong> (have ${trHave})</div>
               </div>
             </div>
@@ -2076,7 +2085,8 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
   const selId = RESOURCES[s.selectedMarketItem] ? s.selectedMarketItem : RESOURCE_LIST[0].id;
   const selDef = RESOURCES[selId];
   const selEntry = s.market[selId];
-  const selQ = s.selectedMarketQuality;
+  const selSupportsQ = itemSupportsQuality(selId);
+  const selQ = sanitizeItemQuality(selId, s.selectedMarketQuality);
   const unitPrice = getSpotPrice(s, selId, selQ);
   const feeRate = getMarketFeeRate(s);
   const ownedQ = getLotQty(s, selId, selQ);
@@ -2127,11 +2137,24 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
     return `<span class="muted">${label}</span>`;
   };
 
-  const bidsHtml = qBook.bids
+  const sortedBids = [...qBook.bids].sort(
+    (a, b) =>
+      b.price - a.price ||
+      (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
+      (a.seq ?? 0) - (b.seq ?? 0)
+  );
+  const sortedAsks = [...qBook.asks].sort(
+    (a, b) =>
+      a.price - b.price ||
+      (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
+      (a.seq ?? 0) - (b.seq ?? 0)
+  );
+
+  const bidsHtml = sortedBids
     .map(
       (b, idx) =>
         `<div class="market-order">
-          <span class="q-badge q${selQ}">${qualityStars(selQ)}</span>
+          ${selSupportsQ ? `<span class="q-badge q${selQ}">${qualityStars(selQ)}</span>` : ''}
           <span class="mono">${b.qty}</span>
           ${renderSellerCell(b.seller, `Buyer #${idx + 1}`)}
           <span class="mono pos"><strong>${fmtMoney(b.price)}</strong></span>
@@ -2139,11 +2162,11 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
     )
     .join('');
 
-  const asksHtml = qBook.asks
+  const asksHtml = sortedAsks
     .map(
       (a, idx) =>
         `<div class="market-order">
-          <span class="q-badge q${selQ}">${qualityStars(selQ)}</span>
+          ${selSupportsQ ? `<span class="q-badge q${selQ}">${qualityStars(selQ)}</span>` : ''}
           <span class="mono">${a.qty}</span>
           ${renderSellerCell(a.seller, `Seller #${idx + 1}`)}
           <span class="mono neg"><strong>${fmtMoney(a.price)}</strong></span>
@@ -2270,22 +2293,27 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
           <div class="sub-card" style="padding:0;overflow:hidden;">
-            <div style="padding:6px 8px;font-size:11px;font-weight:700;background:var(--table-head-bg);color:var(--simco-green);border-bottom:1px solid var(--border);">ORDER BOOK BIDS</div>
-            ${bidsHtml}
+            <div style="padding:6px 8px;font-size:11px;font-weight:700;background:var(--table-head-bg);color:var(--simco-green);border-bottom:1px solid var(--border);">ORDER BOOK BIDS (${sortedBids.length})</div>
+            <div class="scroll-list" data-scroll-id="mkt-bids" style="max-height:240px;">${bidsHtml}</div>
           </div>
           <div class="sub-card" style="padding:0;overflow:hidden;">
-            <div style="padding:6px 8px;font-size:11px;font-weight:700;background:var(--table-head-bg);color:var(--danger-bg);border-bottom:1px solid var(--border);">ORDER BOOK ASKS</div>
-            ${asksHtml}
+            <div style="padding:6px 8px;font-size:11px;font-weight:700;background:var(--table-head-bg);color:var(--danger-bg);border-bottom:1px solid var(--border);">ORDER BOOK ASKS (${sortedAsks.length})</div>
+            <div class="scroll-list" data-scroll-id="mkt-asks" style="max-height:240px;">${asksHtml}</div>
           </div>
         </div>
 
         <div class="sub-card highlight">
           <div class="form-row">
             <div class="field">
-              <label>Quality Tier (Q0–Q12)</label>
-              <select data-action="select-market-quality">
-                ${Array.from({ length: 13 }, (_, q) => `<option value="${q}" ${selQ === q ? 'selected' : ''}>Q${q} ${q > 0 ? qualityStars(q) : ''} (${fmtMoney(getSpotPrice(s, selId, q))}) · Owned ${getLotQty(s, selId, q)}</option>`).join('')}
-              </select>
+              ${
+                selSupportsQ
+                  ? `<label>Quality Tier (Q0–Q12)</label>
+                     <select data-action="select-market-quality">
+                       ${Array.from({ length: 13 }, (_, q) => `<option value="${q}" ${selQ === q ? 'selected' : ''}>Q${q} ${q > 0 ? qualityStars(q) : ''} (${fmtMoney(getSpotPrice(s, selId, q))}) · Owned ${getLotQty(s, selId, q)}</option>`).join('')}
+                     </select>`
+                  : `<label>Quality Tier</label>
+                     <div class="tiny muted" style="padding:7px 0;">Standard (No quality tiers) · Owned ${getLotQty(s, selId, 0)}</div>`
+              }
             </div>
             <div class="field" style="max-width:110px;">
               <label>Trade Qty</label>
@@ -2303,7 +2331,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           </div>
           ${!trOk ? `<div class="mod-chip neg" style="margin-bottom:6px;">Need ${trNeed.toLocaleString()} Transport units in Warehouse to sell (Power, Water, Transport &amp; Construction units are exempt)</div>` : ''}
           ${NON_EXCHANGEABLE_ITEMS.has(selId) ? `<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;"><span class="mod-chip neg">Aerospace end product — sell via Sales Office or Contracts only</span><button class="btn btn-xs btn-primary" data-action="jump-sales-office">Go to Sales Office</button></div>` : ''}
-          ${lockedSel ? `<div class="mod-chip neg" style="margin-bottom:6px;">🔒 Lot Q${selQ} is locked in Warehouse</div>` : ''}
+          ${lockedSel ? `<div class="mod-chip neg" style="margin-bottom:6px;">🔒 Lot${selSupportsQ ? ` Q${selQ}` : ''} is locked in Warehouse</div>` : ''}
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <button class="btn btn-primary" ${hasEnoughCash(s, buyTotal) && !NON_EXCHANGEABLE_ITEMS.has(selId) ? '' : 'disabled'} data-action="market-buy">Buy · ${fmtMoney(buyTotal)}</button>
             <button class="btn btn-amber" ${ownedQ >= qty && trOk && !NON_EXCHANGEABLE_ITEMS.has(selId) && !lockedSel ? '' : 'disabled'} data-action="market-sell">Sell · ${fmtMoney(sellTotal)}</button>
@@ -2319,7 +2347,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
             <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--text-2);">Your Open Orders</div>
             ${s.exchangeOrders.filter((o) => o.status === 'OPEN').map((o) => `
               <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
-                <span class="mono">${o.type} ${o.quantity}× ${RESOURCES[o.itemId]?.name ?? o.itemId} Q${o.quality} @ ${fmtMoney(o.unitPrice)}</span>
+                <span class="mono">${o.type} ${o.quantity}× ${RESOURCES[o.itemId]?.name ?? o.itemId}${itemSupportsQuality(o.itemId) ? ` Q${o.quality}` : ''} @ ${fmtMoney(o.unitPrice)}</span>
                 <button class="btn btn-xs btn-danger" data-action="cancel-exch-order" data-id="${o.id}">Cancel</button>
               </div>
             `).join('')}
@@ -2703,7 +2731,7 @@ function renderRdContent(s: GameState, draft: UiDraft): string {
 
   const query = draft.rdSearch.trim().toLowerCase();
   const filtered = RESOURCE_LIST.filter((r) => {
-    if (r.category === 'research') return false;
+    if (r.category === 'research' || !itemSupportsQuality(r.id)) return false;
     if (draft.rdCategory !== 'all' && r.category !== draft.rdCategory) return false;
     if (query && !r.name.toLowerCase().includes(query)) return false;
     return true;
@@ -2804,7 +2832,7 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
                   <span class="q-badge">${isSellToAi ? 'PARTNER BUYS' : 'PARTNER SELLS'}</span>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;">
-                  <div class="item-cell"><span class="item-ico">${resourceIconSvg(c.itemId)}</span><span>${c.qty} × <button class="wiki-link" data-action="enc-open-item" data-item="${c.itemId}">${RESOURCES[c.itemId]?.name ?? c.itemId}</button> <span class="q-badge q${c.quality}">Q${c.quality}</span></span></div>
+                  <div class="item-cell"><span class="item-ico">${resourceIconSvg(c.itemId)}</span><span>${c.qty} × <button class="wiki-link" data-action="enc-open-item" data-item="${c.itemId}">${RESOURCES[c.itemId]?.name ?? c.itemId}</button>${itemSupportsQuality(c.itemId) ? ` <span class="q-badge q${c.quality}">Q${c.quality}</span>` : ''}</span></div>
                   <div class="mono"><strong class="${(() => {
                     const lastP = getPartnerLastContractPrice(s, c.partnerId, c.itemId, c.quality);
                     if (lastP === null) return '';
@@ -2823,22 +2851,16 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
           })
           .join('');
 
-  const spotRef = getSpotPrice(s, draft.contractItem, draft.contractQuality);
-  const acceptChance = estimateContractAcceptance(s, draft.contractPartner, draft.contractDirection, draft.contractItem, draft.contractQuality, draft.contractPrice);
+  const ctrSupportsQ = itemSupportsQuality(draft.contractItem);
+  const ctrQ = sanitizeItemQuality(draft.contractItem, draft.contractQuality);
+  const spotRef = getSpotPrice(s, draft.contractItem, ctrQ);
+  const acceptChance = estimateContractAcceptance(s, draft.contractPartner, draft.contractDirection, draft.contractItem, ctrQ, draft.contractPrice);
   const totalOfferVal = draft.contractQty * draft.contractPrice;
   const ctrTrExempt = isTransportExempt(draft.contractItem);
   const ctrTrNeed = draft.contractDirection === 'buy_from_player' ? getTransportCost(draft.contractItem, draft.contractQty, true) : 0;
   const ctrTrHave = Math.floor(getStockQty(s, 'transport', 0));
   const ctrTrOk = draft.contractDirection !== 'buy_from_player' || s.devMode || ctrTrExempt || ctrTrHave >= ctrTrNeed;
-  const canSend = draft.contractDirection === 'buy_from_player' ? getLotQty(s, draft.contractItem, draft.contractQuality) >= draft.contractQty && ctrTrOk : hasEnoughCash(s, totalOfferVal);
-
-  const groupedOptions = MARKET_CATS.filter((c) => c.id !== 'all')
-    .map((cat) => {
-      const catItems = RESOURCE_LIST.filter((r) => r.category === (cat.id as ResourceCategory));
-      if (catItems.length === 0) return '';
-      return `<optgroup label="${cat.label}">${catItems.map((r) => `<option value="${r.id}" ${draft.contractItem === r.id ? 'selected' : ''}>${r.name}</option>`).join('')}</optgroup>`;
-    })
-    .join('');
+  const canSend = draft.contractDirection === 'buy_from_player' ? getLotQty(s, draft.contractItem, ctrQ) >= draft.contractQty && ctrTrOk : hasEnoughCash(s, totalOfferVal);
 
   return `
     <div class="split-2">
@@ -2865,11 +2887,15 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
             <div class="field"><label>Type</label><select data-draft="contractDirection"><option value="buy_from_player" ${draft.contractDirection === 'buy_from_player' ? 'selected' : ''}>Sell to Partner</option><option value="sell_to_player" ${draft.contractDirection === 'sell_to_player' ? 'selected' : ''}>Buy from Partner</option></select></div>
           </div>
           <div class="form-row">
-            <div class="field"><label>Product</label><select data-draft="contractItem">${groupedOptions}</select></div>
-            <div class="field" style="max-width:90px;"><label>Quality</label><select data-draft="contractQuality">${Array.from({ length: 13 }, (_, q) => `<option value="${q}" ${draft.contractQuality === q ? 'selected' : ''}>Q${q}</option>`).join('')}</select></div>
+            <div class="field"><label>Product</label>${renderSearchableItemPicker({ pickerId: 'contract-item', scope: 'all_active', value: draft.contractItem, field: 'contractItem', ariaLabel: 'Select contract product' })}</div>
+            <div class="field" style="max-width:96px;"><label>Quality</label>${
+              ctrSupportsQ
+                ? `<select data-draft="contractQuality">${Array.from({ length: 13 }, (_, q) => `<option value="${q}" ${ctrQ === q ? 'selected' : ''}>Q${q}</option>`).join('')}</select>`
+                : `<div class="tiny muted" style="padding:7px 2px;">No Q</div>`
+            }</div>
           </div>
           <div class="form-row">
-            <div class="field"><label>Qty (Owned Q${draft.contractQuality}: ${getLotQty(s, draft.contractItem, draft.contractQuality)})</label><input type="number" min="1" value="${draft.contractQty}" data-draft="contractQty" /></div>
+            <div class="field"><label>Qty (Owned${ctrSupportsQ ? ` Q${ctrQ}` : ''}: ${getLotQty(s, draft.contractItem, ctrQ)})</label><input type="number" min="1" value="${draft.contractQty}" data-draft="contractQty" /></div>
             <div class="field"><label>Price (Spot ${fmtMoney(spotRef)})</label><input type="number" min="0.05" step="0.05" value="${draft.contractPrice}" data-draft="contractPrice" /></div>
           </div>
           <div style="display:flex;justify-content:space-between;font-size:12px;"><span>Total: <strong class="mono">${fmtMoney(totalOfferVal)}</strong></span><span>Odds: <strong class="mono ${acceptChance >= 70 ? 'pos' : acceptChance >= 40 ? 'warn' : 'neg'}">${acceptChance}%</strong></span></div>
@@ -2903,11 +2929,11 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
           <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
             <input type="number" min="1" value="${draft.standingOrderQty}" data-draft="standingOrderQty" style="width:72px;height:28px;font-size:12px;" title="Daily Qty" />
             <input type="number" min="0.05" step="0.05" value="${draft.standingOrderPrice}" data-draft="standingOrderPrice" style="width:78px;height:28px;font-size:12px;" title="Unit Price" />
-            <button class="btn btn-xs btn-success" data-action="create-standing-order">+ Add for ${RESOURCES[draft.contractItem]?.name ?? draft.contractItem} Q${draft.contractQuality}</button>
+            <button class="btn btn-xs btn-success" data-action="create-standing-order">+ Add for ${RESOURCES[draft.contractItem]?.name ?? draft.contractItem}${ctrSupportsQ ? ` Q${ctrQ}` : ''}</button>
           </div>
           ${(s.standingOrders ?? []).length === 0 ? `<div class="panel-sub" style="margin-top:4px;">No standing orders yet. Uses the selected Partner, Type, Product &amp; Quality above.</div>` : (s.standingOrders ?? []).map((so) => `
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:5px;padding-top:4px;border-top:1px solid var(--border);gap:6px;">
-              <span><b>${so.direction === 'buy_from_player' ? 'SELL' : 'BUY'}</b> ${so.dailyQty}× ${RESOURCES[so.itemId]?.name ?? so.itemId} Q${so.quality} @ <span class="mono">${fmtMoney(so.unitPrice)}</span></span>
+              <span><b>${so.direction === 'buy_from_player' ? 'SELL' : 'BUY'}</b> ${so.dailyQty}× ${RESOURCES[so.itemId]?.name ?? so.itemId}${itemSupportsQuality(so.itemId) ? ` Q${so.quality}` : ''} @ <span class="mono">${fmtMoney(so.unitPrice)}</span></span>
               <span style="display:flex;gap:4px;">
                 <button class="btn btn-xs ${so.enabled ? 'btn-success' : ''}" data-action="toggle-standing-order" data-id="${so.id}">${so.enabled ? 'ON' : 'OFF'}</button>
                 <button class="btn btn-xs btn-danger" data-action="delete-standing-order" data-id="${so.id}">✕</button>
@@ -2915,7 +2941,7 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
             </div>
           `).join('')}
         </div>
-        ${s.contractHistory.length > 0 ? `<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>ID</th><th>Item</th><th>Terms</th><th>Status</th><th></th></tr></thead><tbody>${s.contractHistory.slice(0, 6).map((c) => `<tr><td class="mono">${c.id}</td><td>${RESOURCES[c.itemId]?.name ?? c.itemId} Q${c.quality}</td><td class="mono">${c.qty} @ ${fmtMoney(c.unitPrice)}</td><td><span class="q-badge">${c.status}</span></td><td><button class="btn btn-xs" data-action="save-contract-template" data-id="${c.id}" title="Save as reusable template">★ Save</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+        ${s.contractHistory.length > 0 ? `<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>ID</th><th>Item</th><th>Terms</th><th>Status</th><th></th></tr></thead><tbody>${s.contractHistory.slice(0, 6).map((c) => `<tr><td class="mono">${c.id}</td><td>${RESOURCES[c.itemId]?.name ?? c.itemId}${itemSupportsQuality(c.itemId) ? ` Q${c.quality}` : ''}</td><td class="mono">${c.qty} @ ${fmtMoney(c.unitPrice)}</td><td><span class="q-badge">${c.status}</span></td><td><button class="btn btn-xs" data-action="save-contract-template" data-id="${c.id}" title="Save as reusable template">★ Save</button></td></tr>`).join('')}</tbody></table></div>` : ''}
       </aside>
     </div>
   `;
@@ -3630,7 +3656,9 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
     case 'exchange_lab': {
       const ex = draft.exchangeLab;
       const lex = hasLiveExchangeState(s) ? getLiveExchangeState(s) : null;
-      return `${mob}:exlab:${ex.activeView}:${ex.selectedItemId}:${ex.selectedQuality}:${ex.selectedCompanyId}:${ex.companySearch}:${ex.logTypeFilter}:${ex.logItemFilter}:${ex.logCompanyFilter}:${ex.confirmResetOpen ? 1 : 0}:${ex.lastResult?.summary ?? ''}:${lex ? `${lex.simHour}:${lex.nextLogSeq}:${lex.liveExchangeLog.length}:${lex.nextOrderSeq}` : 'init'}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}`;
+      const qVis = ensureChartVisibleQualities(ex).map((v) => (v ? '1' : '0')).join('');
+      const coEvLen = lex?.companyMap[ex.selectedCompanyId]?.eventLog.length ?? 0;
+      return `${mob}:exlab:${ex.activeView}:${ex.selectedItemId}:${ex.selectedQuality}:${ex.chartRangeHours}:${qVis}:${ex.selectedCompanyId}:${ex.companySearch}:${ex.companyEventTypeFilter}:${ex.companyEventSearch}:${coEvLen}:${ex.logTypeFilter}:${ex.logItemFilter}:${ex.logCompanyFilter}:${ex.confirmResetOpen ? 1 : 0}:${ex.lastResult?.summary ?? ''}:${lex ? `${lex.simHour}:${lex.nextLogSeq}:${lex.liveExchangeLog.length}:${lex.nextOrderSeq}` : 'init'}:${s.exchangeOrders.filter((o) => o.status === 'OPEN').length}`;
     }
     default:
       return '';
@@ -3851,7 +3879,7 @@ function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PAR
             ? `<div style="display:flex;align-items:center;gap:8px;font-weight:700;">
                  ${itemDef ? `<img src="${getItemArtworkUrl(prod.outputId)}" style="width:26px;height:26px;object-fit:contain;" />` : ''}
                  <div>
-                   <div>Producing ${itemDef?.name ?? prod.outputId} <span class="q-badge q${prod.quality}">Q${prod.quality}</span></div>
+                   <div>Producing ${itemDef?.name ?? prod.outputId}${itemSupportsQuality(prod.outputId) ? ` <span class="q-badge q${prod.quality}">Q${prod.quality}</span>` : ''}</div>
                    <div class="tiny muted mono">${prodTotalUnits.toLocaleString()} units total · ${prodRatePerHr.toFixed(1)} u/hr</div>
                  </div>
                </div>
@@ -3865,7 +3893,7 @@ function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PAR
             ? `<div style="display:flex;align-items:center;gap:8px;font-weight:700;">
                  ${itemDef ? `<img src="${getItemArtworkUrl(ret.itemId)}" style="width:26px;height:26px;object-fit:contain;" />` : ''}
                  <div>
-                   <div>Retailing ${itemDef?.name ?? ret.itemId} <span class="q-badge q${ret.quality}">Q${ret.quality}</span></div>
+                   <div>Retailing ${itemDef?.name ?? ret.itemId}${itemSupportsQuality(ret.itemId) ? ` <span class="q-badge q${ret.quality}">Q${ret.quality}</span>` : ''}</div>
                    <div class="tiny muted mono">Price: ${fmtMoney(ret.unitPrice)}/u · ~${retRatePerHr.toFixed(1)} u/hr</div>
                  </div>
                </div>
@@ -3888,7 +3916,7 @@ function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PAR
             return `<div class="tiny" style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid var(--border);gap:6px;">
               <span style="display:inline-flex;align-items:center;gap:4px;">
                 ${qDef ? `<img src="${getItemArtworkUrl(q.outputId)}" style="width:14px;height:14px;object-fit:contain;" />` : ''}
-                <b>#${qi + 1}</b> ${qDef?.name ?? q.outputId} <span class="q-badge q${q.quality}">Q${q.quality}</span>
+                <b>#${qi + 1}</b> ${qDef?.name ?? q.outputId}${itemSupportsQuality(q.outputId) ? ` <span class="q-badge q${q.quality}">Q${q.quality}</span>` : ''}
               </span>
               <span class="mono">${Math.floor(q.targetUnits ?? q.batchesTotal).toLocaleString()}u · ${fmtShortHm(qHrs)}</span>
             </div>`;
@@ -4173,6 +4201,15 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
     if (s.selectedTab === 'market') {
       updateMarketPricesInPlace(el, s);
     }
+    return;
+  }
+
+  if (
+    s.selectedTab === 'exchange_lab' &&
+    lastWorkspaceKey.startsWith(`${mob}:exlab:`) &&
+    patchExchangeLabDom(el, s, draft.exchangeLab)
+  ) {
+    lastWorkspaceKey = nextKey;
     return;
   }
 

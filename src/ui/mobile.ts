@@ -4,6 +4,7 @@ import {
   BUILDINGS,
   RECREATION_BUILDINGS,
   RESOURCES,
+  itemSupportsQuality,
 } from '../data/catalog';
 import {
   getBuildingVisualTier,
@@ -247,7 +248,9 @@ export function computeMobileProdCalc(
   const effSpeed = getEffectiveProductionSpeed(s, plot, rec.outputId);
   const ratePerHr = (rec.outputQty / Math.max(0.05, rec.hoursPerBatch)) * levelScale * effSpeed;
   const maxQueueHrs = getMaxQueueHours(s.playerLevel);
-  const useQ = Math.min(requestedQuality, s.qualityUnlocks[rec.outputId] ?? 0);
+  const useQ = itemSupportsQuality(rec.outputId)
+    ? Math.min(requestedQuality, s.qualityUnlocks[rec.outputId] ?? 0)
+    : 0;
   const reqInputQ = useQ >= 1 ? useQ - 1 : 0;
 
   const maxCalc = computeMaxProducibleUnits(s, rec, reqInputQ, ratePerHr, hourlyWage, maxQueueHrs);
@@ -1024,7 +1027,7 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
                       <div class="mob-prod-tile-top">
                         <div class="mob-prod-meta">
                           <span class="mob-prod-owned">${boxStackIconSvg(14)} ${fmtCompactQty(Math.floor(lot.qty))}</span>
-                          <span class="mob-prod-batch">Q${lot.quality}</span>
+                          ${itemSupportsQuality(lot.itemId) ? `<span class="mob-prod-batch">Q${lot.quality}</span>` : ''}
                         </div>
                         <img class="mob-prod-art" src="${getItemArtworkUrl(lot.itemId)}" alt="${RESOURCES[lot.itemId]?.name ?? lot.itemId}" loading="lazy" />
                       </div>
