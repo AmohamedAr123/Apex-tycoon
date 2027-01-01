@@ -1728,7 +1728,8 @@ const SHARED_BATCH_OMIT_KEYS = new Set(['d', 'h', 'sea', 'phase', 'phaseMult', '
 export function buildBatchedPlanningSnapshot(
   s: GameState,
   companies: AiCompanyState[],
-  batchSize: number = DEFAULT_AI_BATCH_SIZE
+  batchSize: number = DEFAULT_AI_BATCH_SIZE,
+  marketSourceState: GameState = s
 ): BatchedPlanningSnapshot {
   const limit = Math.max(1, Math.floor(batchSize));
   const batch = companies.filter(Boolean).slice(0, limit);
@@ -1738,7 +1739,7 @@ export function buildBatchedPlanningSnapshot(
   const isolatedCompanies: Array<Record<string, unknown>> = [];
 
   for (const co of batch) {
-    const snap = buildUnifiedCompactSnapshot(s, co);
+    const snap = buildUnifiedCompactSnapshot(marketSourceState, co);
     const px = snap.px as Record<string, number> | undefined;
     if (px && typeof px === 'object') {
       for (const [k, v] of Object.entries(px)) {
@@ -1767,9 +1768,73 @@ export function buildBatchedPlanningSnapshot(
     };
     for (const [k, v] of Object.entries(snap)) {
       if (SHARED_BATCH_OMIT_KEYS.has(k) || k === 'id') continue;
+      if (k === 'strat') {
+        isolated.planMeta = v;
+        continue;
+      }
       isolated[k] = v;
     }
     isolatedCompanies.push(isolated);
+  }
+
+  // Ensure shared.mkt stays populated with real liquidity data (handles dry-run clones & fresh worlds)
+  if (mergedMktMap.size < 12 && hasLiveExchangeState(marketSourceState)) {
+    const lex = getLiveExchangeState(marketSourceState);
+    const activeBooks = Object.values(lex.books)
+      .map((book) => {
+        const openAskQty = Math.round(book.asks.reduce((sum, a) => sum + (a.qty > 0 ? a.qty : 0), 0));
+        const waitingDemandQty = Math.round(
+          book.waitingDemand.reduce((sum, w) => sum + (w.qty > 0 ? w.qty : 0), 0)
+        );
+        const vol24h = Math.round(book.vol24h ?? 0);
+        return {
+          key: `${book.itemId}:Q${book.quality}`,
+          row: [book.itemId, book.quality, openAskQty, waitingDemandQty, vol24h] as [
+            string,
+            number,
+            number,
+            number,
+            number,
+          ],
+          score: vol24h + openAskQty * 2 + waitingDemandQty * 3,
+        };
+      })
+      .filter((x) => x.score > 0 && RESOURCES[x.row[0]] && !NON_EXCHANGEABLE_ITEMS.has(x.row[0]))
+      .sort((a, b) => b.score - a.score);
+    for (const b of activeBooks) {
+      if (mergedMktMap.size >= 30) break;
+      if (!mergedMktMap.has(b.key)) {
+        mergedMktMap.set(b.key, b.row);
+      }
+    }
+  }
+
+  // Fallback to legacy s.market order books when live exchange WeakMap isn't populated for this state
+  if (mergedMktMap.size === 0 && marketSourceState.market) {
+    const relevantItems = new Set<string>(Object.keys(mergedPx));
+    for (const co of batch) {
+      for (const id of co.preferredItems) relevantItems.add(id);
+    }
+    const candidates: Array<{ key: string; row: [string, number, number, number, number]; score: number }> = [];
+    for (const [itemId, entry] of Object.entries(marketSourceState.market)) {
+      if (!entry || !RESOURCES[itemId] || NON_EXCHANGEABLE_ITEMS.has(itemId)) continue;
+      const openAskQty = Math.round((entry.asks ?? []).reduce((sum, a) => sum + (a.qty > 0 ? a.qty : 0), 0));
+      const waitingDemandQty = Math.round((entry.bids ?? []).reduce((sum, b) => sum + (b.qty > 0 ? b.qty : 0), 0));
+      const vol24h = Math.round(entry.volume24h ?? 0);
+      const relevanceBoost = relevantItems.has(itemId) ? 100_000 : 0;
+      const score = relevanceBoost + vol24h + openAskQty + waitingDemandQty;
+      if (relevantItems.has(itemId) || openAskQty > 0 || waitingDemandQty > 0 || vol24h > 0) {
+        candidates.push({
+          key: `${itemId}:Q0`,
+          row: [itemId, 0, openAskQty, waitingDemandQty, vol24h],
+          score,
+        });
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    for (const c of candidates.slice(0, 30)) {
+      mergedMktMap.set(c.key, c.row);
+    }
   }
 
   return {

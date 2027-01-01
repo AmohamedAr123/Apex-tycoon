@@ -11,6 +11,7 @@ import {
   simulateCandidateRoute,
 } from './routeSimulator';
 import { buildBatchedPlanningSnapshot } from './snapshot';
+import { SUBMIT_BATCH_ROUTES_TOOL_NAME } from './tools';
 import type { AiCompanyState } from './types';
 
 function makeBatchCompanies(s: ReturnType<typeof createInitialState>, count: number): AiCompanyState[] {
@@ -419,5 +420,194 @@ test('7. Compact tuple JSON, Pass 2 patch resolution, and differentiated profit-
   assert.equal(a2.buildings[0].level, 4);
   assert.ok(sim2.simulations[0].deltaVsPass1Best);
 });
+
+test('8. 8-element tuple with robots flag shifts targetItemId, strips pipe placeholder, and resets >12 quality to Q0', () => {
+  const s = createInitialState();
+  const [co] = makeBatchCompanies(s, 1);
+
+  const payload = JSON.stringify({
+    c: [
+      {
+        id: co.id,
+        th: 'Copied robots flag into tuple.',
+        r: [
+          ['A', 'Apples', 'Grow apples', [[0, 'farm', 5, 1, 'apples', 'i|m|o|r|d', 404, 24]], 'Run', 0],
+          ['B', 'Grain', 'Invalid item warns', [[0, 'farm', 2, 'nonexistent_item', 'o', 0, 24]], 'Run', 0],
+          ['C', 'Water', 'Standard tuple', [[0, 'reservoir', 2, 'water', 'i', 1, 20]], 'Run', 0],
+        ],
+      },
+    ],
+  });
+
+  const parsed = parseBatchCandidateRoutes(payload, [co], ['A', 'B', 'C']);
+  const routeA = parsed.byCompanyId.get(co.id)?.find((r) => r.id === 'A')!;
+  assert.equal(routeA.buildings[0].targetItemId, 'apples');
+  assert.equal(routeA.buildings[0].quality, 0, '404 dailyOutput must reset to Q0, NOT clamp to Q12');
+  assert.equal(routeA.buildings[0].stageRole, undefined, 'Literal pipe placeholder must normalize to undefined');
+  assert.equal(routeA.buildings[0].hours, 24);
+  assert.ok(parsed.warnings.some((w) => w.includes('404') && w.includes('reset to Q0')));
+
+  const sim = simulateBatchRoutes(s, [co], parsed.byCompanyId, {
+    thoughtsByCompanyId: parsed.thoughtsByCompanyId,
+  });
+  const simA = sim.simulations[0].routes.find((r) => r.id === 'A')!;
+  assert.equal(simA.buildings[0].targetItemId, 'apples');
+  assert.equal(simA.buildings[0].quality, 0);
+  assert.equal(simA.buildings[0].stageRole, 'output');
+  // Route B had nonexistent_item -> warning must be emitted rather than silently substituting
+  assert.ok(sim.warnings.some((w) => w.includes('nonexistent_item') && w.includes(co.id) && w.includes('farm')));
+});
+
+test('9. Half-quoted key repair (,r":[ -> ,"r":[ and ,"r:[ -> ,"r":[) recovers solstice', () => {
+  const s = createInitialState();
+  const [solstice] = makeBatchCompanies(s, 1);
+  solstice.id = 'solstice';
+  solstice.name = 'Solstice';
+  s.aiCompanies![solstice.id] = solstice;
+
+  const malformed = `{"c":[{"id":"solstice","th":"Keep fresh supply",r":[["A","Grocery","Sell apples",[[0,"grocery_store",2,"apples","r",0,24]],"Sell",0],["B","Farm","Grow grain",[[0,"farm",2,"grain","o",0,24]],"Grow",0],["C","Mill","Mill flour",[[0,"mill",1,"flour","o",0,24]],"Mill",0]]}]}`;
+  const parsed = parseBatchCandidateRoutes(malformed, [solstice], ['A', 'B', 'C']);
+  assert.equal(parsed.byCompanyId.get('solstice')?.length, 3);
+  assert.equal(parsed.thoughtsByCompanyId.get('solstice'), 'Keep fresh supply');
+
+  const missingClose = `{"c":[{"id":"solstice","th":"Missing close quote","r:[["A","Farm","Grow",[[0,"farm",1,"grain","o",0,24]],"Grow",0],["B","Farm","Grow2",[[0,"farm",2,"grain","o",0,24]],"Grow",0],["C","Water","Pump",[[0,"reservoir",1,"water","i",0,24]],"Pump",0]]}]}`;
+  const parsed2 = parseBatchCandidateRoutes(missingClose, [solstice], ['A', 'B', 'C']);
+  assert.equal(parsed2.byCompanyId.get('solstice')?.length, 3);
+});
+
+test('10. Retail-only losing route does NOT get independenceScore 100 or beat a profitable manufacturing route', () => {
+  const s = createInitialState();
+  const [co] = makeBatchCompanies(s, 1);
+  co.id = 'vanguard_auto';
+  co.name = 'Vanguard Auto';
+  co.cash = 500_000;
+  s.aiCompanies![co.id] = co;
+
+  const parsed = new Map();
+  parsed.set(co.id, [
+    {
+      id: 'A',
+      label: 'Losing Car Dealership',
+      rationale: 'Retail only',
+      buildings: [
+        { plotIndex: 0, buildingType: 'car_dealership', level: 1, targetItemId: 'economy_e_car', stageRole: 'retail', quality: 0, hours: 24 },
+      ],
+    },
+    {
+      id: 'B',
+      label: 'Profitable EV Manufacturing',
+      rationale: 'Produce high-margin cars',
+      buildings: [
+        { plotIndex: 0, buildingType: 'car_factory', level: 3, targetItemId: 'economy_e_car', stageRole: 'output', quality: 0, hours: 24 },
+      ],
+    },
+  ]);
+
+  const res = simulateBatchRoutes(s, [co], parsed);
+  const sim = res.simulations[0];
+  const dealership = sim.routes.find((r) => r.id === 'A')!;
+  const factory = sim.routes.find((r) => r.id === 'B')!;
+  assert.ok((dealership.selfSufficiencyPct ?? 100) < 100, `Expected retail-only selfSufficiencyPct < 100, got ${dealership.selfSufficiencyPct}`);
+  assert.ok((dealership.independenceScore ?? 100) < 100, `Expected retail-only independenceScore < 100, got ${dealership.independenceScore}`);
+  if (dealership.estNetProfit24h < 0 && factory.estNetProfit24h > dealership.estNetProfit24h) {
+    assert.equal(sim.bestRouteId, 'B', `Profitable route B should beat losing retail-only route A (A score=${dealership.balanceScore}, B score=${factory.balanceScore})`);
+  }
+});
+
+test('11. Pass 2 submit_batch_routes tool call + empty raw text achieves 10/10 AI planned and simulates pre-mutation', async () => {
+  const s = createInitialState();
+  const batch = makeBatchCompanies(s, 10);
+  // Ensure every company has a baseline plot
+  for (const co of batch) {
+    co.cash = 200_000;
+  }
+  const origCash0 = batch[0].cash;
+
+  let callCount = 0;
+  const trace = await runBatchedStrategicReview(s, batch, {
+    batchSize: 10,
+    dryRun: true,
+    plannerCaller: async (params) => {
+      callCount++;
+      if (callCount === 1) {
+        const c = batch.map((co) => ({
+          id: co.id,
+          th: 'Pass 1 full campus',
+          r: [
+            ['A', 'Profit', 'Sell output', [[0, 'power_plant', 2, 'power', 'o', 0, 24]], 'Run', 0],
+            ['B', 'Balanced', 'Mixed line', [[0, 'reservoir', 1, 'water', 'i', 0, 24], [1, 'power_plant', 1, 'power', 'o', 0, 24]], 'Run', 0],
+            ['C', 'Scale', 'Higher level', [[0, 'power_plant', 3, 'power', 'o', 0, 24]], 'Run', 0],
+          ],
+        }));
+        return {
+          ok: true,
+          modelUsed: 'gemini-3.5-flash-lite' as const,
+          text: JSON.stringify({ c }),
+          thoughts: 'Pass 1 thoughts',
+          toolCalls: [],
+        };
+      }
+
+      // Pass 2: verify submit_batch_routes is declared and return empty text + structured tool call + operational tool call
+      const toolNames = (params.tools ?? []).map((t) => String((t as { name?: string }).name));
+      assert.ok(toolNames.includes(SUBMIT_BATCH_ROUTES_TOOL_NAME), 'Pass 2 tools must include submit_batch_routes');
+
+      const submittedCompanies = batch.map((co) => ({
+        id: co.id,
+        thought: `Improved ${co.name} via submit_batch_routes`,
+        routes: [
+          {
+            id: 'A2',
+            from: 'A',
+            label: 'Boosted Power',
+            rationale: 'Higher profit',
+            changes: [{ plotIndex: 0, buildingType: 'power_plant', level: 3, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+            cashImpactEst: -1000,
+          },
+          { id: 'B2', from: 'B', label: 'Keep B', rationale: 'Balanced', changes: [] },
+          { id: 'C2', from: 'C', label: 'Keep C', rationale: 'Scale', changes: [] },
+        ],
+      }));
+
+      return {
+        ok: true,
+        modelUsed: 'gemini-3.5-flash-lite' as const,
+        text: '', // Simulates Gemini emitting tool calls with empty text!
+        thoughts: 'Pass 2 structured submit',
+        toolCalls: [
+          {
+            name: SUBMIT_BATCH_ROUTES_TOOL_NAME,
+            arguments: { companies: submittedCompanies },
+          },
+          {
+            name: 'update_long_term_plan',
+            arguments: {
+              companyId: batch[0].id,
+              currentGoal: 'Execute A2 boosted power',
+              horizonHours: 24,
+              phase: 'optimization',
+              planSteps: ['Keep power maxed'],
+            },
+          },
+        ],
+      };
+    },
+  });
+
+  assert.equal(trace.rpdUsed, 2);
+  const p2 = trace.passes[1];
+  assert.ok(p2.rawOutput.includes(batch[0].id), 'Pass 2 rawOutput should capture submitted JSON');
+  const p2Sims = p2.routeSimulations ?? [];
+  assert.equal(p2Sims.length, 10);
+  const aiPlannedCount = p2Sims.filter((sim) => sim.planSource === 'ai').length;
+  assert.equal(aiPlannedCount, 10, `Expected 10/10 AI-planned companies in Pass 2, got ${aiPlannedCount}`);
+  assert.equal(p2Sims[0].companyThought, `Improved ${batch[0].name} via submit_batch_routes`);
+  // Dry-run state remains isolated
+  assert.equal(s.aiCompanies![batch[0].id].cash, origCash0);
+  // Check shared.mkt is populated in batch snapshot even on fresh/dry-run states
+  const parsedShared = JSON.parse(trace.passes[0].promptSections.sharedJson) as { mkt?: unknown[] };
+  assert.ok(Array.isArray(parsedShared.mkt) && parsedShared.mkt.length > 0, 'Expected shared.mkt to be populated');
+});
+
 
 

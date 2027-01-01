@@ -1983,13 +1983,101 @@ export function executeAiTool(
   }
 }
 
+export const SUBMIT_BATCH_ROUTES_TOOL_NAME = 'submit_batch_routes';
+
+const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
+  type: 'function',
+  name: SUBMIT_BATCH_ROUTES_TOOL_NAME,
+  description:
+    'Submit 3 improved candidate routes (A2, B2, C2) and per-company thoughts for ALL companies in ALLOWED_COMPANIES. Call this FIRST before operational tools so route simulations run cleanly.',
+  parameters: {
+    type: 'object',
+    properties: {
+      companies: {
+        type: 'array',
+        description: 'One entry per company in ALLOWED_COMPANIES.',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Exact companyId from ALLOWED_COMPANIES.' },
+            thought: { type: 'string', description: '1-2 concise sentences on profit and strategy changes vs Pass 1 BEST.' },
+            routes: {
+              type: 'array',
+              description: 'Exactly 3 improved routes: A2, B2, C2.',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string', description: 'Route ID: A2, B2, or C2.' },
+                  from: { type: 'string', description: 'Optional Pass 1 route ID to patch from (A, B, or C).' },
+                  label: { type: 'string', description: 'Short 2-5 word title.' },
+                  rationale: { type: 'string', description: 'One concise sentence.' },
+                  buildings: {
+                    type: 'array',
+                    description: 'Full campus assignment (one entry per active plot). Use either buildings OR from+changes.',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        plotIndex: { type: 'integer' },
+                        buildingType: { type: 'string' },
+                        level: { type: 'integer' },
+                        targetItemId: { type: 'string' },
+                        stageRole: {
+                          type: 'string',
+                          enum: ['input', 'mid', 'output', 'retail', 'research'],
+                        },
+                        quality: { type: 'integer', description: 'Integer 0..12 (NOT daily output).' },
+                        hours: { type: 'number', description: 'Active hours 0..24.' },
+                      },
+                      required: ['buildingType', 'level'],
+                    },
+                  },
+                  changes: {
+                    type: 'array',
+                    description: 'Patch replacements or additions applied on top of `from` route.',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        plotIndex: { type: 'integer' },
+                        buildingType: { type: 'string' },
+                        level: { type: 'integer' },
+                        targetItemId: { type: 'string' },
+                        stageRole: {
+                          type: 'string',
+                          enum: ['input', 'mid', 'output', 'retail', 'research'],
+                        },
+                        quality: { type: 'integer', description: 'Integer 0..12 (NOT daily output).' },
+                        hours: { type: 'number', description: 'Active hours 0..24.' },
+                      },
+                      required: ['buildingType', 'level'],
+                    },
+                  },
+                  remove: {
+                    type: 'array',
+                    items: { type: 'integer' },
+                    description: 'Plot indices to remove from `from` route.',
+                  },
+                  actions: { type: 'string', description: 'Short summary of operational tool calls.' },
+                  cashImpactEst: { type: 'number', description: 'Estimated cash delta (negative for spend).' },
+                },
+                required: ['id', 'label', 'rationale'],
+              },
+            },
+          },
+          required: ['id', 'thought', 'routes'],
+        },
+      },
+    },
+    required: ['companies'],
+  },
+};
+
 /**
- * Returns Pass 3 batched Commit Action tool declarations: every tool from `getToolsForIntent('pass2')`
- * augmented with a required `companyId` parameter so multi-company calls target exact batch members.
+ * Returns Pass 2 batched Commit Action tool declarations: `submit_batch_routes` plus every tool from
+ * `getToolsForIntent('pass2')` augmented with a required `companyId` parameter.
  */
 export function getBatchedToolsForCommit() {
   const baseTools = getToolsForIntent('pass2');
-  return baseTools.map((decl) => {
+  const augmented = baseTools.map((decl) => {
     const params = decl.parameters as {
       type?: string;
       properties?: Record<string, unknown>;
@@ -2016,6 +2104,7 @@ export function getBatchedToolsForCommit() {
       },
     };
   });
+  return [SUBMIT_BATCH_ROUTES_TOOL_DECLARATION, ...augmented];
 }
 
 function isCompanyIdAllowed(

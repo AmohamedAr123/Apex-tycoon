@@ -199,9 +199,12 @@ function toFiniteNumber(val: unknown, fallback = 0): number {
 function normalizeStageRole(raw: unknown, buildingType: BuildingType): RosterStageRole {
   if (typeof raw === 'string') {
     const clean = raw.trim().toLowerCase();
-    const mapped = STAGE_ROLE_SHORTHAND[clean];
-    if (mapped) return mapped;
-    if (VALID_STAGE_ROLES.has(clean as RosterStageRole)) return clean as RosterStageRole;
+    // Treat literal pipe placeholders like "i|m|o|r|d" as unspecified so we derive from buildingType
+    if (clean && !clean.includes('|')) {
+      const mapped = STAGE_ROLE_SHORTHAND[clean];
+      if (mapped) return mapped;
+      if (VALID_STAGE_ROLES.has(clean as RosterStageRole)) return clean as RosterStageRole;
+    }
   }
   const def = BUILDINGS[buildingType];
   if (!def) return 'output';
@@ -341,6 +344,21 @@ function sanitizeJsonString(raw: string): string {
     if (ch === '{' || ch === ',') {
       quotedKeys += ch;
       const rest = cleaned.slice(i + 1);
+      // 1) Half-quoted key missing opening quote (e.g. `,r":[` or `{id":`)
+      const missingOpenMatch = rest.match(/^(\s*)([A-Za-z_][A-Za-z0-9_]*)"(\s*:)/);
+      if (missingOpenMatch) {
+        quotedKeys += `${missingOpenMatch[1]}"${missingOpenMatch[2]}"${missingOpenMatch[3]}`;
+        i += missingOpenMatch[0].length;
+        continue;
+      }
+      // 2) Half-quoted key missing closing quote (e.g. `,"r:[` or `{"id:`)
+      const missingCloseMatch = rest.match(/^(\s*)"([A-Za-z_][A-Za-z0-9_]*)(\s*:)/);
+      if (missingCloseMatch) {
+        quotedKeys += `${missingCloseMatch[1]}"${missingCloseMatch[2]}"${missingCloseMatch[3]}`;
+        i += missingCloseMatch[0].length;
+        continue;
+      }
+      // 3) Fully unquoted key (e.g. `,r:[` or `{id:"A"}`)
       const keyMatch = rest.match(/^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/);
       if (keyMatch) {
         quotedKeys += `${keyMatch[1]}"${keyMatch[2]}"${keyMatch[3]}`;
@@ -459,18 +477,55 @@ function salvageCompanyEntriesFromText(rawText: string): unknown[] {
   return salvaged;
 }
 
-function parseBuildingEntry(raw: unknown): RawCandidateRouteBuilding | null {
+function normalizeParsedQuality(
+  rawVal: unknown,
+  buildingType: string,
+  warnings?: string[],
+  ctx?: string
+): number | undefined {
+  if (rawVal === undefined || rawVal === null) return undefined;
+  const num = Math.floor(toFiniteNumber(rawVal, 0));
+  // Guard against quantity/dailyOutput (e.g. 404) placed in quality slot: never clamp >12 to Q12!
+  if (num > 12 || num < 0) {
+    if (warnings) {
+      warnings.push(
+        `${ctx ? `${ctx}: ` : ''}${buildingType} had out-of-range quality ${num} (expected 0..12); reset to Q0.`
+      );
+    }
+    return 0;
+  }
+  return num;
+}
+
+function normalizeParsedStageRoleString(rawVal: unknown): string | undefined {
+  if (typeof rawVal !== 'string') return undefined;
+  const trimmed = rawVal.trim();
+  if (!trimmed || trimmed.includes('|')) return undefined;
+  return trimmed;
+}
+
+function parseBuildingEntry(
+  raw: unknown,
+  warnings?: string[],
+  ctx?: string
+): RawCandidateRouteBuilding | null {
   // Compact tuple format: [plotIndex, buildingType, level, targetItemId, stageRole, quality, hours]
+  // Shape-aware shift if model copied extra robots flag: [plotIndex, buildingType, level, robotsFlag, targetItemId, stageRole, quality, hours]
   if (Array.isArray(raw)) {
     if (raw.length < 2) return null;
     const plotIndex = raw[0] !== null && raw[0] !== undefined ? Math.floor(toFiniteNumber(raw[0], -1)) : undefined;
     const buildingType = String(raw[1] ?? '').trim();
     if (!buildingType || !BUILDINGS[buildingType as BuildingType]) return null;
     const level = Math.max(1, Math.min(30, Math.round(toFiniteNumber(raw[2], 1))));
-    const targetItemId = typeof raw[3] === 'string' && raw[3].trim() ? raw[3].trim() : undefined;
-    const stageRole = typeof raw[4] === 'string' && raw[4].trim() ? raw[4].trim() : undefined;
-    const quality = raw[5] !== undefined && raw[5] !== null ? clamp(Math.floor(toFiniteNumber(raw[5], 0)), 0, 12) : undefined;
-    const hours = raw[6] !== undefined && raw[6] !== null ? clamp(toFiniteNumber(raw[6], 24), 0, 24) : undefined;
+    const hasRobotsShift =
+      raw.length >= 8 && typeof raw[3] === 'number' && typeof raw[4] === 'string';
+    const shift = hasRobotsShift ? 1 : 0;
+    const rawItem = raw[3 + shift];
+    const targetItemId = typeof rawItem === 'string' && rawItem.trim() ? rawItem.trim() : undefined;
+    const stageRole = normalizeParsedStageRoleString(raw[4 + shift]);
+    const quality = normalizeParsedQuality(raw[5 + shift], buildingType, warnings, ctx);
+    const rawHours = raw[6 + shift];
+    const hours = rawHours !== undefined && rawHours !== null ? clamp(toFiniteNumber(rawHours, 24), 0, 24) : undefined;
     return {
       ...(plotIndex !== undefined && plotIndex >= 0 ? { plotIndex } : {}),
       buildingType,
@@ -498,12 +553,8 @@ function parseBuildingEntry(raw: unknown): RawCandidateRouteBuilding | null {
   const targetItemRaw = o.targetItemId ?? o.item ?? o.out;
   const targetItemId =
     typeof targetItemRaw === 'string' && targetItemRaw.trim() ? targetItemRaw.trim() : undefined;
-  const stageRoleRaw = o.stageRole ?? o.role;
-  const stageRole = typeof stageRoleRaw === 'string' ? stageRoleRaw.trim() : undefined;
-  const quality =
-    o.quality !== undefined || o.q !== undefined
-      ? clamp(Math.floor(toFiniteNumber(o.quality ?? o.q, 0)), 0, 12)
-      : undefined;
+  const stageRole = normalizeParsedStageRoleString(o.stageRole ?? o.role);
+  const quality = normalizeParsedQuality(o.quality ?? o.q, buildingType, warnings, ctx);
   const hours =
     o.hours !== undefined || o.hrs !== undefined || o.h !== undefined
       ? clamp(toFiniteNumber(o.hours ?? o.hrs ?? o.h, 24), 0, 24)
@@ -520,15 +571,21 @@ function parseBuildingEntry(raw: unknown): RawCandidateRouteBuilding | null {
   };
 }
 
-function parseRouteEntry(raw: unknown, fallbackId: string): RawCandidateRoute | null {
+function parseRouteEntry(
+  raw: unknown,
+  fallbackId: string,
+  warnings?: string[],
+  companyId?: string
+): RawCandidateRoute | null {
   // Compact tuple route format: [id, label, rationale, buildingsArray, plannedActions?, cashImpactEst?]
   if (Array.isArray(raw)) {
     const id = String(raw[0] ?? fallbackId).trim() || fallbackId;
+    const ctx = companyId ? `${companyId}/${id}` : id;
     const label = String(raw[1] ?? `Route ${id}`).trim() || `Route ${id}`;
     const rationale = String(raw[2] ?? '').trim();
     const rawBuildings = Array.isArray(raw[3]) ? raw[3] : [];
     const buildings = rawBuildings
-      .map(parseBuildingEntry)
+      .map((b) => parseBuildingEntry(b, warnings, ctx))
       .filter((b): b is RawCandidateRouteBuilding => b !== null);
     const plannedActions = typeof raw[4] === 'string' && raw[4].trim() ? raw[4].trim() : undefined;
     const cashImpactEst = raw[5] !== undefined ? toFiniteNumber(raw[5], 0) : undefined;
@@ -545,6 +602,7 @@ function parseRouteEntry(raw: unknown, fallbackId: string): RawCandidateRoute | 
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
   const id = String(o.id ?? fallbackId).trim() || fallbackId;
+  const ctx = companyId ? `${companyId}/${id}` : id;
   const label = String(o.label ?? o.lbl ?? `Route ${id}`).trim() || `Route ${id}`;
   const rationale = String(o.rationale ?? o.rat ?? '').trim();
   const rawBuildings = Array.isArray(o.buildings)
@@ -555,7 +613,7 @@ function parseRouteEntry(raw: unknown, fallbackId: string): RawCandidateRoute | 
     ? o.b
     : [];
   const buildings = rawBuildings
-    .map(parseBuildingEntry)
+    .map((b) => parseBuildingEntry(b, warnings, ctx))
     .filter((b): b is RawCandidateRouteBuilding => b !== null);
 
   // Optional Pass 2 delta patch support: { from: "A", changes: [...], remove: [plotIdx] }
@@ -563,7 +621,7 @@ function parseRouteEntry(raw: unknown, fallbackId: string): RawCandidateRoute | 
   const baseRouteId = typeof baseRouteRaw === 'string' && baseRouteRaw.trim() ? baseRouteRaw.trim() : undefined;
   const rawChanges = Array.isArray(o.changes) ? o.changes : Array.isArray(o.patch) ? o.patch : undefined;
   const patchChanges = rawChanges
-    ? rawChanges.map(parseBuildingEntry).filter((b): b is RawCandidateRouteBuilding => b !== null)
+    ? rawChanges.map((b) => parseBuildingEntry(b, warnings, ctx)).filter((b): b is RawCandidateRouteBuilding => b !== null)
     : undefined;
   const rawRemove = Array.isArray(o.remove) ? o.remove : Array.isArray(o.rm) ? o.rm : undefined;
   const patchRemovePlots = rawRemove
@@ -704,7 +762,7 @@ export function parseBatchCandidateRoutes(
     const rawRoutes = Array.isArray(o.routes) ? o.routes : Array.isArray(o.r) ? o.r : [];
     const routes: RawCandidateRoute[] = [];
     for (let i = 0; i < rawRoutes.length; i++) {
-      const parsedRoute = parseRouteEntry(rawRoutes[i], defaultRouteIds[i] ?? `R${i + 1}`);
+      const parsedRoute = parseRouteEntry(rawRoutes[i], defaultRouteIds[i] ?? `R${i + 1}`, warnings, matchedCid);
       if (parsedRoute) routes.push(parsedRoute);
     }
     if (routes.length === 0) {
@@ -779,7 +837,9 @@ export function buildBaselineRouteFromCompany(
 }
 
 function toRosterBuildings(
-  rawBuildings: readonly RawCandidateRouteBuilding[]
+  rawBuildings: readonly RawCandidateRouteBuilding[],
+  warnings?: string[],
+  ctx?: string
 ): { rosterBuildings: RosterBuilding[]; totalIdleHours: number; activeHoursByIdx: number[] } {
   const rosterBuildings: RosterBuilding[] = [];
   const activeHoursByIdx: number[] = [];
@@ -793,16 +853,30 @@ function toRosterBuildings(
     let targetItemId = raw.targetItemId as ResourceId | undefined;
     if (def.isRetail || def.category === 'Sales') {
       if (!targetItemId || !def.sellsItems?.includes(targetItemId)) {
-        targetItemId = def.sellsItems?.[0];
+        const fallback = def.sellsItems?.[0];
+        if (warnings && fallback) {
+          warnings.push(
+            `${ctx ? `${ctx}: ` : ''}${bt} had invalid/missing retail item "${raw.targetItemId ?? '(none)'}"; substituted "${fallback}".`
+          );
+        }
+        targetItemId = fallback;
       }
     } else if (def.recipes.length > 0) {
       if (!targetItemId || !def.recipes.some((r) => r.outputId === targetItemId)) {
-        targetItemId = def.recipes[0].outputId;
+        const fallback = def.recipes[0].outputId;
+        if (warnings && fallback) {
+          warnings.push(
+            `${ctx ? `${ctx}: ` : ''}${bt} had invalid/missing targetItemId "${raw.targetItemId ?? '(none)'}"; substituted "${fallback}".`
+          );
+        }
+        targetItemId = fallback;
       }
     }
 
     const level = clamp(Math.round(raw.level ?? 1), 1, 30);
-    const quality = targetItemId ? sanitizeItemQuality(targetItemId, raw.quality ?? 0) : 0;
+    const rawQ = raw.quality ?? 0;
+    const safeQ = rawQ > 12 || rawQ < 0 ? 0 : rawQ;
+    const quality = targetItemId ? sanitizeItemQuality(targetItemId, safeQ) : 0;
     const stageRole = normalizeStageRole(raw.stageRole, bt);
     const hours = raw.hours !== undefined ? clamp(raw.hours, 0, 24) : 24;
     if (hours < 24) totalIdleHours += 24 - hours;
@@ -850,9 +924,11 @@ function getEffectiveRetailDailyUnits(
 export function simulateCandidateRoute(
   s: GameState,
   company: AiCompanyState,
-  rawRoute: RawCandidateRoute
+  rawRoute: RawCandidateRoute,
+  warnings?: string[]
 ): Omit<AiSimulatedRouteTrace, 'isBest'> {
-  const { rosterBuildings, totalIdleHours, activeHoursByIdx } = toRosterBuildings(rawRoute.buildings);
+  const ctx = `${company.id}/${rawRoute.id}`;
+  const { rosterBuildings, totalIdleHours, activeHoursByIdx } = toRosterBuildings(rawRoute.buildings, warnings, ctx);
   const derived = deriveCompanyTags(rosterBuildings);
   const { itemFlows, buyingTags, sellingTags, buyingOffers, sellingOffers } = derived;
 
@@ -877,6 +953,14 @@ export function simulateCandidateRoute(
   let estRevenue24h = 0;
   let estInputCost24h = wage24h;
   const bottlenecks: string[] = [];
+  let retailValueNeeded = 0;
+  let retailValueSelf = 0;
+  const producedByItem = new Map<string, number>();
+  for (const f of itemFlows) {
+    if (f.producedPerDay > 0) {
+      producedByItem.set(f.itemId, (producedByItem.get(f.itemId) ?? 0) + f.producedPerDay);
+    }
+  }
 
   for (const f of itemFlows) {
     const q = sanitizeItemQuality(f.itemId, f.quality);
@@ -899,6 +983,10 @@ export function simulateCandidateRoute(
       const dailyUnits = getEffectiveRetailDailyUnits(s, f.itemId, q, rosterBuildings, retailMult);
       estRevenue24h += dailyUnits * spot * 1.05;
       estInputCost24h += dailyUnits * spot;
+      const neededVal = dailyUnits * spot;
+      const selfUnits = Math.min(dailyUnits, producedByItem.get(f.itemId) ?? 0);
+      retailValueNeeded += neededVal;
+      retailValueSelf += selfUnits * spot;
     }
   }
 
@@ -908,7 +996,7 @@ export function simulateCandidateRoute(
 
   const strategy = getCompanyStrategyProfile(company);
 
-  // Measure value-weighted self-sufficiency across consumed inputs (excluding retail goods meant for resale)
+  // Measure value-weighted self-sufficiency across consumed inputs; for retail-only routes, measure in-house supply of retail goods
   let totalInputValue = 0;
   let internalInputValue = 0;
   let severeDeficitCount = 0;
@@ -924,8 +1012,14 @@ export function simulateCandidateRoute(
       severeDeficitCount++;
     }
   }
-  const selfSufficiencyPct =
-    totalInputValue > 0 ? round1(clamp((internalInputValue / totalInputValue) * 100, 0, 100)) : 100;
+  let selfSufficiencyPct: number;
+  if (totalInputValue > 0) {
+    selfSufficiencyPct = round1(clamp((internalInputValue / totalInputValue) * 100, 0, 100));
+  } else if (retailValueNeeded > 0) {
+    selfSufficiencyPct = round1(clamp((retailValueSelf / retailValueNeeded) * 100, 0, 100));
+  } else {
+    selfSufficiencyPct = 100;
+  }
 
   const unusedPlots = Math.max(0, company.plots.length - rosterBuildings.length);
   const idlePenalty = Math.min(18, totalIdleHours * 0.35);
@@ -958,10 +1052,14 @@ export function simulateCandidateRoute(
     clamp(50 + (estNetProfit24h / profitScale) * 28 + marginPct * 0.35, 0, 100)
   );
 
-  // Independence score (0-100): reflects actual internal input coverage without punishing smart retail buys
+  // Independence score (0-100): reflects actual internal input coverage (including retail sourcing!)
   const independenceScore = round1(
     clamp(selfSufficiencyPct - severeDeficitCount * 6, 0, 100)
   );
+
+  // Unprofitable routes cannot win via independence alone
+  const effectiveIndScore = estNetProfit24h < 0 ? independenceScore * 0.25 : independenceScore;
+  const lossPenalty = estNetProfit24h < 0 ? Math.min(35, Math.abs(marginPct) * 0.6 + 8) : 0;
 
   let strategyScore = 0;
   if (rosterBuildings.length === 0) {
@@ -970,10 +1068,11 @@ export function simulateCandidateRoute(
   } else {
     strategyScore =
       profitScore * strategy.profitWeight +
-      independenceScore * strategy.independenceWeight -
+      effectiveIndScore * strategy.independenceWeight -
       idlePenalty -
       unusedPlotPenalty -
-      cashPenalty;
+      cashPenalty -
+      lossPenalty;
   }
   const finalScore = round1(clamp(strategyScore, 0, 100));
 
@@ -1147,7 +1246,7 @@ export function simulateBatchRoutes(
     );
 
     const simulated: AiSimulatedRouteTrace[] = resolvedRoutes.map((rr) => ({
-      ...simulateCandidateRoute(s, co, rr),
+      ...simulateCandidateRoute(s, co, rr, warnings),
       isBest: false,
     }));
 
@@ -1162,6 +1261,10 @@ export function simulateBatchRoutes(
         const blendedProfit = round1((r.profitScore ?? 50) * 0.45 + relProfit * 0.55);
         r.profitScore = blendedProfit;
         const indScore = r.independenceScore ?? r.selfSufficiencyPct ?? 50;
+        const effectiveIndScore = r.estNetProfit24h < 0 ? indScore * 0.25 : indScore;
+        const marginPct =
+          r.estRevenue24h > 0 ? (r.estNetProfit24h / r.estRevenue24h) * 100 : r.estNetProfit24h >= 0 ? 0 : -50;
+        const lossPenalty = r.estNetProfit24h < 0 ? Math.min(35, Math.abs(marginPct) * 0.6 + 8) : 0;
         const idlePenalty = r.bottlenecks.some((b) => b.startsWith('Idle hours:')) ? 6 : 0;
         const cashPenalty = r.bottlenecks.some((b) => b.startsWith('Cash overrun:'))
           ? 25
@@ -1170,7 +1273,11 @@ export function simulateBatchRoutes(
           : 0;
         const finalScore = round1(
           clamp(
-            blendedProfit * strategy.profitWeight + indScore * strategy.independenceWeight - idlePenalty - cashPenalty,
+            blendedProfit * strategy.profitWeight +
+              effectiveIndScore * strategy.independenceWeight -
+              idlePenalty -
+              cashPenalty -
+              lossPenalty,
             0,
             100
           )
