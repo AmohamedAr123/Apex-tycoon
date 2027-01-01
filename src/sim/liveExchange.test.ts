@@ -1017,11 +1017,16 @@ test('13. Per-price ask cap stops duplicate stacking at same price while allowin
   const s = createInitialState();
   const lex = getLiveExchangeState(s);
 
+  const backboneSet = new Set([
+    'water', 'power', 'transport', 'seeds', 'minerals', 'crude_oil', 'iron_ore',
+    'steel', 'sand', 'clay', 'bricks', 'cement', 'reinforced_concrete', 'limestone',
+    'wood', 'planks', 'chemicals', 'silicon',
+  ]);
   const seller = lex.companies.find(
-    (c) => c.itemFlows.some((f) => f.status === 'surplus' && f.producedPerDay >= 20)
+    (c) => c.itemFlows.some((f) => f.status === 'surplus' && f.producedPerDay >= 20 && !backboneSet.has(f.itemId))
   )!;
   assert.ok(seller);
-  const surplusFlow = seller.itemFlows.find((f) => f.status === 'surplus' && f.producedPerDay >= 20)!;
+  const surplusFlow = seller.itemFlows.find((f) => f.status === 'surplus' && f.producedPerDay >= 20 && !backboneSet.has(f.itemId))!;
   // Isolate a single surplus flow for deterministic verification
   seller.itemFlows = [{ ...surplusFlow }];
   seller.cash = 1_000_000;
@@ -1616,27 +1621,51 @@ test('22. Posting an eligible ask clears stale quality_too_low waitingDemand and
   assert.equal(q5Book.waitingDemand[0]?.blockedReason, 'insufficient_cash');
 });
 
-test('23. Dynamic Reserve Liquidity injects limited premium ask on 0-supply Gold shortage and logs reserve_inject', () => {
+test('23. Dynamic Reserve Liquidity waits for 6h starvation, sizes to hourly shortfall, and logs reserve_inject', () => {
   const s = createInitialState();
   const lex = getLiveExchangeState(s);
   const goldBook = getCombinedOrderBookWithPlayer(s, 'golden_bars', 0).book;
   goldBook.asks = [];
-  goldBook.rollingDemand24h = 500_000;
-  goldBook.waitingDemand = [];
+  goldBook.rollingDemand24h = 24_000;
+  goldBook.rollingSupply24h = 0;
+  goldBook.hourDemand = 1_000;
+  goldBook.hourSupply = 0;
+  goldBook.vol24h = 0;
+  goldBook.consecutiveStarvedHours = 0;
+  goldBook.waitingDemand = [
+    {
+      itemId: 'golden_bars',
+      minQuality: 0,
+      qty: 1_000,
+      acceptsHigherQuality: true,
+      ownerId: '0',
+      ownerName: 'Test Buyer',
+      createdSimHour: lex.simHour,
+      blockedReason: 'no_asks',
+    },
+  ];
   goldBook.spot = goldBook.basePrice;
 
+  // First 5 starved hours must NOT inject Reserve yet
+  for (let h = 0; h < 5; h++) {
+    runReserveLiquidityPass(s, { updateStarvation: true });
+  }
+  assert.equal(goldBook.consecutiveStarvedHours, 5);
+  assert.equal(goldBook.asks.some((a) => a.isReserve), false, 'Must not inject Reserve before 6 consecutive starved hours');
+
+  // Hour 6 triggers conservative hourly shortfall Reserve trickle (15%-30% of hourlyShortfall)
   const logBefore = lex.liveExchangeLog.length;
-  const res = runReserveLiquidityPass(s);
-  assert.ok(res.injectedLots >= 1, 'Expected at least 1 reserve lot injected for 0-supply Gold');
+  const res = runReserveLiquidityPass(s, { updateStarvation: true });
+  assert.ok(res.injectedLots >= 1, 'Expected Reserve trickle on hour 6 of unproduced starvation');
 
   const reserveAsk = goldBook.asks.find((a) => a.isReserve && a.ownerId === MARKET_RESERVE_OWNER_ID);
   assert.ok(reserveAsk, 'Expected a Reserve Ask lot on Golden bars Q0');
 
-  const minCover = Math.floor(500_000 * MARKET_RESERVE_MIN_COVER_PCT);
-  const maxCover = Math.ceil(500_000 * MARKET_RESERVE_MAX_COVER_PCT);
+  const minCover = Math.floor(1_000 * 0.15);
+  const maxCover = Math.ceil(1_000 * 0.30);
   assert.ok(
     reserveAsk!.qty >= minCover && reserveAsk!.qty <= maxCover,
-    `Reserve qty ${reserveAsk!.qty} should be within 20%-35% of shortfall (${minCover}..${maxCover})`
+    `Reserve qty ${reserveAsk!.qty} should be 15%-30% of hourly shortfall (${minCover}..${maxCover}), not 24h demand`
   );
 
   const minPrice = goldBook.basePrice * (1 + MARKET_RESERVE_MIN_PREMIUM) - 0.02;
@@ -1650,7 +1679,7 @@ test('23. Dynamic Reserve Liquidity injects limited premium ask on 0-supply Gold
   assert.ok(injLog, 'Expected reserve_inject event in liveExchangeLog');
 });
 
-test('24. Real seller priced below Reserve always matches first; Reserve auto-withdraws at >=40% supply', () => {
+test('24. Real seller priced below Reserve always matches first; Reserve auto-withdraws immediately when organic supply arrives', () => {
   const s = createInitialState();
   s.cash = 10_000_000;
   const lex = getLiveExchangeState(s);
@@ -1658,17 +1687,35 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
   const goldBook = getCombinedOrderBookWithPlayer(s, 'golden_bars', 0).book;
   for (let q = 0; q <= 12; q++) {
     const qb = lex.books[`golden_bars:Q${q}`];
-    if (qb) qb.asks = [];
+    if (qb) {
+      qb.asks = [];
+      qb.waitingDemand = [];
+    }
   }
-  goldBook.asks = [];
-  goldBook.rollingDemand24h = 1000;
-  goldBook.waitingDemand = [];
+  goldBook.rollingDemand24h = 24_000;
+  goldBook.rollingSupply24h = 0;
+  goldBook.hourDemand = 1_000;
+  goldBook.hourSupply = 0;
+  goldBook.vol24h = 0;
+  goldBook.consecutiveStarvedHours = 6;
+  goldBook.waitingDemand = [
+    {
+      itemId: 'golden_bars',
+      minQuality: 0,
+      qty: 1_000,
+      acceptsHigherQuality: true,
+      ownerId: seller.id,
+      ownerName: seller.name,
+      createdSimHour: lex.simHour,
+      blockedReason: 'no_asks',
+    },
+  ];
   goldBook.spot = goldBook.basePrice;
 
-  // Inject Reserve ask at scarcity premium
+  // Inject Reserve ask at scarcity premium (qty = 300 from 1000 hourly shortfall * 30%)
   runReserveLiquidityPass(s);
   const reserveAsk = goldBook.asks.find((a) => a.isReserve);
-  assert.ok(reserveAsk, 'Reserve ask must exist');
+  assert.ok(reserveAsk, 'Reserve ask must exist when starved >= 6h with waiting demand');
 
   // Add a real seller slightly BELOW Reserve price
   const realPrice = Math.max(0.01, reserveAsk!.unitPrice - 5);
@@ -1695,7 +1742,7 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
   assert.equal(fill.reserveFilledQty, 10, 'Real seller must fill first before Reserve lot');
   assert.ok(seller.cash > sellerCashBefore, 'Real seller must be credited');
 
-  // Now add >=40% real supply (450 >= 400) and verify Reserve auto-withdraws
+  // Add organic supply and verify Reserve auto-withdraws immediately
   goldBook.asks.push({
     id: 'LX-REAL-GOLD-2',
     side: 'ask',
@@ -1703,7 +1750,7 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
     ownerName: seller.name,
     itemId: 'golden_bars',
     quality: 0,
-    qty: 450,
+    qty: 200,
     unitPrice: goldBook.basePrice,
     feePaid: 1,
     createdSimHour: lex.simHour,
@@ -1713,7 +1760,7 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
   });
   const logBeforeWithdraw = lex.liveExchangeLog.length;
   const wRes = runReserveLiquidityPass(s);
-  assert.ok(wRes.withdrawnLots >= 1, 'Expected Reserve ask to withdraw when real supply >= 40% of demand');
+  assert.ok(wRes.withdrawnLots >= 1, 'Expected Reserve ask to withdraw immediately once organic supply is active');
   assert.ok(!goldBook.asks.some((a) => a.isReserve), 'No Reserve ask should remain after withdrawal');
   assert.ok(
     lex.liveExchangeLog.slice(logBeforeWithdraw).some((e) => e.type === 'reserve_withdraw' && e.itemId === 'golden_bars'),
@@ -1751,3 +1798,76 @@ test('25. Shared Soft Price Band (0.45x-2.20x) and AUCTIONS_LOCKED gate hold', (
   assert.equal(AUCTIONS_LOCKED, true, 'Auctions must be locked as Coming Soon');
   assert.ok(lex, 'Live exchange state must remain valid');
 });
+
+test('26. h135+ organic market majority, 50M+ Water price stability, zero normal <48h fee losses, and marketSummary organic metrics', () => {
+  const s = createInitialState();
+  for (let i = 0; i < 135; i++) {
+    tickLiveExchangeHour(s);
+  }
+  const lex = getLiveExchangeState(s);
+
+  let totalAskQty = 0;
+  let reserveAskQty = 0;
+  for (const book of Object.values(lex.books)) {
+    for (const ask of book.asks) {
+      totalAskQty += ask.qty;
+      if (ask.isReserve) reserveAskQty += ask.qty;
+    }
+  }
+  assert.ok(totalAskQty > 0, 'Expected substantial open ask units after 135h');
+  const reserveSharePct = (reserveAskQty / totalAskQty) * 100;
+  assert.ok(
+    reserveSharePct < 5,
+    `Reserve should be well under 5% of open ask units after 135h, got ${reserveSharePct.toFixed(3)}% (${reserveAskQty} / ${totalAskQty})`
+  );
+
+  // Normal company asks must never cancel before 48h and incur fee loss
+  const feeLostNormal = lex.liveExchangeLog.filter(
+    (e) => e.type === 'cancel_stale' && e.reason.includes('fee lost')
+  );
+  assert.equal(feeLostNormal.length, 0, `Expected 0 normal cancel_stale fee losses, got ${feeLostNormal.length}`);
+
+  // marketSummary must expose organicAskDepth and organicSellerCount separate from rollingSupply24h
+  const exported = buildExchangeLabExportPayload(s, createExchangeLabState());
+  const sampleEntry = Object.values(exported.marketSummary).find((m) => m.organicAskDepth > 0);
+  assert.ok(sampleEntry, 'Expected at least one book with organicAskDepth > 0 in marketSummary');
+  assert.equal(typeof sampleEntry!.organicAskDepth, 'number');
+  assert.equal(typeof sampleEntry!.organicSellerCount, 'number');
+  assert.ok(sampleEntry!.organicSellerCount >= 1);
+  assert.equal(typeof sampleEntry!.rollingSupply24h, 'number');
+
+  // 60M Water organic supply across 10 sellers must NOT crash spot price while daily demand stays healthy
+  const wBook = getCombinedOrderBookWithPlayer(s, 'water', 0).book;
+  wBook.spot = wBook.basePrice;
+  wBook.prevSpot = wBook.basePrice;
+  wBook.rollingDemand24h = 25_000_000;
+  wBook.rollingSupply24h = 25_000_000;
+  wBook.waitingDemand = [];
+  wBook.asks = Array.from({ length: 10 }, (_, i) => ({
+    id: `LX-DEEP-W-${i}`,
+    side: 'ask' as const,
+    ownerId: String(i),
+    ownerName: `WaterCo ${i}`,
+    itemId: 'water' as const,
+    quality: 0,
+    qty: 6_000_000,
+    unitPrice: wBook.basePrice,
+    feePaid: 100,
+    createdSimHour: lex.simHour,
+    createdSeq: 500_000 + i,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  }));
+  const startSpot = wBook.spot;
+  for (let h = 0; h < 24; h++) {
+    wBook.hourDemand = 1_000_000;
+    wBook.hourSupply = 1_000_000;
+    wBook.waitingDemand = [];
+    runPriceDiscoveryTick(s, { logQuiet: true });
+  }
+  assert.ok(
+    wBook.spot >= startSpot * 0.95,
+    `60M Water (2.4 days supply) should not crash spot price while daily demand is healthy (${startSpot} -> ${wBook.spot})`
+  );
+});
+

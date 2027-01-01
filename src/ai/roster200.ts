@@ -989,8 +989,17 @@ const LINES_BY_SPECIALTY = new Map<RosterSpecialty, ProductionLineDef[]>();
 for (const line of PRODUCTION_LINES) {
   const arr = LINES_BY_SPECIALTY.get(line.specialty) ?? [];
   arr.push(line);
-  // Give power_generation a 2x selection share inside Energy, Water & Logistics so grid supply matches industrial demand
-  if (line.id === 'power_generation') {
+  // Boost backbone utility/extraction/construction line shares inside fixed specialty quotas
+  // so deep organic orderbooks exist without changing SPECIALTY_QUOTAS counts.
+  if (
+    line.id === 'power_generation' ||
+    line.id === 'water_utility' ||
+    line.id === 'freight_logistics' ||
+    line.id === 'quarry_aggregates' ||
+    line.id === 'metal_mining' ||
+    line.id === 'concrete_masonry' ||
+    line.id === 'seed_nursery'
+  ) {
     arr.push(line);
   }
   LINES_BY_SPECIALTY.set(line.specialty, arr);
@@ -1176,14 +1185,15 @@ export function computeBuildingDailyStats(b: RosterBuilding): {
 }
 
 function sampleBaseOutputQuality(rng: () => number, companyLevel: number, trait: string): number {
-  const bonus = trait === 'quality freak' || trait === 'strict grader' ? 1 : 0;
+  // Consolidate liquidity heavily into Q0-Q3 like Sim Companies; Q4-Q5 only for high-level specialists.
+  const isSpecialist = trait === 'quality freak' || trait === 'strict grader';
   let base: number;
-  if (companyLevel <= 3) base = rng() < 0.72 ? 0 : 1;
-  else if (companyLevel <= 8) base = randInt(rng, 0, 2);
-  else if (companyLevel <= 14) base = randInt(rng, 1, 3);
-  else if (companyLevel <= 22) base = randInt(rng, 2, 4);
-  else if (companyLevel <= 32) base = randInt(rng, 3, 6);
-  else base = randInt(rng, 4, 8);
+  if (companyLevel <= 6) base = rng() < 0.7 ? 0 : 1;
+  else if (companyLevel <= 16) base = randInt(rng, 0, 2);
+  else if (companyLevel <= 27) base = randInt(rng, 1, 3);
+  else if (companyLevel <= 36) base = randInt(rng, 2, 3);
+  else base = randInt(rng, 2, 4);
+  const bonus = isSpecialist && companyLevel >= 20 ? 1 : 0;
   return clamp(base + bonus, 0, 12);
 }
 
@@ -2120,10 +2130,29 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
     }
   }
 
-  // Pass 3: Soft macro supply/demand band [0.75x .. 1.35x] for core backbone + critical inputs.
+  // Pass 3: Soft macro supply/demand band for core backbone + critical inputs.
+  // High-volume backbone staples get a deeper [0.90x .. 1.55x] buffer so live books stay full without Reserve.
   // Process industrial/materials first and utilities (water, power) last so downstream adjustments settle first.
-  const MIN_RATIO = 0.75;
-  const MAX_RATIO = 1.35;
+  const HIGH_VOLUME_PASS3 = new Set<ResourceId>([
+    'water',
+    'power',
+    'transport',
+    'seeds',
+    'minerals',
+    'crude_oil',
+    'iron_ore',
+    'steel',
+    'sand',
+    'clay',
+    'bricks',
+    'cement',
+    'reinforced_concrete',
+    'limestone',
+    'wood',
+    'planks',
+    'chemicals',
+    'silicon',
+  ]);
   const pass3Order: ResourceId[] = Array.from(
     new Set<ResourceId>([
       ...BACKBONE_ITEM_IDS.filter((id) => id !== 'water' && id !== 'power'),
@@ -2151,15 +2180,19 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
     );
     if (exporters.length === 0) continue;
 
+    const isBackbone = HIGH_VOLUME_PASS3.has(itemId);
+    const minRatio = isBackbone ? 0.9 : 0.75;
+    const maxRatio = isBackbone ? 1.55 : 1.35;
+
     for (let step = 0; step < 100; step++) {
       const agg = aggregateMarketFlows(companies);
       const totalDef = agg.totalDeficitByItem.get(itemId) ?? 0;
       const totalSup = agg.totalSurplusByItem.get(itemId) ?? 0;
       if (totalDef <= 0) break;
       const ratio = totalSup / totalDef;
-      if (ratio >= MIN_RATIO && ratio <= MAX_RATIO) break;
+      if (ratio >= minRatio && ratio <= maxRatio) break;
 
-      const growing = ratio < MIN_RATIO;
+      const growing = ratio < minRatio;
       const candidates = exporters
         .filter((c) => {
           const matchingBldgs = c.buildings.filter((b) => getBuildingRecipe(b)?.outputId === itemId);
@@ -2178,7 +2211,7 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
         });
       if (candidates.length === 0) break;
 
-      const pickCount = Math.min(12, candidates.length);
+      const pickCount = Math.min(isBackbone ? 16 : 12, candidates.length);
       let anyChanged = false;
       const deltaMag = randInt(rng, 1, 3);
       for (let i = 0; i < pickCount; i++) {

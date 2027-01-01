@@ -1191,6 +1191,8 @@ export function buildExchangeLabExportPayload(s: GameState, ui: ExchangeLabUiSta
       vwap24h: number;
       rollingSupply24h: number;
       rollingDemand24h: number;
+      organicAskDepth: number;
+      organicSellerCount: number;
       openAskCount: number;
       openAskQty: number;
       waitingDemandQty: number;
@@ -1228,10 +1230,16 @@ export function buildExchangeLabExportPayload(s: GameState, ui: ExchangeLabUiSta
 
   for (const book of Object.values(lex.books)) {
     let openAskQty = 0;
+    let organicAskDepth = 0;
+    const organicSellers = new Set<string>();
     let lowestAskPrice: number | null = null;
     let highestAskPrice: number | null = null;
     for (const ask of book.asks) {
       openAskQty += ask.qty;
+      if (!ask.isReserve && ask.qty > 0) {
+        organicAskDepth += ask.qty;
+        organicSellers.add(ask.ownerId);
+      }
       if (lowestAskPrice === null || ask.unitPrice < lowestAskPrice) lowestAskPrice = ask.unitPrice;
       if (highestAskPrice === null || ask.unitPrice > highestAskPrice) highestAskPrice = ask.unitPrice;
       allAsks.push(ask);
@@ -1258,6 +1266,8 @@ export function buildExchangeLabExportPayload(s: GameState, ui: ExchangeLabUiSta
       vwap24h: book.vwap24h,
       rollingSupply24h: book.rollingSupply24h,
       rollingDemand24h: book.rollingDemand24h,
+      organicAskDepth: Math.round(organicAskDepth),
+      organicSellerCount: organicSellers.size,
       openAskCount: book.asks.length,
       openAskQty: Math.round(openAskQty),
       waitingDemandQty: Math.round(waitingDemandQty),
