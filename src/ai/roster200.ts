@@ -998,7 +998,9 @@ for (const line of PRODUCTION_LINES) {
     line.id === 'quarry_aggregates' ||
     line.id === 'metal_mining' ||
     line.id === 'concrete_masonry' ||
-    line.id === 'seed_nursery'
+    line.id === 'seed_nursery' ||
+    line.id === 'mine_to_steel' ||
+    line.id === 'chemicals_glass'
   ) {
     arr.push(line);
   }
@@ -2095,6 +2097,29 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
 
     if (dirty.size === 0) break;
     for (const c of dirty) {
+      for (let qPass = 0; qPass < 4; qPass++) {
+        let changed = false;
+        const maxOutQ = new Map<ResourceId, number>();
+        for (const b of c.buildings) {
+          const st = computeBuildingDailyStats(b);
+          if (st.outputItemId) {
+            maxOutQ.set(st.outputItemId, Math.max(maxOutQ.get(st.outputItemId) ?? 0, b.quality ?? 0));
+          }
+        }
+        for (const b of c.buildings) {
+          const st = computeBuildingDailyStats(b);
+          const q = b.quality ?? 0;
+          const reqIn = getRequiredInputQuality(q);
+          for (const inp of st.inputsPerDay) {
+            const internalQ = maxOutQ.get(inp.itemId);
+            if (internalQ !== undefined && internalQ < reqIn) {
+              b.quality = Math.min(q, internalQ + 1);
+              changed = true;
+            }
+          }
+        }
+        if (!changed) break;
+      }
       recomputeCompanyDerived(c);
     }
   }
@@ -2126,6 +2151,29 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
     }
     if (dirty.size === 0) break;
     for (const c of dirty) {
+      for (let qPass = 0; qPass < 4; qPass++) {
+        let changed = false;
+        const maxOutQ = new Map<ResourceId, number>();
+        for (const b of c.buildings) {
+          const st = computeBuildingDailyStats(b);
+          if (st.outputItemId) {
+            maxOutQ.set(st.outputItemId, Math.max(maxOutQ.get(st.outputItemId) ?? 0, b.quality ?? 0));
+          }
+        }
+        for (const b of c.buildings) {
+          const st = computeBuildingDailyStats(b);
+          const q = b.quality ?? 0;
+          const reqIn = getRequiredInputQuality(q);
+          for (const inp of st.inputsPerDay) {
+            const internalQ = maxOutQ.get(inp.itemId);
+            if (internalQ !== undefined && internalQ < reqIn) {
+              b.quality = Math.min(q, internalQ + 1);
+              changed = true;
+            }
+          }
+        }
+        if (!changed) break;
+      }
       recomputeCompanyDerived(c);
     }
   }
@@ -2141,6 +2189,7 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
     'minerals',
     'crude_oil',
     'iron_ore',
+    'gold_ore',
     'steel',
     'sand',
     'clay',
@@ -2152,6 +2201,7 @@ export function rebalanceRosterMarket(companies: RosterCompany[], rng: () => num
     'planks',
     'chemicals',
     'silicon',
+    'carbon_fibers',
   ]);
   const pass3Order: ResourceId[] = Array.from(
     new Set<ResourceId>([

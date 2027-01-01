@@ -179,6 +179,7 @@ export interface LiveQualityBook {
   bids: LiveExchangeOrder[]; // Deprecated empty array kept for backwards compatibility (ask-only book)
   waitingDemand: LivePendingDemandEntry[];
   consecutiveStarvedHours: number;
+  pinnedHighHours?: number;
   history: LivePriceHistoryPoint[];
 }
 
@@ -631,6 +632,7 @@ export function getOrCreateBook(
     bids: [],
     waitingDemand: [],
     consecutiveStarvedHours: 0,
+    pinnedHighHours: 0,
     history: [
       {
         simHour: lex.simHour,
@@ -924,19 +926,83 @@ export function getCompanyOpenOrders(
   return out.sort((a, b) => a.createdSimHour - b.createdSimHour);
 }
 
+function buildReadOnlyStubBook(
+  lex: LiveExchangeState,
+  s: GameState,
+  itemId: ResourceId,
+  q: number
+): LiveQualityBook {
+  const key = bookKey(itemId, q);
+  const r = RESOURCES[itemId];
+  const baseQ0 = r?.basePrice ?? 1;
+  const qMult = qualityMultiplier(q);
+  const derivedBase = r2(baseQ0 * qMult);
+  const mktEntry = s.market[itemId];
+  const mktSpot =
+    q === 0
+      ? mktEntry?.price ?? derivedBase
+      : mktEntry?.ordersByQuality?.[q]?.lastPrice ?? r2((mktEntry?.price ?? derivedBase) * qMult);
+  return {
+    key,
+    itemId,
+    quality: q,
+    basePrice: derivedBase,
+    spot: r2(mktSpot),
+    prevSpot: r2(mktSpot),
+    lastHourPressure: 0,
+    lastHourlyDeltaPct: 0,
+    rollingSupply24h: 0,
+    rollingDemand24h: 0,
+    vol24h: 0,
+    vwap24h: r2(mktSpot),
+    hourlySupplyWindow: [],
+    hourlyDemandWindow: [],
+    hourlyVolWindow: [],
+    hourlyNotionalWindow: [],
+    hourSupply: 0,
+    hourDemand: 0,
+    hourVol: 0,
+    hourNotional: 0,
+    asks: [],
+    bids: [],
+    waitingDemand: [],
+    consecutiveStarvedHours: 0,
+    pinnedHighHours: 0,
+    history: [
+      {
+        simHour: lex.simHour,
+        spot: r2(mktSpot),
+        pressure: 0,
+        deltaPct: 0,
+        supply: 0,
+        demand: 0,
+        vol: 0,
+        reason: 'No trade history yet — synthetic Q-curve baseline',
+      },
+    ],
+  };
+}
+
 export function getCombinedOrderBookWithPlayer(
   s: GameState,
   itemId: ResourceId,
-  quality: number
+  quality: number,
+  options?: { readOnly?: boolean }
 ): {
   book: LiveQualityBook;
   asks: LiveExchangeOrder[];
   bids: LiveExchangeOrder[];
   waitingDemand: LivePendingDemandEntry[];
+  isSyntheticBook: boolean;
 } {
   const lex = getLiveExchangeState(s);
   const q = sanitizeItemQuality(itemId, quality);
-  const book = getOrCreateBook(lex, s, itemId, q);
+  const key = bookKey(itemId, q);
+  const existing = lex.books[key];
+  const isSyntheticBook = Boolean(options?.readOnly && !existing);
+  const book = options?.readOnly
+    ? existing ?? buildReadOnlyStubBook(lex, s, itemId, q)
+    : getOrCreateBook(lex, s, itemId, q);
   const playerAsks: LiveExchangeOrder[] = [];
 
   for (const ord of s.exchangeOrders) {
@@ -959,7 +1025,85 @@ export function getCombinedOrderBookWithPlayer(
   }
 
   const asks = [...book.asks, ...playerAsks].sort(sortAsksPriority);
-  return { book, asks, bids: [], waitingDemand: book.waitingDemand };
+  return { book, asks, bids: [], waitingDemand: book.waitingDemand, isSyntheticBook };
+}
+
+export function liveOrderToBookLevel(s: GameState, o: LiveExchangeOrder): OrderBookLevel {
+  return {
+    price: o.unitPrice,
+    qty: Math.max(1, Math.round(o.qty)),
+    seller: o.isReserve
+      ? MARKET_RESERVE_OWNER_NAME
+      : o.ownerId === 'PLAYER'
+        ? s.companyName
+        : `${o.ownerName} (#${o.ownerId})`,
+    quality: o.quality,
+    createdTotalHours: o.createdSimHour,
+    seq: o.createdSeq ?? orderSeqNum(o.id),
+    ...(o.isReserve ? { isReserve: true } : {}),
+  };
+}
+
+export function getUnifiedLiveOrderBookWithPlayer(
+  s: GameState,
+  itemId: ResourceId,
+  minQuality = 0,
+  options?: { readOnly?: boolean }
+): {
+  asks: LiveExchangeOrder[];
+  bids: LiveExchangeOrder[];
+  waitingDemand: LivePendingDemandEntry[];
+  hasLiveBooks: boolean;
+} {
+  const lex = getLiveExchangeState(s);
+  const minQ = sanitizeItemQuality(itemId, minQuality);
+  const maxQ = itemSupportsQuality(itemId) ? 12 : 0;
+  const readOnly = options?.readOnly ?? true;
+  const asks: LiveExchangeOrder[] = [];
+  const bids: LiveExchangeOrder[] = [];
+  const waitingDemand: LivePendingDemandEntry[] = [];
+  let hasLiveBooks = false;
+
+  for (let q = minQ; q <= maxQ; q++) {
+    const key = bookKey(itemId, q);
+    const book = readOnly ? lex.books[key] : getOrCreateBook(lex, s, itemId, q);
+    if (!book) continue;
+    hasLiveBooks = true;
+    for (const a of book.asks) {
+      if (a.qty > 0) asks.push({ ...a, quality: a.quality ?? q });
+    }
+    for (const b of book.bids) {
+      if (b.qty > 0) bids.push({ ...b, quality: b.quality ?? q });
+    }
+    for (const wd of book.waitingDemand) {
+      if (wd.qty > 0) waitingDemand.push(wd);
+    }
+  }
+
+  for (const ord of s.exchangeOrders) {
+    if (ord.status !== 'OPEN' || ord.itemId !== itemId || ord.type !== 'SELL') continue;
+    const ordQ = sanitizeItemQuality(ord.itemId, ord.quality);
+    if (ordQ < minQ) continue;
+    asks.push({
+      id: ord.id,
+      side: 'ask',
+      ownerId: 'PLAYER',
+      ownerName: `PLAYER (${s.companyName})`,
+      itemId: ord.itemId,
+      quality: ordQ,
+      qty: ord.quantity,
+      unitPrice: ord.unitPrice,
+      feePaid: ord.feePaid,
+      createdSimHour: Math.floor(ord.createdTotalHours),
+      createdSeq: orderSeqNum(ord.id),
+      feeRefundableAtSimHour: Math.floor(ord.feeRefundableAtTotalHours),
+      expiresAtSimHour: Math.floor(ord.expiresAtTotalHours ?? (ord.createdTotalHours + 168)),
+    });
+  }
+
+  asks.sort(sortAsksPriority);
+  bids.sort(compareBidsOldestFirst);
+  return { asks, bids, waitingDemand, hasLiveBooks };
 }
 
 function syncBookToGameMarket(s: GameState, book: LiveQualityBook, syncOrders = true): void {
@@ -998,21 +1142,8 @@ function syncBookToGameMarket(s: GameState, book: LiveQualityBook, syncOrders = 
       playerAsks.length > 0
         ? [...book.asks, ...playerAsks].sort(sortAsksPriority)
         : [...book.asks].sort(sortAsksPriority);
-    const toLevel = (o: LiveExchangeOrder): OrderBookLevel => ({
-      price: o.unitPrice,
-      qty: Math.max(1, Math.round(o.qty)),
-      seller: o.isReserve
-        ? MARKET_RESERVE_OWNER_NAME
-        : o.ownerId === 'PLAYER'
-          ? s.companyName
-          : `${o.ownerName} (#${o.ownerId})`,
-      quality: o.quality,
-      createdTotalHours: o.createdSimHour,
-      seq: o.createdSeq ?? orderSeqNum(o.id),
-      ...(o.isReserve ? { isReserve: true } : {}),
-    });
     mappedBids = [];
-    mappedAsks = sortedAsks.map(toLevel);
+    mappedAsks = sortedAsks.map((o) => liveOrderToBookLevel(s, o));
   }
 
   if (book.quality === 0) {
@@ -1111,12 +1242,12 @@ export function manageReserveLiquidityForBook(
     return { injected: 0, withdrawn: 0 };
   }
 
-  // Size Reserve conservatively to a small HOURLY shortfall (15%..30%), never 20-35% of 24h rolling demand
+  // Size Reserve conservatively as a tiny temporary floor (5%..10% of hourly shortfall)
   const hourlyDemandRef = book.hourDemand > 0 ? book.hourDemand : Math.max(1, rollingDemand / 24);
   const hourlyShortfall = Math.max(1, Math.min(waitingQty, hourlyDemandRef));
   const supplyRatio = rollingDemand > 0 ? (organicAskQty + rollingSupply) / rollingDemand : 0;
   const severity = clamp(1 - supplyRatio / 0.03, 0, 1);
-  const coverPct = 0.15 + severity * 0.15; // 15%..30% of hourly shortfall
+  const coverPct = 0.05 + severity * 0.05; // 5%..10% of hourly shortfall
   const targetQty = Math.max(1, Math.round(hourlyShortfall * coverPct));
   const premium =
     MARKET_RESERVE_MIN_PREMIUM + severity * (MARKET_RESERVE_MAX_PREMIUM - MARKET_RESERVE_MIN_PREMIUM);
@@ -1236,9 +1367,13 @@ export function fillLiveBookForPlayerBuy(
   for (const cand of candidates) {
     if (rem <= 0) break;
     const askPrice = Math.max(0.01, cand.ask.unitPrice);
-    if (s.cash - totalCost < askPrice) break;
-    const maxAfford = Math.floor((s.cash - totalCost) / askPrice);
-    const take = Math.min(cand.ask.qty, rem, maxAfford);
+    const take = s.devMode
+      ? Math.min(cand.ask.qty, rem)
+      : (() => {
+          if (s.cash - totalCost < askPrice) return 0;
+          const maxAfford = Math.floor((s.cash - totalCost) / askPrice);
+          return Math.min(cand.ask.qty, rem, maxAfford);
+        })();
     if (take <= 0) break;
 
     const sliceCost = r2(take * askPrice);
@@ -2394,10 +2529,18 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
     const logSupply = Math.log1p(Math.max(0, book.hourSupply));
     const logDemand = Math.log1p(Math.max(0, book.hourDemand));
     const hasHourFlow = book.hourSupply > 0 || book.hourDemand > 0;
-    const flowImbalance = hasHourFlow ? (logDemand - logSupply) / Math.max(1, logDemand + logSupply) : 0;
-    const rollingImbalance =
-      (book.rollingDemand24h - book.rollingSupply24h) /
-      Math.max(100, book.rollingDemand24h + book.rollingSupply24h);
+    const rawFlowImbalance = hasHourFlow ? (logDemand - logSupply) / Math.max(1, logDemand + logSupply) : 0;
+    // Count absorbed resting asks (vol24h) as real fulfilled supply so healthy resting books don't pin at 2.2x
+    const effectiveSupply24h = Math.max(book.rollingSupply24h, book.vol24h);
+    const rawRollingImbalance =
+      (book.rollingDemand24h - effectiveSupply24h) /
+      Math.max(100, book.rollingDemand24h + effectiveSupply24h);
+
+    // When demand is fully cleared (0 waiting) and resting supply is inside the healthy 0.5..3.0 day band,
+    // damp upward drift so balanced books breathe around fair value instead of pegging at the 2.2x ceiling.
+    const inHealthyEquilibrium = waitingDemandDepth === 0 && daysOfSupply >= 0.5 && daysOfSupply <= 3.0;
+    const flowImbalance = inHealthyEquilibrium ? rawFlowImbalance * 0.25 : rawFlowImbalance;
+    const rollingImbalance = inHealthyEquilibrium ? rawRollingImbalance * 0.35 : rawRollingImbalance;
 
     const pressure = clamp(
       flowImbalance * 0.35 + rollingImbalance * 0.45 + bookImbalance * 0.20,
@@ -2409,11 +2552,15 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
     const vol = RESOURCES[book.itemId]?.volatility ?? 0.04;
     const phaseRef = getPhaseAdjustedRefPrice(s, book.basePrice);
     const ratio = book.spot / Math.max(0.01, phaseRef);
-    // Soft mean-reversion (2%–5% per simulated day) ONLY when price drifts outside 0.70x..1.35x reference
+    // Soft mean-reversion (2%–5% per simulated day) when drifting outside 0.70x..1.35x reference,
+    // with stronger ceiling elasticity when price nears 2.2x AND organic supply is active.
     let dailyPull = 0;
     if (ratio > MARKET_MEAN_REV_HIGH_RATIO) {
       const dist = clamp((ratio - MARKET_MEAN_REV_HIGH_RATIO) / (MARKET_PRICE_CEIL_MULT - MARKET_MEAN_REV_HIGH_RATIO), 0, 1);
       dailyPull = MARKET_MEAN_REV_DAILY_PULL_MIN + dist * (MARKET_MEAN_REV_DAILY_PULL_MAX - MARKET_MEAN_REV_DAILY_PULL_MIN);
+      if (ratio >= 1.85 && (realAskDepth > 0 || waitingDemandDepth === 0)) {
+        dailyPull += (ratio - 1.85) / (MARKET_PRICE_CEIL_MULT - 1.85) * 0.14;
+      }
     } else if (ratio < MARKET_MEAN_REV_LOW_RATIO) {
       const dist = clamp((MARKET_MEAN_REV_LOW_RATIO - ratio) / (MARKET_MEAN_REV_LOW_RATIO - MARKET_PRICE_FLOOR_MULT), 0, 1);
       dailyPull = MARKET_MEAN_REV_DAILY_PULL_MIN + dist * (MARKET_MEAN_REV_DAILY_PULL_MAX - MARKET_MEAN_REV_DAILY_PULL_MIN);
@@ -2430,6 +2577,12 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
       clamp(rawNext, book.basePrice * MARKET_PRICE_FLOOR_MULT, book.basePrice * MARKET_PRICE_CEIL_MULT)
     );
     book.spot = nextSpot;
+
+    if (nextSpot >= book.basePrice * 2.15 && realAskDepth === 0) {
+      book.pinnedHighHours = (book.pinnedHighHours ?? 0) + 1;
+    } else if (nextSpot < book.basePrice * 1.95 || realAskDepth > 0) {
+      book.pinnedHighHours = 0;
+    }
 
     staged.push({
       book,
@@ -2849,6 +3002,93 @@ export function runSystemMarketSinksTick(s: GameState): {
   return { transportFilled, constructionFilled, researchFilled, endMarketFilled };
 }
 
+function runHighMarginSupplyResponse(lex: LiveExchangeState, s: GameState): void {
+  const highMarginBooks: Array<{ book: LiveQualityBook; waitingQty: number; organicAskQty: number }> = [];
+  for (const book of Object.values(lex.books)) {
+    if (!isTradeableOnExchange(book.itemId)) continue;
+    const waitingQty = book.waitingDemand.reduce((sum, d) => sum + Math.max(0, d.qty), 0);
+    if (waitingQty <= 0) continue;
+    const organicAskQty = book.asks.reduce((sum, a) => (!a.isReserve && a.qty > 0 ? sum + a.qty : sum), 0);
+    const effectiveSup = Math.max(book.rollingSupply24h, book.vol24h);
+    const isPinnedHigh = (book.pinnedHighHours ?? 0) >= 6 && organicAskQty < Math.max(10, waitingQty * 0.25);
+    const isChronicDeficit =
+      book.rollingDemand24h > Math.max(100, effectiveSup) * 2 &&
+      (book.consecutiveStarvedHours ?? 0) >= 12 &&
+      organicAskQty < waitingQty * 0.15;
+    if (!isPinnedHigh && !isChronicDeficit) continue;
+    highMarginBooks.push({ book, waitingQty, organicAskQty });
+  }
+  if (highMarginBooks.length === 0) return;
+
+  // Address the worst bottlenecks first across up to 80 books per hour so shortages clear over multi-day trends
+  highMarginBooks.sort((a, b) => b.waitingQty - a.waitingQty);
+  const maxBooksPerHour = 80;
+
+  for (let i = 0; i < Math.min(maxBooksPerHour, highMarginBooks.length); i++) {
+    const { book, waitingQty } = highMarginBooks[i];
+    const supportsQ = itemSupportsQuality(book.itemId);
+    // Avoid spawning dead high-Q books from expansion
+    if (supportsQ && book.quality >= 4 && book.rollingDemand24h < 500) continue;
+
+    // Prefer real companies already producing this item at the target quality (or close to it)
+    const producers = lex.companies.filter((co) =>
+      co.itemFlows.some(
+        (f) =>
+          f.itemId === book.itemId &&
+          f.producedPerDay > 0 &&
+          (!supportsQ || (f.quality >= book.quality && f.quality <= book.quality + 1))
+      )
+    );
+    // Fallback to any producer of the same item so starved Q0..Q3 upstream staples still recover
+    const eligibleProducers =
+      producers.length > 0
+        ? producers
+        : !supportsQ || book.quality <= 3
+          ? lex.companies.filter((co) => co.itemFlows.some((f) => f.itemId === book.itemId && f.producedPerDay > 0))
+          : [];
+    if (eligibleProducers.length === 0) continue;
+
+    // Price clearly below ceiling to attract buyers and relieve ceiling pinning
+    const targetPrice = r2(
+      clamp(
+        Math.max(book.basePrice * 1.10, book.spot * 0.88),
+        book.basePrice * MARKET_PRICE_FLOOR_MULT,
+        book.basePrice * MARKET_PRICE_CEIL_MULT
+      )
+    );
+    const hourlyDemandRef = book.hourDemand > 0 ? book.hourDemand : Math.max(10, book.rollingDemand24h / 24);
+    const targetBatchTotal = Math.max(5, Math.min(waitingQty * 0.55, Math.max(hourlyDemandRef * 2.5, waitingQty * 0.30)));
+    const picks = eligibleProducers.slice(0, 6);
+    const perSellerQty = Math.max(1, Math.round(targetBatchTotal / picks.length));
+
+    for (const co of picks) {
+      const feeUsd = r2(perSellerQty * targetPrice * EXCHANGE_MARKET_FEE_RATE);
+      const canPayFee = co.cash > feeUsd * 2 + 100;
+      if (canPayFee) co.cash = r2(co.cash - feeUsd);
+
+      const seq = lex.nextOrderSeq++;
+      book.asks.push({
+        id: `LX-${seq}`,
+        side: 'ask',
+        ownerId: co.id,
+        ownerName: co.name,
+        itemId: book.itemId,
+        quality: book.quality,
+        qty: perSellerQty,
+        unitPrice: targetPrice,
+        feePaid: canPayFee ? feeUsd : 0,
+        createdSimHour: lex.simHour,
+        createdSeq: seq,
+        feeRefundableAtSimHour: lex.simHour + EXCHANGE_FEE_REFUND_DELAY_HOURS,
+        expiresAtSimHour: lex.simHour + 168,
+      });
+      book.hourSupply = r2(book.hourSupply + perSellerQty);
+    }
+    book.asks.sort(sortAsksPriority);
+    syncBookToGameMarket(s, book, true);
+  }
+}
+
 export function tickLiveExchangeHour(s: GameState, options?: { allBatches?: boolean }): LiveTriggerResult {
   const lex = getLiveExchangeState(s);
   lex.simHour += 1;
@@ -2886,7 +3126,11 @@ export function tickLiveExchangeHour(s: GameState, options?: { allBatches?: bool
   // 5. Periodic system sinks (transport shipments, infrastructure construction, R&D patents, end-market revenue exit)
   runSystemMarketSinksTick(s);
 
-  // 5b. Dynamic Reserve Liquidity (only genuinely starved/unproduced books, hourly trickle)
+  // 5b. High-margin NPC supply expansion: when books stay pinned >= 2.15x with 0 organic asks >= 6h,
+  //     existing producers expand output/listings toward that item to relieve bottlenecks (like Sim Companies).
+  runHighMarginSupplyResponse(lex, s);
+
+  // 5c. Dynamic Reserve Liquidity (only genuinely starved/unproduced books, hourly trickle)
   runReserveLiquidityPass(s, { updateStarvation: true });
 
   // 6. Refresh waitingDemand blockedReason labels across all books after batch fills, posts, sinks, and reserve

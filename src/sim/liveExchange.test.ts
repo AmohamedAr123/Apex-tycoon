@@ -7,18 +7,24 @@ import {
   getLotQty,
   getQualityOrderBook,
   getSpotPrice,
+  getUnifiedOrderBook,
   hydrateState,
   marketBuy,
   marketSell,
   rollPatents,
+  startProduction,
   startQualityResearch,
+  stepSimulation,
 } from './engine';
-import { itemSupportsQuality, sanitizeItemQuality } from '../data/catalog';
+import { BUILDINGS, itemSupportsQuality, sanitizeItemQuality } from '../data/catalog';
 import {
   buildExchangeLabExportPayload,
   createExchangeLabState,
+  getActiveBookQualitiesForItem,
   renderExchangeLabTab,
 } from '../ui/exchangeLab';
+import { createInitialDraft, renderMarketTab } from '../ui/render';
+import { computeMobileMarketAction, renderMobileMarketTabHtml } from '../ui/mobileViews';
 import { createDefaultSimulatorState, renderSimulatorTab } from '../ui/simulator';
 import {
   bookKey,
@@ -1661,11 +1667,11 @@ test('23. Dynamic Reserve Liquidity waits for 6h starvation, sizes to hourly sho
   const reserveAsk = goldBook.asks.find((a) => a.isReserve && a.ownerId === MARKET_RESERVE_OWNER_ID);
   assert.ok(reserveAsk, 'Expected a Reserve Ask lot on Golden bars Q0');
 
-  const minCover = Math.floor(1_000 * 0.15);
-  const maxCover = Math.ceil(1_000 * 0.30);
+  const minCover = Math.floor(1_000 * 0.05);
+  const maxCover = Math.ceil(1_000 * 0.10);
   assert.ok(
     reserveAsk!.qty >= minCover && reserveAsk!.qty <= maxCover,
-    `Reserve qty ${reserveAsk!.qty} should be 15%-30% of hourly shortfall (${minCover}..${maxCover}), not 24h demand`
+    `Reserve qty ${reserveAsk!.qty} should be 5%-10% of hourly shortfall (${minCover}..${maxCover}), not 24h demand`
   );
 
   const minPrice = goldBook.basePrice * (1 + MARKET_RESERVE_MIN_PREMIUM) - 0.02;
@@ -1870,4 +1876,216 @@ test('26. h135+ organic market majority, 50M+ Water price stability, zero normal
     `60M Water (2.4 days supply) should not crash spot price while daily demand is healthy (${startSpot} -> ${wBook.spot})`
   );
 });
+
+test('27. Dev Mode buys expensive Exchange items with $10 cash, read-only lab lookups never create live books, and first production reduces cash before onboarding reward', () => {
+  // 1. Dev Mode buy with $10 cash against a $5,500 ask
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const seller = lex.companies[0];
+  const sellerCashBefore = seller.cash;
+  const goldBook = getCombinedOrderBookWithPlayer(s, 'golden_bars', 0).book;
+  for (let q = 0; q <= 12; q++) {
+    const qb = lex.books[`golden_bars:Q${q}`];
+    if (qb) qb.asks = [];
+  }
+  goldBook.asks.push({
+    id: 'LX-DEV-GOLD',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'golden_bars',
+    quality: 0,
+    qty: 5,
+    unitPrice: 5_500,
+    feePaid: 100,
+    createdSimHour: lex.simHour,
+    createdSeq: 999999,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+  s.devMode = true;
+  s.cash = 10;
+  s.onboarding.tradedSpot = true;
+  const bought = marketBuy(s, 'golden_bars', 0, 2);
+  assert.equal(bought, true, 'Dev Mode must allow buying $5,500 items with only $10 cash');
+  assert.equal(s.cash, 10, 'Dev Mode must not deduct player cash');
+  assert.equal(seller.cash, sellerCashBefore + 11_000, 'AI seller must still receive normal cash credit in Dev Mode');
+  assert.ok(getLotQty(s, 'golden_bars', 0) >= 2, 'Purchased units must be added to player inventory');
+
+  // 2. Read-only lookup in Exchange Lab must never create a live book or mark it active
+  const fresh = createInitialState();
+  const fLex = getLiveExchangeState(fresh);
+  const unusedKey = 'golden_bars:Q11';
+  delete fLex.books[unusedKey];
+  const ro = getCombinedOrderBookWithPlayer(fresh, 'golden_bars', 11, { readOnly: true });
+  assert.equal(ro.isSyntheticBook, true);
+  assert.equal(fLex.books[unusedKey], undefined, 'readOnly lookup must not insert a new empty book into lex.books');
+  const active = getActiveBookQualitiesForItem(fresh, 'golden_bars');
+  assert.equal(active[11], false, 'Synthetic/untraded quality must be excluded from Active Books');
+
+  // 3. First production visibly decreases cash instead of jumping above $5,000; bonus arrives on completion
+  const obState = createInitialState();
+  obState.devMode = false;
+  assert.equal(obState.cash, 5_000, 'Fresh state starts with $5,000');
+  const prodPlot =
+    obState.plots.find((p) => p.buildingType === 'farm' || p.buildingType === 'plantation') ??
+    obState.plots.find((p) => p.buildingType && !p.production && BUILDINGS[p.buildingType]?.recipes.length);
+  assert.ok(prodPlot && prodPlot.buildingType);
+  const firstRecipe = BUILDINGS[prodPlot.buildingType].recipes[0];
+  assert.ok(firstRecipe);
+  for (const inp of firstRecipe.inputs) {
+    addInventory(obState, inp.itemId, 0, Math.max(100, inp.qty * 10), 0.1);
+  }
+  const startOk = startProduction(obState, prodPlot.index, firstRecipe.id, 1, 0);
+  assert.equal(startOk, true, 'Starting first production must succeed');
+  assert.ok(obState.cash < 5_000, `Starting first production must visibly reduce cash below $5,000 (got ${obState.cash})`);
+  assert.equal(obState.onboarding.startedProduction, false, 'Onboarding bonus must wait until production completes');
+  const cashAfterStart = obState.cash;
+  obState.screen = 'playing';
+  obState.speed = 1;
+  // Advance enough simulated seconds to finish the first production batch
+  for (let i = 0; i < 60 && !obState.onboarding.startedProduction; i++) {
+    stepSimulation(obState, 3600);
+  }
+  assert.equal(obState.onboarding.startedProduction, true, 'Completing first production must mark onboarding step done');
+  assert.ok(obState.cash >= cashAfterStart + 2_500, 'Completing first production must award +$2,500 onboarding grant');
+  assert.ok(
+    obState.transactions.some((t) => t.label.includes('Onboarding Milestone Grant: First Production')),
+    'Onboarding milestone grant must be logged as a visible transaction'
+  );
+});
+
+test('28. Unified Exchange combines all qualities in one tab sorted strictly by price unless a minimum quality filter is selected', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const seller = lex.companies[0];
+
+  for (let q = 0; q <= 12; q++) {
+    const qb = lex.books[`steel:Q${q}`];
+    if (qb) qb.asks = [];
+  }
+  // Delete Q9 so we also verify read-only unified lookup does not spawn missing books
+  delete lex.books['steel:Q9'];
+
+  const q0Book = getCombinedOrderBookWithPlayer(s, 'steel', 0).book;
+  const q1Book = getCombinedOrderBookWithPlayer(s, 'steel', 1).book;
+  const q3Book = getCombinedOrderBookWithPlayer(s, 'steel', 3).book;
+
+  q0Book.asks.push({
+    id: 'LX-UNI-Q0',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'steel',
+    quality: 0,
+    qty: 10,
+    unitPrice: 12,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 1,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+  q1Book.asks.push({
+    id: 'LX-UNI-Q1',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'steel',
+    quality: 1,
+    qty: 10,
+    unitPrice: 10,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 2,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+  q3Book.asks.push({
+    id: 'LX-UNI-Q3',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'steel',
+    quality: 3,
+    qty: 10,
+    unitPrice: 15,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 3,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+
+  // 1. Unified book with minQuality=0 returns all qualities sorted strictly by price: Q1 ($10), Q0 ($12), Q3 ($15)
+  const allUnified = getUnifiedOrderBook(s, 'steel', 0, { readOnly: true });
+  assert.equal(lex.books['steel:Q9'], undefined, 'Unified readOnly lookup must not create missing Q books');
+  assert.deepEqual(
+    allUnified.asks.map((a) => ({ q: a.quality, price: a.price })),
+    [
+      { q: 1, price: 10 },
+      { q: 0, price: 12 },
+      { q: 3, price: 15 },
+    ]
+  );
+
+  // 2. Selecting minimum quality Q1+ filters out Q0 ($12) while keeping Q1 ($10) and Q3 ($15)
+  const minQ1 = getUnifiedOrderBook(s, 'steel', 1, { readOnly: true });
+  assert.deepEqual(
+    minQ1.asks.map((a) => ({ q: a.quality, price: a.price })),
+    [
+      { q: 1, price: 10 },
+      { q: 3, price: 15 },
+    ]
+  );
+
+  // 3. Selecting minimum quality Q2+ filters out Q0 and Q1, leaving only Q3 ($15)
+  const minQ2 = getUnifiedOrderBook(s, 'steel', 2, { readOnly: true });
+  assert.deepEqual(
+    minQ2.asks.map((a) => ({ q: a.quality, price: a.price })),
+    [{ q: 3, price: 15 }]
+  );
+
+  // 4. Mobile & Desktop UI both reflect unified book at Q0 and filtered book at Min Q1+
+  s.selectedMarketItem = 'steel';
+  s.selectedMarketQuality = 0;
+  s.cash = 10_000;
+  const draft = createInitialDraft();
+  draft.mobileMarketSubTab = 'resources';
+  draft.mobileMarketItemOpen = true;
+  draft.mobileMarketSide = 'buy';
+  draft.marketQty = 15;
+
+  const mobCalcAll = computeMobileMarketAction(s, 'steel', 0, '15', 'buy');
+  assert.equal(mobCalcAll.totalUsd, 10 * 10 + 5 * 12, 'Mobile buy sweep at Q0 must sweep Q1 ($10) then Q0 ($12)');
+  const mobHtmlAll = renderMobileMarketTabHtml(s, draft);
+  assert.ok(mobHtmlAll.includes('All Q'), 'Mobile header must indicate All Q when minQuality=0');
+  assert.ok(mobHtmlAll.includes('$10.00') && mobHtmlAll.includes('$12.00') && mobHtmlAll.includes('$15.00'));
+  // Highest price ($15) appears above cheaper prices ($12, $10) in SimCo mobile layout
+  assert.ok(
+    mobHtmlAll.indexOf('$15.00') < mobHtmlAll.indexOf('$12.00') &&
+      mobHtmlAll.indexOf('$12.00') < mobHtmlAll.indexOf('$10.00'),
+    'Mobile Exchange rows must sort strictly by price descending from top to bottom regardless of quality'
+  );
+
+  const deskHtmlAll = renderMarketTab(s, draft);
+  assert.ok(deskHtmlAll.includes('All Q0+'));
+  assert.ok(deskHtmlAll.includes('Buy · $160.00'), 'Desktop buy button must sweep cheapest Q1 ($100) + Q0 ($60)');
+  assert.ok(
+    deskHtmlAll.indexOf('$10.00') < deskHtmlAll.indexOf('$12.00') &&
+      deskHtmlAll.indexOf('$12.00') < deskHtmlAll.indexOf('$15.00'),
+    'Desktop Exchange asks must sort strictly by price ascending regardless of quality'
+  );
+
+  // Switch to Min Q1+ filter
+  s.selectedMarketQuality = 1;
+  const mobCalcQ1 = computeMobileMarketAction(s, 'steel', 1, '15', 'buy');
+  assert.equal(mobCalcQ1.totalUsd, 10 * 10 + 5 * 15, 'Mobile buy sweep at Min Q1+ must skip Q0 ($12) and sweep Q1 ($10) then Q3 ($15)');
+  const deskHtmlQ1 = renderMarketTab(s, draft);
+  assert.ok(deskHtmlQ1.includes('Min Q1+'));
+  assert.ok(deskHtmlQ1.includes('Buy · $175.00'));
+  assert.equal(deskHtmlQ1.includes('$12.00'), false, 'Min Q1+ filter must exclude Q0 ($12.00) ask');
+});
+
+
 

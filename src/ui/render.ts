@@ -63,7 +63,6 @@ import {
   type ExchangeLabUiState,
 } from './exchangeLab';
 import {
-  getCombinedOrderBookWithPlayer,
   getLiveExchangeState,
   hasLiveExchangeState,
   isTradeableOnExchange,
@@ -139,7 +138,7 @@ import {
   getPatentProbability,
   getPlotQueuedHours,
   getProductionSpeedMult,
-  getQualityOrderBook,
+  getUnifiedOrderBook,
   getRdCostMult,
   getRdSpeedMult,
   getRecreationSpeedBonus,
@@ -1043,7 +1042,7 @@ export function renderOnboarding(el: HTMLElement, s: GameState): void {
   el.classList.remove('hidden');
 
   const nextTask = !ob.startedProduction
-    ? { label: 'Queue your first production', target: 'map' }
+    ? { label: 'Complete your first production', target: 'map' }
     : !ob.startedRetail
       ? { label: 'Stock a retail store to sell goods', target: 'map' }
       : !ob.tradedSpot
@@ -2130,7 +2129,7 @@ function renderWarehouseTab(s: GameState, draft: UiDraft): string {
 
 // ---------- Tab 3: Exchange / Market ----------
 
-function renderMarketTab(s: GameState, draft: UiDraft): string {
+export function renderMarketTab(s: GameState, draft: UiDraft): string {
   const query = draft.marketSearch.trim().toLowerCase();
   const items = RESOURCE_LIST.filter((r) => {
     if (LEGACY_ITEM_IDS.has(r.id)) return false;
@@ -2145,17 +2144,45 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
   const selSupportsQ = itemSupportsQuality(selId);
   const selQ = sanitizeItemQuality(selId, s.selectedMarketQuality);
   const isLiveTradable = isTradeableOnExchange(selId);
-  if (!hasLiveExchangeState(s)) {
+  if (isLiveTradable && !hasLiveExchangeState(s)) {
     getLiveExchangeState(s);
     syncAllBooksToGameMarket(s, true);
   }
-  const liveSnap = isLiveTradable ? getCombinedOrderBookWithPlayer(s, selId, selQ) : null;
+  const unifiedBook = getUnifiedOrderBook(s, selId, selQ, { readOnly: true });
   const unitPrice = getSpotPrice(s, selId, selQ);
   const feeRate = getMarketFeeRate(s);
   const ownedQ = getLotQty(s, selId, selQ);
   const qty = Math.max(1, draft.marketQty);
   // ECON-01: Buyers pay 0% Exchange fee; only sellers pay fee
-  const buyTotal = unitPrice * qty;
+  const sortedBids = [...unifiedBook.bids].sort(
+    (a, b) =>
+      b.price - a.price ||
+      (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
+      (a.seq ?? 0) - (b.seq ?? 0)
+  );
+  const sortedAsks = [...unifiedBook.asks].sort(
+    (a, b) =>
+      a.price - b.price ||
+      (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
+      (a.seq ?? 0) - (b.seq ?? 0)
+  );
+  const buyTotal = (() => {
+    let rem = qty;
+    let total = 0;
+    for (const a of sortedAsks) {
+      if (rem <= 0) break;
+      const take = Math.min(rem, Math.max(0, Math.round(a.qty)));
+      if (take > 0) {
+        total += take * a.price;
+        rem -= take;
+      }
+    }
+    if (rem > 0) {
+      const tailPrice = sortedAsks.length > 0 ? sortedAsks[sortedAsks.length - 1].price : unitPrice;
+      total += rem * tailPrice;
+    }
+    return total;
+  })();
   const sellTotal = unitPrice * qty * (1 - feeRate);
   const trNeed = getTransportCost(selId, qty, false);
   const trHave = Math.floor(getStockQty(s, 'transport', 0));
@@ -2190,7 +2217,6 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           })
           .join('');
 
-  const qBook = getQualityOrderBook(s, selId, selQ);
   const renderSellerCell = (name?: string, fallback?: string) => {
     const label = name ?? fallback ?? 'Trader';
     const partner = resolvePartnerByName(name);
@@ -2200,33 +2226,23 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
     return `<span class="muted">${label}</span>`;
   };
 
-  const sortedBids = [...qBook.bids].sort(
-    (a, b) =>
-      b.price - a.price ||
-      (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
-      (a.seq ?? 0) - (b.seq ?? 0)
-  );
-  const sortedAsks = [...qBook.asks].sort(
-    (a, b) =>
-      a.price - b.price ||
-      (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
-      (a.seq ?? 0) - (b.seq ?? 0)
-  );
   const hasReserveAsk = sortedAsks.some((a) => Boolean(a.isReserve));
-  const waitingDemandList = liveSnap?.waitingDemand ?? [];
+  const waitingDemandList = unifiedBook.waitingDemand ?? [];
   const waitingDemandTotal = waitingDemandList.reduce((acc, d) => acc + Math.max(0, d.qty), 0);
 
   const bidsHtml =
     sortedBids.length > 0
       ? sortedBids
           .map(
-            (b, idx) =>
-              `<div class="market-order">
-                ${selSupportsQ ? `<span class="q-badge q${selQ}">${qualityStars(selQ)}</span>` : ''}
+            (b, idx) => {
+              const rowQ = b.quality ?? selQ;
+              return `<div class="market-order">
+                ${selSupportsQ ? `<span class="q-badge q${rowQ}">Q${rowQ}${rowQ > 0 ? ` ${qualityStars(rowQ)}` : ''}</span>` : ''}
                 <span class="mono">${b.qty}</span>
                 ${renderSellerCell(b.seller, `Buyer #${idx + 1}`)}
                 <span class="mono pos"><strong>${fmtMoney(b.price)}</strong></span>
-              </div>`
+              </div>`;
+            }
           )
           .join('')
       : waitingDemandList.length > 0
@@ -2243,9 +2259,10 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
     sortedAsks.length > 0
       ? sortedAsks
           .map(
-            (a, idx) =>
-              `<div class="market-order"${a.isReserve ? ' style="background:var(--soft-warn-bg);"' : ''}>
-                ${selSupportsQ ? `<span class="q-badge q${selQ}">${qualityStars(selQ)}</span>` : ''}
+            (a, idx) => {
+              const rowQ = a.quality ?? selQ;
+              return `<div class="market-order"${a.isReserve ? ' style="background:var(--soft-warn-bg);"' : ''}>
+                ${selSupportsQ ? `<span class="q-badge q${rowQ}">Q${rowQ}${rowQ > 0 ? ` ${qualityStars(rowQ)}` : ''}</span>` : ''}
                 <span class="mono">${a.qty}</span>
                 ${
                   a.isReserve
@@ -2253,7 +2270,8 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
                     : renderSellerCell(a.seller, `Seller #${idx + 1}`)
                 }
                 <span class="mono neg"><strong>${fmtMoney(a.price)}</strong></span>
-              </div>`
+              </div>`;
+            }
           )
           .join('')
       : `<div class="tiny muted" style="padding:10px;text-align:center;">No open asks.</div>`;
@@ -2355,14 +2373,17 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           <div class="item-cell">
             <span class="item-ico item-ico-lg">${resourceIconSvg(selId, 40)}</span>
             <div>
-              <div class="panel-title"><button class="wiki-link" data-action="enc-open-item" data-item="${selId}">${selDef.name}</button></div>
+              <div class="panel-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <button class="wiki-link" data-action="enc-open-item" data-item="${selId}">${selDef.name}</button>
+                ${selSupportsQ ? `<span class="q-badge q${selQ}" style="font-size:11px;vertical-align:middle;">${selQ === 0 ? 'All Q0+' : `Min Q${selQ}+ ${qualityStars(selQ)}`}</span>` : ''}
+              </div>
               <div class="panel-sub">Vol: <span class="mono">${selEntry.volume24h.toLocaleString()}</span> · Transport: <span class="mono">${selDef.transportPerUnit}/u</span> · Fee: <span class="mono">${(feeRate * 100).toFixed(2)}%</span></div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
             <button class="btn btn-xs" data-action="enc-open-item" data-item="${selId}">Wiki</button>
             <div style="text-align:right;">
-              <div class="mono" style="font-size:17px;font-weight:700;">${fmtMoney(unitPrice)}</div>
+              <div class="mono" style="font-size:17px;font-weight:700;">${fmtMoney(unitPrice)}${selSupportsQ ? ` <span class="q-badge q${selQ}" style="font-size:10px;vertical-align:middle;">${selQ === 0 ? 'Q0 Spot' : `Min Q${selQ}+`}</span>` : ''}</div>
               <div class="mono ${pctChange >= 0 ? 'pos' : 'neg'}" style="font-size:11px;">${pctChange >= 0 ? '+' : ''}${pctChange.toFixed(2)}%</div>
             </div>
           </div>
@@ -2393,9 +2414,9 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
             <div class="field">
               ${
                 selSupportsQ
-                  ? `<label>Quality Tier (Q0–Q12)</label>
+                  ? `<label>Minimum Quality (All Q0+ or Min Q+)</label>
                      <select data-action="select-market-quality">
-                       ${Array.from({ length: 13 }, (_, q) => `<option value="${q}" ${selQ === q ? 'selected' : ''}>Q${q} ${q > 0 ? qualityStars(q) : ''} (${fmtMoney(getSpotPrice(s, selId, q))}) · Owned ${getLotQty(s, selId, q)}</option>`).join('')}
+                       ${Array.from({ length: 13 }, (_, q) => `<option value="${q}" ${selQ === q ? 'selected' : ''}>${q === 0 ? 'All Qualities (Q0+)' : `Min Q${q}+ ${qualityStars(q)}`} (${fmtMoney(getSpotPrice(s, selId, q))}) · Owned Q${q}: ${getLotQty(s, selId, q)}</option>`).join('')}
                      </select>`
                   : `<label>Quality Tier</label>
                      <div class="tiny muted" style="padding:7px 0;">Standard (No quality tiers) · Owned ${getLotQty(s, selId, 0)}</div>`

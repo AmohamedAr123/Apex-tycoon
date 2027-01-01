@@ -742,6 +742,14 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'mob-mkt-set-q': {
+      state.selectedMarketQuality = sanitizeItemQuality(
+        state.selectedMarketItem,
+        Number(target.dataset.q ?? 0)
+      );
+      playSfx('click');
+      break;
+    }
     case 'mob-mkt-pick-row': {
       const cumQty = Math.max(0, Math.floor(Number(target.dataset.cumQty ?? 0)));
       if (cumQty > 0) {
@@ -3518,11 +3526,15 @@ function updateMobileMarketQtyUi(): void {
     btn.className = `mob-mkt-submit-btn ${side} ${calc.canSubmit ? 'ready' : ''} ${calc.qty > 0 ? 'has-qty' : ''}`;
   }
   document.querySelectorAll<HTMLElement>('.mob-mkt-row[data-rank-from-bottom]').forEach((row) => {
-    const rank = Number(row.dataset.rankFromBottom ?? -1);
     const cumQty = Number(row.dataset.cumQty ?? 0);
-    const isFilled = calc.qty > 0 && rank >= 0 && rank < calc.filledCount;
-    const isPartial = isFilled && rank === calc.filledCount - 1 && calc.qty < cumQty;
-    row.classList.toggle('filled', isFilled);
+    const rowQty = Math.max(0, Number(row.dataset.rowQty ?? 0));
+    const prevCum = Math.max(0, cumQty - rowQty);
+    const taken = calc.qty > 0 ? Math.max(0, Math.min(rowQty, calc.qty - prevCum)) : 0;
+    const fillPct = rowQty > 0 ? Math.max(0, Math.min(100, (taken / rowQty) * 100)) : 0;
+    const isFull = fillPct >= 99.9;
+    const isPartial = fillPct > 0 && !isFull;
+    row.style.setProperty('--fill-pct', `${fillPct.toFixed(1)}%`);
+    row.classList.toggle('filled', isFull);
     row.classList.toggle('partial', isPartial);
   });
 }

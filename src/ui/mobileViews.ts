@@ -28,18 +28,17 @@ import {
   getMarketFeeRate,
   getNextSlotBoostCost,
   getPatentProbability,
-  getQualityOrderBook,
   getRdSpeedMult,
   getRetailSpeedMult,
   getSpotPrice,
   getStockQty,
   getTransportCost,
+  getUnifiedOrderBook,
   hasEnoughBoosts,
   hasEnoughCash,
   isInventoryLocked,
 } from '../sim/engine';
 import {
-  getCombinedOrderBookWithPlayer,
   getLiveExchangeState,
   hasLiveExchangeState,
   isTradeableOnExchange,
@@ -117,7 +116,7 @@ function companyAvatarSvg(name: string): string {
 }
 
 function qualityBadgeHtml(q: number): string {
-  if (q <= 0) return '';
+  if (q <= 0) return '<span class="mob-mkt-q mob-mkt-q0">Q0</span>';
   if (q === 1) {
     return `<span class="mob-mkt-q"><svg width="16" height="16" viewBox="0 0 24 24" fill="#f5b301"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87L18.18 21 12 17.77 5.82 21 7 14.14l-5-4.87 7.1-1.01L12 2z"/></svg></span>`;
   }
@@ -460,10 +459,11 @@ export function computeMobileMarketAction(
     getLiveExchangeState(s);
     syncAllBooksToGameMarket(s, true);
   }
-  const book = getQualityOrderBook(s, itemId, quality);
+  const book = getUnifiedOrderBook(s, itemId, side === 'buy' ? quality : 0, { readOnly: true });
 
   // Order book sweep calculation matching Screenshot 225004:
-  // BUY walks cheapest asks upward; SELL walks highest bids downward.
+  // BUY walks cheapest asks upward across ALL qualities >= minQuality;
+  // SELL walks highest eligible bids downward.
   const sortedBook =
     side === 'buy'
       ? [...book.asks].sort(
@@ -472,12 +472,14 @@ export function computeMobileMarketAction(
             (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
             (a.seq ?? 0) - (b.seq ?? 0)
         )
-      : [...book.bids].sort(
-          (a, b) =>
-            b.price - a.price ||
-            (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
-            (a.seq ?? 0) - (b.seq ?? 0)
-        );
+      : [...book.bids]
+          .filter((b) => (b.quality ?? quality) <= quality)
+          .sort(
+            (a, b) =>
+              b.price - a.price ||
+              (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
+              (a.seq ?? 0) - (b.seq ?? 0)
+          );
 
   let rem = parsed;
   let totalRaw = 0;
@@ -553,11 +555,10 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
     getLiveExchangeState(s);
     syncAllBooksToGameMarket(s, true);
   }
-  const liveSnap = isLiveTradable ? getCombinedOrderBookWithPlayer(s, item.id, q) : null;
-  const book = getQualityOrderBook(s, item.id, q);
   const side = draft.mobileMarketSide === 'sell' ? 'sell' : 'buy';
+  const book = getUnifiedOrderBook(s, item.id, side === 'buy' ? q : 0, { readOnly: true });
 
-  // In Sim Companies 222632 & 225004:
+  // Unified order book across qualities (>= minQuality on BUY), sorted strictly by price:
   // BUY view: highest ask at top, cheapest ask at bottom right above BUY bar.
   // Tapping any company row fills cumulative qty from the cheapest ask up through that row!
   const rawOrders =
@@ -568,12 +569,14 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
             (b.createdTotalHours ?? 0) - (a.createdTotalHours ?? 0) ||
             (b.seq ?? 0) - (a.seq ?? 0)
         )
-      : [...book.bids].sort(
-          (a, b) =>
-            a.price - b.price ||
-            (b.createdTotalHours ?? 0) - (a.createdTotalHours ?? 0) ||
-            (b.seq ?? 0) - (a.seq ?? 0)
-        );
+      : [...book.bids]
+          .filter((b) => (b.quality ?? q) <= q)
+          .sort(
+            (a, b) =>
+              a.price - b.price ||
+              (b.createdTotalHours ?? 0) - (a.createdTotalHours ?? 0) ||
+              (b.seq ?? 0) - (a.seq ?? 0)
+          );
 
   // Precompute cumulative qty from the bottom (best price) upward
   const cumQtys: number[] = new Array(rawOrders.length).fill(0);
@@ -586,7 +589,11 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
   const calc = computeMobileMarketAction(s, item.id, q, draft.mobileMarketQty, side);
 
   const hasReserveAsk = side === 'buy' && rawOrders.some((ord) => Boolean(ord.isReserve));
-  const waitingDemandTotal = liveSnap ? liveSnap.waitingDemand.reduce((acc, d) => acc + Math.max(0, d.qty), 0) : 0;
+  const waitingDemandTotal = (
+    side === 'sell'
+      ? book.waitingDemand.filter((d) => (d.minQuality ?? 0) <= q)
+      : book.waitingDemand
+  ).reduce((acc, d) => acc + Math.max(0, d.qty), 0);
 
   const rowsHtml =
     rawOrders.length === 0
@@ -598,17 +605,22 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
               ? 'Central Reserve'
               : ord.seller ?? (side === 'buy' ? `Trader #${idx + 1}` : `Buyer #${idx + 1}`);
             const rowQ = ord.quality ?? q;
+            const rowQty = Math.max(0, Math.round(ord.qty));
             const rankFromBottom = rawOrders.length - 1 - idx;
-            const isFilled = calc.qty > 0 && rankFromBottom < calc.filledCount;
-            const isPartialTop = isFilled && rankFromBottom === calc.filledCount - 1 && calc.qty < cumQtys[idx];
+            const prevCum = rankFromBottom === 0 ? 0 : cumQtys[idx + 1];
+            const takenQty = calc.qty > 0 ? Math.max(0, Math.min(rowQty, calc.qty - prevCum)) : 0;
+            const fillPct = rowQty > 0 ? Math.max(0, Math.min(100, (takenQty / rowQty) * 100)) : 0;
+            const isFull = fillPct >= 99.9;
+            const isPartial = fillPct > 0 && !isFull;
             return `
               <button
                 type="button"
-                class="mob-mkt-row ${isFilled ? 'filled' : ''} ${isPartialTop ? 'partial' : ''}"
+                class="mob-mkt-row ${isFull ? 'filled' : ''} ${isPartial ? 'partial' : ''}"
+                style="--fill-pct:${fillPct.toFixed(1)}%"
                 data-action="mob-mkt-pick-row"
                 data-cum-qty="${cumQtys[idx]}"
                 data-rank-from-bottom="${rankFromBottom}"
-                data-row-qty="${Math.round(ord.qty)}"
+                data-row-qty="${rowQty}"
               >
                 <div class="mob-mkt-seller">
                   ${companyAvatarSvg(sellerName)}
@@ -617,13 +629,19 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
                 </div>
                 <div class="mob-mkt-right">
                   ${supportsQ ? qualityBadgeHtml(rowQ) : ''}
-                  <span class="mob-mkt-qty">${Math.round(ord.qty).toLocaleString('en-US')}</span>
+                  <span class="mob-mkt-qty">${rowQty.toLocaleString('en-US')}</span>
                   <span class="mob-mkt-price">${fmtBookPrice(ord.price)}</span>
                 </div>
               </button>
             `;
           })
           .join('');
+
+  const qStripHtml = supportsQ
+    ? `<div class="mob-mkt-q-strip" role="tablist" aria-label="Minimum quality filter">
+        ${Array.from({ length: 13 }, (_, qi) => `<button type="button" class="mob-mkt-q-btn${q === qi ? ' active' : ''}" data-action="mob-mkt-set-q" data-q="${qi}" title="${qi === 0 ? 'Show all qualities (Q0+)' : `Minimum quality Q${qi}+`}">${qi === 0 ? 'All' : `Q${qi}+`}</button>`).join('')}
+      </div>`
+    : '';
 
   return `
     <div class="mob-mkt-detail">
@@ -632,7 +650,8 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
         <div class="mob-mkt-item-mid">
           <button class="mob-mkt-nav-arr" data-action="mob-mkt-open-item" data-item="${prevItem.id}" aria-label="Previous item">«</button>
           <img class="mob-mkt-item-ico" src="${getItemArtworkUrl(item.id)}" alt="${esc(item.name)}" />
-          <span class="mob-mkt-item-name">${esc(item.name)}${supportsQ && q > 0 ? ` Q${q}` : ''}</span>
+          <span class="mob-mkt-item-name">${esc(item.name)}</span>
+          ${supportsQ ? `<span class="q-badge q${q}" style="flex-shrink:0;">${q === 0 ? 'All Q' : `Min Q${q}+`}</span>` : ''}
           <button class="mob-mkt-help-ico-btn" data-action="enc-open-item" data-item="${item.id}" aria-label="Encyclopedia">${uiIconImg('util_help_circle', 15, 'mob-ui-ico-sm')}</button>
           <button class="mob-mkt-chart-btn" data-action="mob-mkt-toggle-chart" aria-label="Price Chart">
             ${uiIconImg('ex_candlestick', 14, 'mob-ui-ico-blue-sm')}
@@ -640,6 +659,8 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
           <button class="mob-mkt-nav-arr" data-action="mob-mkt-open-item" data-item="${nextItem.id}" aria-label="Next item">»</button>
         </div>
       </div>
+
+      ${qStripHtml}
 
       ${hasReserveAsk ? `<div class="mob-warn-banner" style="margin:4px 8px 0;padding:5px 8px;font-size:11px;">Low Supply · Central Reserve liquidity active at a scarcity premium. Real producers match first.</div>` : ''}
 

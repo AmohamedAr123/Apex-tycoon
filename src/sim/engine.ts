@@ -103,11 +103,14 @@ import {
   MARKET_MAX_TICK_MOVE_PCT,
   MARKET_PRICE_CEIL_MULT,
   MARKET_PRICE_FLOOR_MULT,
+  type LivePendingDemandEntry,
   compareAskPriceTime,
   fillLiveBookForPlayerBuy,
   getPhaseAdjustedRefPrice,
+  getUnifiedLiveOrderBookWithPlayer,
   hasLiveExchangeState,
   isTradeableOnExchange,
+  liveOrderToBookLevel,
   recordPlayerExchangeImpact,
   tickLiveExchangeHour,
 } from './liveExchange';
@@ -1582,6 +1585,65 @@ export function getQualityOrderBook(s: GameState, itemId: ResourceId, quality = 
   return entry.ordersByQuality[q];
 }
 
+export function getUnifiedOrderBook(
+  s: GameState,
+  itemId: ResourceId,
+  minQuality = 0,
+  options?: { readOnly?: boolean }
+): QualityOrderBook & { waitingDemand: LivePendingDemandEntry[] } {
+  const minQ = sanitizeItemQuality(itemId, minQuality);
+  const maxQ = itemSupportsQuality(itemId) ? 12 : 0;
+  const spotPrice = getSpotPrice(s, itemId, minQ);
+
+  if (hasLiveExchangeState(s) && isTradeableOnExchange(itemId)) {
+    const snap = getUnifiedLiveOrderBookWithPlayer(s, itemId, minQ, { readOnly: options?.readOnly ?? true });
+    const asks = snap.asks.map((o) => liveOrderToBookLevel(s, o)).sort(compareBookAsksOldestFirst);
+    const bids = snap.bids.map((o) => liveOrderToBookLevel(s, o)).sort(compareBookBidsOldestFirst);
+    return {
+      lastPrice: spotPrice,
+      bids,
+      asks,
+      waitingDemand: snap.waitingDemand,
+    };
+  }
+
+  const entry = s.market[itemId];
+  if (!entry) {
+    return { lastPrice: spotPrice, bids: [], asks: [], waitingDemand: [] };
+  }
+  const hasAnyQBook = Boolean(entry.ordersByQuality && Object.keys(entry.ordersByQuality).length > 0);
+  const asks: OrderBookLevel[] = [];
+  const bids: OrderBookLevel[] = [];
+  for (let q = minQ; q <= maxQ; q++) {
+    const qb =
+      entry.ordersByQuality?.[q] ??
+      (q === 0 && !hasAnyQBook ? getQualityOrderBook(s, itemId, 0) : undefined);
+    if (!qb) continue;
+    for (const a of qb.asks) {
+      if (a.qty > 0) asks.push({ ...a, quality: a.quality ?? q });
+    }
+    for (const b of qb.bids) {
+      if (b.qty > 0) bids.push({ ...b, quality: b.quality ?? q });
+    }
+  }
+  if (!hasAnyQBook && minQ === 0 && asks.length === 0 && bids.length === 0) {
+    for (const a of entry.asks) {
+      if (a.qty > 0) asks.push({ ...a, quality: a.quality ?? 0 });
+    }
+    for (const b of entry.bids) {
+      if (b.qty > 0) bids.push({ ...b, quality: b.quality ?? 0 });
+    }
+  }
+  asks.sort(compareBookAsksOldestFirst);
+  bids.sort(compareBookBidsOldestFirst);
+  return {
+    lastPrice: spotPrice,
+    bids,
+    asks,
+    waitingDemand: [],
+  };
+}
+
 export function getSpotPrice(s: GameState, itemId: ResourceId, quality = 0): number {
   const entry = s.market[itemId];
   const q = sanitizeItemQuality(itemId, quality);
@@ -1844,6 +1906,7 @@ function checkOnboarding(
     const bonus = 2500;
     s.cash = round2(s.cash + bonus);
     s.lifetimeRevenue = round2(s.lifetimeRevenue + bonus);
+    recordTransaction(s, 'revenue', `Onboarding Milestone Grant: ${key === 'startedProduction' ? 'First Production' : key === 'startedRetail' ? 'First Retail' : key === 'tradedSpot' ? 'First Exchange Trade' : 'First Contract'}`, bonus);
     cb?.onToast?.(`Milestone completed! +$${bonus.toLocaleString()} corporate grant.`, 'good');
   }
   // D-73: Award $12,000 Tutorial Finished reward once all 4 tutorial steps are complete
@@ -2723,7 +2786,8 @@ export function startProduction(
       buildingLevel: plot.level,
     }
   );
-  checkOnboarding(s, 'startedProduction', cb);
+  // Defer the +$2,500 onboarding grant until the first production actually completes
+  // so starting production visibly deducts its cost instead of jumping cash above $5,000.
   return true;
 }
 
@@ -2881,7 +2945,7 @@ export function marketBuy(
       const minAskPrice = liveFill.minAskPrice || getSpotPrice(s, itemId, reqQ);
       cb?.onSfx?.('error');
       cb?.onToast?.(
-        liveFill.remaining > 0 && s.cash < minAskPrice
+        liveFill.remaining > 0 && !s.devMode && s.cash < minAskPrice
           ? `Need at least $${minAskPrice.toFixed(2)} for 1 ${RESOURCES[itemId].name}.`
           : `No open asks available for ${RESOURCES[itemId].name}${supportsQ ? ` Q${reqQ}+` : ''}.`,
         'bad'
@@ -2917,9 +2981,13 @@ export function marketBuy(
       for (const cand of candidates) {
         if (rem <= 0) break;
         const askPrice = Math.max(0.01, cand.ask.price);
-        if (s.cash < askPrice) break;
-        const maxAfford = Math.floor(s.cash / askPrice);
-        const take = Math.min(cand.ask.qty, rem, maxAfford);
+        const take = s.devMode
+          ? Math.min(cand.ask.qty, rem)
+          : (() => {
+              if (s.cash < askPrice) return 0;
+              const maxAfford = Math.floor(s.cash / askPrice);
+              return Math.min(cand.ask.qty, rem, maxAfford);
+            })();
         if (take <= 0) break;
         const sliceCost = round2(take * askPrice);
         deductCash(s, sliceCost);
@@ -4577,6 +4645,7 @@ export function stepSimulation(s: GameState, realDtSeconds: number, cb?: SimCall
         } else {
           plot.production = null;
         }
+        checkOnboarding(s, 'startedProduction', cb);
         checkAchievements(s, cb);
         checkCertificates(s, cb);
         break;

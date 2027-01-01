@@ -4733,7 +4733,53 @@
       background: rgba(178, 210, 122, 0.90);
     }
     html[data-mobile-mode="true"] .mob-mkt-row.partial {
-      background: linear-gradient(0deg, rgba(164, 200, 108, 0.88) 0%, rgba(164, 200, 108, 0.62) 100%);
+      background: linear-gradient(
+        90deg,
+        rgba(164, 200, 108, 0.88) 0%,
+        rgba(164, 200, 108, 0.88) var(--fill-pct, 0%),
+        rgba(213, 217, 220, 0.78) var(--fill-pct, 0%),
+        rgba(213, 217, 220, 0.78) 100%
+      );
+    }
+    html[data-mobile-mode="true"] .mob-mkt-row.partial:nth-child(even) {
+      background: linear-gradient(
+        90deg,
+        rgba(178, 210, 122, 0.90) 0%,
+        rgba(178, 210, 122, 0.90) var(--fill-pct, 0%),
+        rgba(238, 240, 242, 0.68) var(--fill-pct, 0%),
+        rgba(238, 240, 242, 0.68) 100%
+      );
+    }
+    html[data-mobile-mode="true"] .mob-mkt-q-strip {
+      display: flex;
+      gap: 4px;
+      padding: 4px 8px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      background: rgba(255, 255, 255, 0.55);
+      border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+      flex-shrink: 0;
+    }
+    html[data-mobile-mode="true"] .mob-mkt-q-strip::-webkit-scrollbar {
+      display: none;
+    }
+    html[data-mobile-mode="true"] .mob-mkt-q-btn {
+      border: 1px solid rgba(0, 0, 0, 0.16);
+      background: #fff;
+      color: #333;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      min-height: 22px;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    html[data-mobile-mode="true"] .mob-mkt-q-btn.active {
+      background: #2e7bb5;
+      border-color: #256494;
+      color: #fff;
     }
     html[data-mobile-mode="true"] .mob-mkt-seller {
       display: flex;
@@ -4768,6 +4814,14 @@
       gap: 1px;
       font-size: 11px;
       color: #9e6b00;
+    }
+    html[data-mobile-mode="true"] .mob-mkt-q.mob-mkt-q0 {
+      font-size: 10px;
+      font-weight: 700;
+      color: #5b636b;
+      background: rgba(0, 0, 0, 0.06);
+      border-radius: 3px;
+      padding: 1px 4px;
     }
     html[data-mobile-mode="true"] .mob-mkt-qty {
       min-width: 48px;

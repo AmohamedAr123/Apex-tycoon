@@ -184,18 +184,25 @@ interface MultiQualityChartData {
   series: QualitySeries[];
 }
 
+function bookHasRealActivity(b: LiveQualityBook | undefined): boolean {
+  if (!b) return false;
+  if (b.asks.length > 0 || b.waitingDemand.length > 0) return true;
+  if (b.history.length >= 2) {
+    const first = b.history[0].spot;
+    for (let i = 1; i < b.history.length; i++) {
+      if (Math.abs(b.history[i].spot - first) > 0.0001) return true;
+    }
+  }
+  return false;
+}
+
 export function getActiveBookQualitiesForItem(s: GameState, itemId: ResourceId): boolean[] {
   const lex = getLiveExchangeState(s);
   if (!itemSupportsQuality(itemId)) {
     const b0 = lex.books[bookKey(itemId, 0)];
-    return Array.from({ length: 13 }, (_, q) =>
-      q === 0 && Boolean(b0 && (b0.asks.length > 0 || b0.waitingDemand.length > 0 || b0.history.length > 1))
-    );
+    return Array.from({ length: 13 }, (_, q) => q === 0 && bookHasRealActivity(b0));
   }
-  return Array.from({ length: 13 }, (_, q) => {
-    const b = lex.books[bookKey(itemId, q)];
-    return Boolean(b && (b.asks.length > 0 || b.waitingDemand.length > 0 || b.history.length > 1));
-  });
+  return Array.from({ length: 13 }, (_, q) => bookHasRealActivity(lex.books[bookKey(itemId, q)]));
 }
 
 function formatChartRangeLabel(hours: ExchangeChartRange): string {
@@ -255,12 +262,15 @@ function buildMultiQualityChartData(
     const b = booksByQ[q];
     const qMult = qualityMultiplier(q);
     const marketLast = s.market[itemId]?.ordersByQuality?.[q]?.lastPrice;
-    const currentSpot = b
-      ? b.spot
-      : marketLast ?? Math.round(fallbackQ0Spot * qMult * 100) / 100;
+    const hasRealHistory = Boolean(b && b.history.length >= 2);
+    const hasLiveOrders = Boolean(b && (b.asks.length > 0 || b.waitingDemand.length > 0));
+    const currentSpot =
+      b && (hasRealHistory || hasLiveOrders)
+        ? b.spot
+        : marketLast ?? Math.round(fallbackQ0Spot * qMult * 100) / 100;
 
     const spots: number[] = [];
-    if (b && b.history.length > 0) {
+    if (hasRealHistory && b) {
       const byHour = new Map<number, number>();
       for (const pt of b.history) byHour.set(pt.simHour, pt.spot);
       let lastVal = b.history[0].spot;
@@ -278,8 +288,8 @@ function buildMultiQualityChartData(
     series.push({
       quality: q,
       color: QUALITY_COLORS[q],
-      isLiveBook: Boolean(b),
-      hasOrdersOrHistory: Boolean(b && (b.asks.length > 0 || b.waitingDemand.length > 0 || b.history.length > 1)),
+      isLiveBook: hasRealHistory,
+      hasOrdersOrHistory: hasRealHistory || hasLiveOrders,
       currentSpot,
       spots,
     });
@@ -298,7 +308,9 @@ function renderMultiQualityTogglesHtml(
       const checked = visibleQualities[ser.quality] !== false;
       const isSelected = ser.quality === selectedQuality;
       const cls = `exlab-q-toggle${isSelected ? ' selected' : ''}${checked ? '' : ' unchecked'}`;
-      const bookBadge = ser.isLiveBook ? '' : ' title="Derived Q-curve baseline (no live book yet)"';
+      const bookBadge = ser.isLiveBook
+        ? ''
+        : ' title="No trade history yet — synthetic Q-curve baseline"';
       return `
         <label class="${cls}"${bookBadge}>
           <input type="checkbox" data-exlab-chart-q="${ser.quality}" ${checked ? 'checked' : ''} />
@@ -398,8 +410,11 @@ function renderMultiQualitySvgHtml(
     if (xCount <= 1) {
       const yStr = lastY.toFixed(1);
       const lblQ = supportsQ ? `Q${ser.quality}` : 'Spot';
+      const titleTip = ser.isLiveBook
+        ? `${lblQ}: $${lastSpot.toFixed(2)} (h${chartData.xHours[0]})`
+        : `${lblQ}: $${lastSpot.toFixed(2)} (No trade history yet — synthetic Q-curve baseline)`;
       lineEls.push(
-        `<line x1="${padL}" y1="${yStr}" x2="${w - padR}" y2="${yStr}" stroke="${ser.color}" stroke-width="${strokeW}"${dash} opacity="${opacity}"><title>${lblQ}: $${lastSpot.toFixed(2)} (h${chartData.xHours[0]})${ser.isLiveBook ? '' : ' [Q-curve baseline]'}</title></line>` +
+        `<line x1="${padL}" y1="${yStr}" x2="${w - padR}" y2="${yStr}" stroke="${ser.color}" stroke-width="${strokeW}"${dash} opacity="${opacity}"><title>${titleTip}</title></line>` +
           `<circle cx="${w - padR}" cy="${yStr}" r="${isSel ? 3.5 : 2.5}" fill="${ser.color}" />`
       );
     } else {
@@ -407,8 +422,11 @@ function renderMultiQualitySvgHtml(
         .map((sp, idx) => `${xForIdx(idx).toFixed(1)},${yForPrice(sp).toFixed(1)}`)
         .join(' ');
       const lblQ = supportsQ ? `Q${ser.quality}` : 'Spot';
+      const titleTip = ser.isLiveBook
+        ? `${lblQ}: $${lastSpot.toFixed(2)} (h${chartData.xHours[xCount - 1]})`
+        : `${lblQ}: $${lastSpot.toFixed(2)} (No trade history yet — synthetic Q-curve baseline)`;
       lineEls.push(
-        `<polyline fill="none" stroke="${ser.color}" stroke-width="${strokeW}"${dash} opacity="${opacity}" points="${pts}"><title>${lblQ}: $${lastSpot.toFixed(2)} (h${chartData.xHours[xCount - 1]})${ser.isLiveBook ? '' : ' [Q-curve baseline]'}</title></polyline>` +
+        `<polyline fill="none" stroke="${ser.color}" stroke-width="${strokeW}"${dash} opacity="${opacity}" points="${pts}"><title>${titleTip}</title></polyline>` +
           `<circle cx="${(w - padR).toFixed(1)}" cy="${lastY.toFixed(1)}" r="${isSel ? 3.6 : 2.3}" fill="${ser.color}" />`
       );
     }
@@ -664,7 +682,7 @@ function renderMarketBookView(s: GameState, ui: ExchangeLabUiState): string {
   const quality = sanitizeItemQuality(itemId, ui.selectedQuality);
   const visibleQualities = ensureChartVisibleQualities(ui);
   const rangeHours: ExchangeChartRange = ui.chartRangeHours || 24;
-  const { book, asks, waitingDemand } = getCombinedOrderBookWithPlayer(s, itemId, quality);
+  const { book, asks, waitingDemand } = getCombinedOrderBookWithPlayer(s, itemId, quality, { readOnly: true });
   const itemMeta = RESOURCES[itemId];
   const itemName = itemMeta?.name ?? itemId;
   const chartData = buildMultiQualityChartData(lex, s, itemId, rangeHours);
@@ -1541,7 +1559,7 @@ export function patchExchangeLabDom(rootEl: HTMLElement, s: GameState, ui: Excha
     const qSel = viewHost.querySelector('select[data-exlab="selectedQuality"]') as HTMLSelectElement | null;
     if (qSel && qSel.value !== String(quality)) qSel.value = String(quality);
 
-    const { book, asks, waitingDemand } = getCombinedOrderBookWithPlayer(s, itemId, quality);
+    const { book, asks, waitingDemand } = getCombinedOrderBookWithPlayer(s, itemId, quality, { readOnly: true });
 
     const rangeHours: ExchangeChartRange = ui.chartRangeHours || 24;
     viewHost.querySelectorAll<HTMLButtonElement>('button[data-action="exlab-chart-range"]').forEach((btn) => {
