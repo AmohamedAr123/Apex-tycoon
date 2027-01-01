@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialState } from '../sim/engine';
-import { DEFAULT_AI_BATCH_SIZE, runBatchedStrategicReview } from './controller';
+import {
+  DEFAULT_AI_BATCH_SIZE,
+  runBatchedStrategicReview,
+  sortToolCallsForSingleTurnPivot,
+} from './controller';
 import { computeCompanyItemFlows, deriveCompanyTags } from './roster200';
 import {
   detectBatchB2BMatches,
@@ -609,5 +613,229 @@ test('11. Pass 2 submit_batch_routes tool call + empty raw text achieves 10/10 A
   assert.ok(Array.isArray(parsedShared.mkt) && parsedShared.mkt.length > 0, 'Expected shared.mkt to be populated');
 });
 
+test('12. Pass 2 type alias clones exact Pass 1 route, warns on bare/identical stubs, strips amenity targetItemId, and preserves plannedUpgrades', () => {
+  const s = createInitialState();
+  const [co] = makeBatchCompanies(s, 1);
+  co.cash = 300_000;
 
+  // Pass 1 has 3 distinct routes including a temple with dummy targetItemId: "power"
+  const p1Raw = JSON.stringify({
+    c: [
+      {
+        id: co.id,
+        th: 'Initial campus',
+        r: [
+          ['A', 'Power 1', 'Sell power', [[0, 'power_plant', 1, 'power', 'o', 0, 24], [1, 'temple', 2, 'power', 'o', 0, 24]], 'Run', 0],
+          ['B', 'Water 2', 'Pump water', [[0, 'reservoir', 2, 'water', 'o', 0, 24]], 'Run', 0],
+          ['C', 'Farm 3', 'Grow grain', [[0, 'farm', 3, 'grain', 'o', 0, 24]], 'Run', 0],
+        ],
+      },
+    ],
+  });
+  const p1Parsed = parseBatchCandidateRoutes(p1Raw, [co], ['A', 'B', 'C']);
+  const p1Sim = simulateBatchRoutes(s, [co], p1Parsed.byCompanyId);
+  const p1Routes = p1Sim.simulations[0].routes;
+  const p1Best = p1Routes.find((r) => r.isBest)!;
 
+  // Amenity building must NOT keep dummy "power" targetItemId
+  const p1Temple = p1Routes.find((r) => r.id === 'A')!.buildings.find((b) => b.buildingType === 'temple');
+  assert.ok(p1Temple, 'Expected temple in route A');
+  assert.equal(p1Temple!.targetItemId, undefined, 'temple must not have dummy targetItemId "power"');
+  assert.equal(p1Temple!.dailyOutput, 0);
+
+  // Case A: Pass 2 uses `type: "A"/"B"/"C"` with NO changes -> clones each specific route (NOT always isBest) AND warns on bare stubs
+  const bareTypePayload = JSON.stringify({
+    companies: [
+      {
+        id: co.id,
+        thought: 'Reused type field without changes',
+        routes: [
+          { id: 'A2', type: 'A', label: 'A copy', rationale: 'Clone A' },
+          { id: 'B2', type: 'B', label: 'B copy', rationale: 'Clone B' },
+          { id: 'C2', type: 'C', label: 'C copy', rationale: 'Clone C' },
+        ],
+      },
+    ],
+  });
+  const bareParsed = parseBatchCandidateRoutes(bareTypePayload, [co], ['A2', 'B2', 'C2']);
+  const bareSim = simulateBatchRoutes(s, [co], bareParsed.byCompanyId, {
+    pass1BestByCompanyId: new Map([[co.id, p1Best]]),
+    pass1RoutesByCompanyId: new Map([[co.id, p1Routes]]),
+  });
+  assert.equal(bareSim.simulations[0].routes.find((r) => r.id === 'A2')!.buildings[0].buildingType, 'power_plant');
+  assert.equal(bareSim.simulations[0].routes.find((r) => r.id === 'B2')!.buildings[0].buildingType, 'reservoir');
+  assert.equal(bareSim.simulations[0].routes.find((r) => r.id === 'C2')!.buildings[0].buildingType, 'farm');
+  assert.ok(
+    bareSim.warnings.some((w) => w.includes('bare route stubs')),
+    'Expected bare route stubs warning when all 3 Pass 2 routes omit buildings and changes'
+  );
+
+  // Case B: Pass 2 uses `from` + concrete `changes` + `plannedUpgrades` -> 3 distinct routes
+  const distinctPayload = JSON.stringify({
+    companies: [
+      {
+        id: co.id,
+        thought: 'Distinct growth options',
+        routes: [
+          {
+            id: 'A2',
+            from: 'A',
+            label: 'Boost Power',
+            rationale: 'Max immediate profit',
+            changes: [{ plotIndex: 0, buildingType: 'power_plant', level: 2, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+          },
+          {
+            id: 'B2',
+            from: 'B',
+            label: 'Upgrade Water',
+            rationale: 'Balanced expansion',
+            changes: [{ plotIndex: 0, buildingType: 'reservoir', level: 3, targetItemId: 'water', stageRole: 'output', quality: 0, hours: 24 }],
+            plannedUpgrades: ['remove_robots plot 0', 'upgrade_building plot 0 L2->L3'],
+          },
+          {
+            id: 'C2',
+            from: 'C',
+            label: 'R&D Grain Q1',
+            rationale: 'Long-term quality push',
+            changes: [{ plotIndex: 0, buildingType: 'farm', level: 3, targetItemId: 'grain', stageRole: 'output', quality: 1, hours: 24 }],
+            plannedUpgrades: ['apply_research plant_research'],
+          },
+        ],
+      },
+    ],
+  });
+  const distinctParsed = parseBatchCandidateRoutes(distinctPayload, [co], ['A2', 'B2', 'C2']);
+  const distinctSim = simulateBatchRoutes(s, [co], distinctParsed.byCompanyId, {
+    pass1BestByCompanyId: new Map([[co.id, p1Best]]),
+    pass1RoutesByCompanyId: new Map([[co.id, p1Routes]]),
+  });
+  const [a2, b2, c2] = distinctSim.simulations[0].routes;
+  assert.equal(a2.buildings[0].level, 2);
+  assert.equal(b2.buildings[0].level, 3);
+  assert.deepEqual(b2.plannedUpgrades, ['remove_robots plot 0', 'upgrade_building plot 0 L2->L3']);
+  assert.equal(c2.buildings[0].quality, 1);
+  assert.ok(!distinctSim.warnings.some((w) => w.includes('identical building assignments')));
+
+  // Case C: 3 identical Pass 2 routes cloning Pass 1 BEST must NOT produce an artificial negative balanceScoreDelta
+  const identicalPayload = JSON.stringify({
+    companies: [
+      {
+        id: co.id,
+        thought: 'Identical clone check',
+        routes: [
+          { id: 'A2', from: p1Best.id, label: 'Clone 1', rationale: 'Same' },
+          { id: 'B2', from: p1Best.id, label: 'Clone 2', rationale: 'Same' },
+          { id: 'C2', from: p1Best.id, label: 'Clone 3', rationale: 'Same' },
+        ],
+      },
+    ],
+  });
+  const idParsed = parseBatchCandidateRoutes(identicalPayload, [co], ['A2', 'B2', 'C2']);
+  const idSim = simulateBatchRoutes(s, [co], idParsed.byCompanyId, {
+    pass1BestByCompanyId: new Map([[co.id, p1Best]]),
+    pass1RoutesByCompanyId: new Map([[co.id, p1Routes]]),
+  });
+  assert.equal(
+    idSim.simulations[0].deltaVsPass1Best?.balanceScoreDelta,
+    0,
+    'Identical Pass 2 routes (spread === 0) must have balanceScoreDelta === 0 vs Pass 1 BEST'
+  );
+  assert.ok(
+    idSim.warnings.some((w) => w.includes('identical building assignments')),
+    'Expected warning when all 3 Pass 2 routes resolve to identical layouts'
+  );
+});
+
+test('13. sortToolCallsForSingleTurnPivot enforces exact capex/robots/R&D/production dependency order', () => {
+  const input = [
+    { name: 'update_long_term_plan' },
+    { name: 'set_daily_queue' },
+    { name: 'start_production' },
+    { name: 'send_contract' },
+    { name: 'install_robots' },
+    { name: 'apply_research' },
+    { name: 'market_buy' },
+    { name: 'construct_building' },
+    { name: 'upgrade_building' },
+    { name: 'remove_robots' },
+  ];
+  const sorted = sortToolCallsForSingleTurnPivot(input).map((c) => c.name);
+  assert.equal(sorted.indexOf('remove_robots'), 0);
+  assert.ok(sorted.indexOf('upgrade_building') > sorted.indexOf('remove_robots'));
+  assert.ok(sorted.indexOf('construct_building') > sorted.indexOf('remove_robots'));
+  assert.ok(sorted.indexOf('market_buy') > sorted.indexOf('upgrade_building'));
+  assert.ok(sorted.indexOf('market_buy') > sorted.indexOf('construct_building'));
+  assert.ok(sorted.indexOf('apply_research') > sorted.indexOf('market_buy'));
+  assert.ok(sorted.indexOf('install_robots') > sorted.indexOf('apply_research'));
+  assert.ok(sorted.indexOf('send_contract') > sorted.indexOf('install_robots'));
+  assert.ok(sorted.indexOf('start_production') > sorted.indexOf('send_contract'));
+  assert.ok(sorted.indexOf('set_daily_queue') > sorted.indexOf('send_contract'));
+  assert.equal(sorted[sorted.length - 1], 'update_long_term_plan');
+});
+
+test('14. runBatchedStrategicReview defaults thinkingLevel to high and warns when Pass 2 emits 0 operational tool calls', async () => {
+  const s = createInitialState();
+  const batch = makeBatchCompanies(s, 2);
+  const thinkingLevelsSeen: string[] = [];
+  let callCount = 0;
+
+  const trace = await runBatchedStrategicReview(s, batch, {
+    batchSize: 2,
+    dryRun: true,
+    plannerCaller: async (params) => {
+      callCount++;
+      thinkingLevelsSeen.push(String(params.thinking_level));
+      if (callCount === 1) {
+        return {
+          ok: true,
+          modelUsed: 'gemini-3.5-flash-lite' as const,
+          text: JSON.stringify({
+            c: batch.map((co) => ({
+              id: co.id,
+              th: 'Pass 1',
+              r: [
+                ['A', 'Power', 'Sell power', [[0, 'power_plant', 1, 'power', 'o', 0, 24]], 'Run', 0],
+                ['B', 'Water', 'Sell water', [[0, 'reservoir', 1, 'water', 'o', 0, 24]], 'Run', 0],
+                ['C', 'Farm', 'Sell grain', [[0, 'farm', 1, 'grain', 'o', 0, 24]], 'Run', 0],
+              ],
+            })),
+          }),
+          toolCalls: [],
+        };
+      }
+      return {
+        ok: true,
+        modelUsed: 'gemini-3.5-flash-lite' as const,
+        text: '',
+        toolCalls: [
+          {
+            name: SUBMIT_BATCH_ROUTES_TOOL_NAME,
+            arguments: {
+              companies: batch.map((co) => ({
+                id: co.id,
+                thought: 'No operational calls emitted',
+                routes: [
+                  {
+                    id: 'A2',
+                    from: 'A',
+                    label: 'Power 2',
+                    rationale: 'Upgrade',
+                    changes: [{ plotIndex: 0, buildingType: 'power_plant', level: 2, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+                  },
+                  { id: 'B2', from: 'B', label: 'Water 1', rationale: 'Alt' },
+                  { id: 'C2', from: 'C', label: 'Farm 1', rationale: 'Alt' },
+                ],
+              })),
+            },
+          },
+        ],
+      };
+    },
+  });
+
+  assert.deepEqual(thinkingLevelsSeen, ['high', 'high']);
+  assert.ok(
+    (trace.passes[1].parseWarnings ?? []).some((w) => w.includes('0 operational tool calls')),
+    'Expected warning when submit_batch_routes ran with 0 operational tool calls'
+  );
+});

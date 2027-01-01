@@ -1989,7 +1989,7 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
   type: 'function',
   name: SUBMIT_BATCH_ROUTES_TOOL_NAME,
   description:
-    'Submit 3 improved candidate routes (A2, B2, C2) and per-company thoughts for ALL companies in ALLOWED_COMPANIES. Call this FIRST before operational tools so route simulations run cleanly.',
+    'Submit 3 DISTINCT, improved candidate routes (A2, B2, C2) and per-company thoughts for ALL companies in ALLOWED_COMPANIES. Call this in the SAME turn alongside ALL operational tool calls (remove_robots, upgrade_building, construct_building, market_buy, apply_research, install_robots, send_contract, start_production/set_daily_queue, update_long_term_plan). Do NOT submit bare {id, label, rationale, from} stubs — always provide either full `buildings` OR `from` + concrete `changes`/`remove`.',
   parameters: {
     type: 'object',
     properties: {
@@ -2000,20 +2000,20 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
           type: 'object',
           properties: {
             id: { type: 'string', description: 'Exact companyId from ALLOWED_COMPANIES.' },
-            thought: { type: 'string', description: '1-2 concise sentences on profit and strategy changes vs Pass 1 BEST.' },
+            thought: { type: 'string', description: '1-2 concise sentences on profit, growth, upgrades/robots/R&D, and strategy changes vs Pass 1 BEST.' },
             routes: {
               type: 'array',
-              description: 'Exactly 3 improved routes: A2, B2, C2.',
+              description: 'Exactly 3 DISTINCT improved routes: A2 (immediate profit/specialization/B2B), B2 (balanced growth/upgrades/constructs respecting remove_robots), C2 (long-term compounding: vertical supply, R&D quality push, or install_robots on mature plots). NEVER emit 3 identical routes.',
               items: {
                 type: 'object',
                 properties: {
                   id: { type: 'string', description: 'Route ID: A2, B2, or C2.' },
-                  from: { type: 'string', description: 'Optional Pass 1 route ID to patch from (A, B, or C).' },
+                  from: { type: 'string', description: 'Exact Pass 1 route ID to patch from ("A", "B", or "C"). Use field name `from` (NOT `type`). MUST be paired with non-empty `changes`/`remove` or full `buildings` when improving a route.' },
                   label: { type: 'string', description: 'Short 2-5 word title.' },
-                  rationale: { type: 'string', description: 'One concise sentence.' },
+                  rationale: { type: 'string', description: 'One concise sentence explaining what changed vs Pass 1.' },
                   buildings: {
                     type: 'array',
-                    description: 'Full campus assignment (one entry per active plot). Use either buildings OR from+changes.',
+                    description: 'Full campus assignment (one entry per active plot). Use either full `buildings` OR `from` + non-empty `changes`/`remove`. Do NOT omit both. Omit `targetItemId` for non-production amenity/service buildings (park, lake, temple, bank, academy).',
                     items: {
                       type: 'object',
                       properties: {
@@ -2033,7 +2033,7 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
                   },
                   changes: {
                     type: 'array',
-                    description: 'Patch replacements or additions applied on top of `from` route.',
+                    description: 'Concrete plot replacements or new additions applied on top of `from` route. Do NOT emit empty stubs with no `buildings` and no `changes`! Example: [{"plotIndex":0,"buildingType":"farm","level":6,"targetItemId":"seeds","stageRole":"output","quality":1,"hours":24}]',
                     items: {
                       type: 'object',
                       properties: {
@@ -2054,9 +2054,14 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
                   remove: {
                     type: 'array',
                     items: { type: 'integer' },
-                    description: 'Plot indices to remove from `from` route.',
+                    description: 'Plot indices to remove from `from` route before applying `changes`. Do NOT use bare stubs without concrete diffs.',
                   },
-                  actions: { type: 'string', description: 'Short summary of operational tool calls.' },
+                  plannedUpgrades: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: 'Optional list of concrete growth actions for this route (e.g. "remove_robots plot 2", "upgrade_building plot 2 L4->L5", "construct_building power_plant plot 5", "install_robots plot 1", "apply_research plant_research").',
+                  },
+                  actions: { type: 'string', description: 'Short summary of operational tool calls committed this turn.' },
                   cashImpactEst: { type: 'number', description: 'Estimated cash delta (negative for spend).' },
                 },
                 required: ['id', 'label', 'rationale'],

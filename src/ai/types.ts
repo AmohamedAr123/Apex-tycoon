@@ -296,6 +296,7 @@ export interface AiSimulatedRouteTrace {
   bottlenecks: string[];
   isBest: boolean;
   plannedActions?: string;
+  plannedUpgrades?: string[];
 }
 
 export interface AiCompanyRouteSimTrace {

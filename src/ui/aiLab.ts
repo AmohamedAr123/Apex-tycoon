@@ -387,7 +387,7 @@ export function createAiLabState(): AiLabState {
     partnerId: 'verdant',
     plannerModel: 'gemini-3.5-flash-lite',
     fallbackModel: 'gemini-3.1-flash-lite',
-    thinkingLevel: 'medium',
+    thinkingLevel: 'high',
     preferFallback: false,
     includeTools: true,
     dryRun: true,

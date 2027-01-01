@@ -4,6 +4,7 @@ import {
   ECONOMY_PHASE_META,
   EXCHANGE_MARKET_FEE_RATE,
   NON_EXCHANGEABLE_ITEMS,
+  RECREATION_BUILDINGS,
   RESOURCES,
   itemSupportsQuality,
   sanitizeItemQuality,
@@ -49,7 +50,9 @@ export interface RawCandidateRoute {
   patchChanges?: RawCandidateRouteBuilding[];
   patchRemovePlots?: number[];
   plannedActions?: string;
+  plannedUpgrades?: string[];
   cashImpactEst?: number;
+  hasExplicitLayout?: boolean;
 }
 
 export interface ParsedBatchRoutesResult {
@@ -617,8 +620,12 @@ function parseRouteEntry(
     .filter((b): b is RawCandidateRouteBuilding => b !== null);
 
   // Optional Pass 2 delta patch support: { from: "A", changes: [...], remove: [plotIdx] }
-  const baseRouteRaw = o.from ?? o.base ?? o.baseRouteId;
-  const baseRouteId = typeof baseRouteRaw === 'string' && baseRouteRaw.trim() ? baseRouteRaw.trim() : undefined;
+  // Also accept `baseRoute` or `type` (only when `type` matches a Pass 1 route ID like "A"/"B"/"C").
+  const rawTypeAlias =
+    typeof o.type === 'string' && /^[A-Z]$/i.test(o.type.trim()) ? o.type.trim() : undefined;
+  const baseRouteRaw = o.from ?? o.base ?? o.baseRoute ?? o.baseRouteId ?? rawTypeAlias;
+  const baseRouteId =
+    typeof baseRouteRaw === 'string' && baseRouteRaw.trim() ? baseRouteRaw.trim() : undefined;
   const rawChanges = Array.isArray(o.changes) ? o.changes : Array.isArray(o.patch) ? o.patch : undefined;
   const patchChanges = rawChanges
     ? rawChanges.map((b) => parseBuildingEntry(b, warnings, ctx)).filter((b): b is RawCandidateRouteBuilding => b !== null)
@@ -635,8 +642,16 @@ function parseRouteEntry(
       : Array.isArray(plannedActionsRaw)
       ? plannedActionsRaw.map((x) => String(x)).join('; ')
       : undefined;
+  const rawPlannedUpgrades = Array.isArray(o.plannedUpgrades) ? o.plannedUpgrades : undefined;
+  const plannedUpgrades = rawPlannedUpgrades
+    ? rawPlannedUpgrades.map((x) => String(x).trim()).filter(Boolean)
+    : undefined;
   const cashRaw = o.cashImpactEst ?? o.cashDelta ?? o.cash;
   const cashImpactEst = cashRaw !== undefined ? toFiniteNumber(cashRaw, 0) : undefined;
+  const hasExplicitLayout =
+    buildings.length > 0 ||
+    (patchChanges !== undefined && patchChanges.length > 0) ||
+    (patchRemovePlots !== undefined && patchRemovePlots.length > 0);
 
   return {
     id,
@@ -647,7 +662,9 @@ function parseRouteEntry(
     ...(patchChanges && patchChanges.length > 0 ? { patchChanges } : {}),
     ...(patchRemovePlots && patchRemovePlots.length > 0 ? { patchRemovePlots } : {}),
     ...(plannedActions ? { plannedActions } : {}),
+    ...(plannedUpgrades && plannedUpgrades.length > 0 ? { plannedUpgrades } : {}),
     ...(cashImpactEst !== undefined ? { cashImpactEst } : {}),
+    hasExplicitLayout,
   };
 }
 
@@ -836,6 +853,17 @@ export function buildBaselineRouteFromCompany(
   };
 }
 
+const NON_PRODUCTION_SERVICE_BUILDINGS = new Set<string>(['bank', 'academy']);
+
+export function isNonProductionBuilding(buildingType: BuildingType): boolean {
+  const def = BUILDINGS[buildingType];
+  if (!def) return false;
+  if (RECREATION_BUILDINGS.has(buildingType) || NON_PRODUCTION_SERVICE_BUILDINGS.has(buildingType)) {
+    return true;
+  }
+  return def.recipes.length === 0 && !def.isRetail && def.category !== 'Sales';
+}
+
 function toRosterBuildings(
   rawBuildings: readonly RawCandidateRouteBuilding[],
   warnings?: string[],
@@ -851,7 +879,10 @@ function toRosterBuildings(
     if (!def) continue;
 
     let targetItemId = raw.targetItemId as ResourceId | undefined;
-    if (def.isRetail || def.category === 'Sales') {
+    const nonProd = isNonProductionBuilding(bt);
+    if (nonProd) {
+      targetItemId = undefined;
+    } else if (def.isRetail || def.category === 'Sales') {
       if (!targetItemId || !def.sellsItems?.includes(targetItemId)) {
         const fallback = def.sellsItems?.[0];
         if (warnings && fallback) {
@@ -876,7 +907,7 @@ function toRosterBuildings(
     const level = clamp(Math.round(raw.level ?? 1), 1, 30);
     const rawQ = raw.quality ?? 0;
     const safeQ = rawQ > 12 || rawQ < 0 ? 0 : rawQ;
-    const quality = targetItemId ? sanitizeItemQuality(targetItemId, safeQ) : 0;
+    const quality = !nonProd && targetItemId ? sanitizeItemQuality(targetItemId, safeQ) : 0;
     const stageRole = normalizeStageRole(raw.stageRole, bt);
     const hours = raw.hours !== undefined ? clamp(raw.hours, 0, 24) : 24;
     if (hours < 24) totalIdleHours += 24 - hours;
@@ -888,7 +919,7 @@ function toRosterBuildings(
       stageRole,
       quality,
     };
-    const stats = computeBuildingDailyStats(rb);
+    const stats = nonProd ? { dailyOutput: 0 } : computeBuildingDailyStats(rb);
     rb.dailyOutput = Math.round(stats.dailyOutput);
     rosterBuildings.push(rb);
     activeHoursByIdx.push(hours);
@@ -1096,6 +1127,9 @@ export function simulateCandidateRoute(
     selfSufficiencyPct,
     bottlenecks,
     ...(rawRoute.plannedActions ? { plannedActions: rawRoute.plannedActions } : {}),
+    ...(rawRoute.plannedUpgrades && rawRoute.plannedUpgrades.length > 0
+      ? { plannedUpgrades: rawRoute.plannedUpgrades }
+      : {}),
   };
 }
 
@@ -1241,6 +1275,18 @@ export function simulateBatchRoutes(
     }
 
     const p1Routes = opts?.pass1RoutesByCompanyId?.get(co.id);
+    const isPass2 = Boolean(p1Routes && p1Routes.length > 0);
+    if (
+      isPass2 &&
+      planSource !== 'fallback' &&
+      rawRoutes.length > 0 &&
+      rawRoutes.every((rr) => !rr.hasExplicitLayout)
+    ) {
+      warnings.push(
+        `${co.name} (${co.id}): Pass 2 submitted bare route stubs with 0 buildings and 0 changes across all ${rawRoutes.length} routes.`
+      );
+    }
+
     const resolvedRoutes = rawRoutes.map((rr) =>
       rr.baseRouteId || rr.buildings.length === 0 ? resolvePatchedRoute(co, rr, p1Routes) : rr
     );
@@ -1250,40 +1296,22 @@ export function simulateBatchRoutes(
       isBest: false,
     }));
 
-    // Recompute relative profit bonus across this company's candidate routes so profit differences sharply separate A/B/C
-    const profits = simulated.map((r) => r.estNetProfit24h);
-    const minP = Math.min(...profits);
-    const maxP = Math.max(...profits);
-    const spread = maxP - minP;
-    if (spread > 0) {
-      for (const r of simulated) {
-        const relProfit = ((r.estNetProfit24h - minP) / spread) * 100;
-        const blendedProfit = round1((r.profitScore ?? 50) * 0.45 + relProfit * 0.55);
-        r.profitScore = blendedProfit;
-        const indScore = r.independenceScore ?? r.selfSufficiencyPct ?? 50;
-        const effectiveIndScore = r.estNetProfit24h < 0 ? indScore * 0.25 : indScore;
-        const marginPct =
-          r.estRevenue24h > 0 ? (r.estNetProfit24h / r.estRevenue24h) * 100 : r.estNetProfit24h >= 0 ? 0 : -50;
-        const lossPenalty = r.estNetProfit24h < 0 ? Math.min(35, Math.abs(marginPct) * 0.6 + 8) : 0;
-        const idlePenalty = r.bottlenecks.some((b) => b.startsWith('Idle hours:')) ? 6 : 0;
-        const cashPenalty = r.bottlenecks.some((b) => b.startsWith('Cash overrun:'))
-          ? 25
-          : r.bottlenecks.some((b) => b.startsWith('Tight cash buffer:'))
-          ? 10
-          : 0;
-        const finalScore = round1(
-          clamp(
-            blendedProfit * strategy.profitWeight +
-              effectiveIndScore * strategy.independenceWeight -
-              idlePenalty -
-              cashPenalty -
-              lossPenalty,
-            0,
-            100
+    // Keep balanceScore/strategyScore strictly on the consistent absolute scale across Pass 1 and Pass 2
+    // so spread === 0 (identical routes) never creates an artificial negative balanceScoreDelta vs Pass 1.
+    if (isPass2 && planSource !== 'fallback' && simulated.length >= 2) {
+      const sigs = simulated.map((r) =>
+        [...r.buildings]
+          .map(
+            (b) =>
+              `${b.buildingType}@L${b.level}:${b.targetItemId ?? '-'}:Q${b.quality ?? 0}:${b.stageRole ?? '-'}`
           )
+          .sort()
+          .join('|')
+      );
+      if (new Set(sigs).size === 1) {
+        warnings.push(
+          `${co.name} (${co.id}): Pass 2 routes (${simulated.map((r) => r.id).join('/')}) resolved to identical building assignments and target items.`
         );
-        r.strategyScore = finalScore;
-        r.balanceScore = finalScore;
       }
     }
 

@@ -74,11 +74,37 @@ function estTok(val: unknown): number {
   return Math.max(1, Math.ceil(s.length / 4));
 }
 
-function sortToolCallsForSingleTurnPivot<T extends { name: string }>(calls: T[]): T[] {
+export function sortToolCallsForSingleTurnPivot<T extends { name: string }>(calls: T[]): T[] {
   const rank = (name: string): number => {
-    if (name === 'send_dm') return 3;
-    if (name === 'update_long_term_plan') return 2;
-    return 1;
+    switch (name) {
+      case 'remove_robots':
+        return 1;
+      case 'upgrade_building':
+      case 'construct_building':
+        return 2;
+      case 'market_buy':
+        return 3;
+      case 'apply_research':
+        return 4;
+      case 'install_robots':
+        return 5;
+      case 'send_contract':
+      case 'accept_contract':
+      case 'decline_contract':
+      case 'market_sell':
+        return 6;
+      case 'start_production':
+      case 'set_daily_queue':
+      case 'start_retail':
+      case 'replace_queued_operations':
+        return 7;
+      case 'update_long_term_plan':
+        return 8;
+      case 'send_dm':
+        return 9;
+      default:
+        return 6;
+    }
   };
   return [...calls].sort((a, b) => rank(a.name) - rank(b.name));
 }
@@ -712,7 +738,7 @@ export class AiRivalController {
     };
     tokenMeta.totalEstTok = tokenMeta.sysTok + tokenMeta.toolTok + tokenMeta.wrapTok + tokenMeta.snapTok;
 
-    const thinkingLevel = s.aiSettings?.thinkingLevel ?? 'medium';
+    const thinkingLevel = s.aiSettings?.thinkingLevel ?? 'high';
 
     const res = await callPlannerBrain({
       input: prompt,
@@ -1603,34 +1629,54 @@ export class AiRivalController {
 }
 
 const BATCH_PASS1_SYSTEM_PROMPT = [
-  'ROLE: Multi-Company Supply-Chain Strategist (Pass 1 of 2 — Full Audit & 3 Candidate Routes JSON ONLY, NO tools).',
+  'ROLE: Multi-Company Supply-Chain & Growth Strategist (Pass 1 of 2 — Full Audit & 3 Candidate Routes JSON ONLY, NO tools).',
   'INPUT: shared{d,h,sea,phase{id,spd,retailMult,nextInHrs},ev,px,mkt[item,q,openAsk,waitDem,vol24h],rules} + isolated companies[id,strat{arch,lbl,pw,iw},...].',
   'STRATEGY RULE: Respect EACH company\'s own `strat` weights! `pw`=profit weight, `iw`=self-independence weight. Do NOT force self-sufficiency on profit-focused firms (pw>=0.70): let them buy cheap Exchange/B2B inputs and specialize plots on highest-margin outputs. Only `vertical_integrator` firms (iw>=0.60) strongly prioritize in-house supply.',
-  'AUDIT RULES: Check bom, upg, exp, inv, cash, ctr, live mkt depth. Never invent items, prices, recipes, or plot indices.',
-  'FORMULAS: wage/hr=baseWageL1*lv*(1+ao/100)*(robots?0.97:1); inputQ>=targetQ-1; Exch buy 0%/0tr, sell 4%/1tr; B2B 0%/0.5tr; max 4h/block.',
+  'GROWTH & CAPEX AUDIT: Actively evaluate ALL growth levers using cash, bom, upg, exp, emptyPlots, inv, ctr, live mkt depth:',
+  '- Construct new buildings on `emptyPlots` when `exp` paybackH is strong and cash buffer is safe.',
+  '- Upgrade existing buildings via `upg` when ROI justifies downtime.',
+  '- ROBOTS & UPGRADE LOCK RULE: `install_robots` gives ~3% wage discount on mature plots, BUT robotized buildings CANNOT be upgraded directly — you MUST plan `remove_robots` first (50% Q0 refund) before `upgrade_building` on that plot!',
+  '- R&D QUALITY UNLOCKS: Evaluate buying research units (`plant_research`, `energy_research`, `mining_research`, `electronics_research`, `automotive_research`, `fashion_research`, `aerospace_research`, `chemistry_research`) + `apply_research` when higher quality unlocks strong margins.',
+  'AMENITY/SERVICE RULE: Do NOT assign a `targetItemId` (e.g. "power") to non-production amenity/service buildings (`park`, `lake`, `temple`, `bank`, `academy`). Omit/use "" for their item slot.',
+  'FORMULAS: wage/hr=baseWageL1*lv*(1+ao/100)*(robots?0.97:1); inputQ>=targetQ-1; Exch buy 0%/0tr, sell 4%/1tr; B2B 0%/0.5tr; max 4h/block. Never invent items, prices, recipes, or plot indices.',
   'TUPLE SCHEMA (EXACTLY 7 elements — do NOT include a robots flag and do NOT put daily output in q!):',
   '[plotIdx, buildingType, level, targetItemId, stageRole, qualityInt0to12, activeHours0to24]',
   'Concrete example: [0,"farm",5,"apples","o",0,24]  (stageRole legend: "i"=input, "m"=mid, "o"=output, "r"=retail, "d"=research).',
   'OUTPUT: ONE MINIFIED SINGLE-LINE STRICT RFC-8259 JSON OBJECT (NO prose, NO trailing commas, NO comments):',
-  '{"c":[{"id":"<exact id>","th":"<1 concise sentence tailored to strat>","r":[["A","<3-5 words>","<4-8 words>",[[0,"farm",5,"apples","o",0,24],[1,"reservoir",2,"water","i",0,24]],"<short>",0],["B",...],["C",...]]}]}',
-  'FULL-CAMPUS REQUIREMENT: Each route MUST assign ALL owned non-empty plots (and may use empty plots for new builds if cash allows). Do NOT emit a 1-building stub when the company owns multiple plots — list one 7-element tuple per active plot.',
-  'Include ALL companies in the batch with 3 distinct routes each: A=Profit/Specialization, B=Balanced/B2B Trade, C=Self-Supply OR Scale/Upgrade. Keep label/rationale strings ultra-short (3-6 words) so ALL companies fit without truncation.',
+  '{"c":[{"id":"<exact id>","th":"<1 concise sentence covering strat + growth/upgrades/robots/R&D>","r":[["A","<3-5 words>","<4-8 words>",[[0,"farm",5,"apples","o",0,24],[1,"reservoir",2,"water","i",0,24]],"<short>",0],["B",...],["C",...]]}]}',
+  'FULL-CAMPUS REQUIREMENT: Each route MUST assign ALL owned non-empty plots (and may include planned new builds on emptyPlots when cash allows). Do NOT emit a 1-building stub when the company owns multiple plots — list one 7-element tuple per active plot.',
+  'Include ALL companies in the batch with 3 GENUINELY DISTINCT routes each: A=Immediate Profit/Specialization/B2B, B=Balanced Growth/Upgrades/Constructs (respecting remove_robots before upgrading robotized plots), C=Long-Term Compounding (vertical supply, R&D quality push, or install_robots on mature plots). NEVER emit 3 identical routes. Keep strings ultra-short (3-6 words) so ALL companies fit without truncation.',
 ].join('\n');
 
 const BATCH_PASS2_SYSTEM_PROMPT = [
-  'ROLE: Portfolio Optimizer & Commit Engine (Pass 2 of 2 — Structured Routes via `submit_batch_routes` + Real Tool Commits).',
+  'ROLE: Portfolio Optimizer & Commit Engine (Pass 2 of 2 — Structured Routes via `submit_batch_routes` + ALL Operational Tool Calls in ONE SINGLE TURN).',
   'INPUT: shared + companies (each with `strat{arch,lbl,pw,iw}`) + pass1Simulations (score, pScore, iScore, selfPct, rev24, cost24, prof24, flows, bn) + b2bMatches.',
+  'CRITICAL SINGLE-TURN PARALLEL RULE: Emit ALL tool calls in THIS SAME response (parallel function calls): call `submit_batch_routes` AND emit operational tool calls for ALL companies in `ALLOWED_COMPANIES`! Do NOT stop after `submit_batch_routes` alone.',
   'OPTIMIZATION RULE: Optimize EACH company for its OWN `strat` weights (NOT blind autarky!):',
   '- profit_maximizer / market_trader / quality_specialist (pw>=0.70): PRIORITIZE HIGHER net profit (`prof24`). Do NOT add low-margin upstream buildings if buying inputs on Exchange/B2B makes more money! Keep or beat Pass 1 BEST `prof24`.',
   '- balanced_operator: weigh profit and supply risk evenly.',
   '- vertical_integrator (iw>=0.60): improve self-sufficiency while avoiding steep profit drops.',
   '- Exploit profitable cross-company `b2bMatches` with `send_contract`.',
-  'STEP 1 (REQUIRED FIRST TOOL CALL): Call `submit_batch_routes` covering ALL companies in `ALLOWED_COMPANIES`, with 3 improved routes (`A2`, `B2`, `C2`) and a concise `thought` per company. Assign ALL active plots via `buildings` (or patch from Pass 1 via `from` + `changes` + `remove`). Use `stageRole` from `input|mid|output|retail|research` and integer `quality` 0..12 (NOT daily output).',
-  'STEP 2 (OPERATIONAL TOOL CALLS — required `companyId` on every call): Immediately commit the winning route for each company using declared tools:',
-  '- Issue `send_contract` calls for profitable `b2bMatches` when both sides benefit.',
-  '- Issue `start_production` / `set_daily_queue` / `start_retail` to keep all plots busy (max 4h/production block).',
-  '- Issue `construct_building` / `upgrade_building` / `install_robots` when cash buffers and payback justify it.',
-  '- Call `update_long_term_plan` LAST per company (NOT just a single `start_production` call!).',
+  'GROWTH & ROBOTS RULES:',
+  '- Actively plan `construct_building` on `emptyPlots` (`exp`), `upgrade_building` (`upg`), `install_robots` (~3% wage discount on mature plots), and R&D quality unlocks (`market_buy` research units like `plant_research`, `energy_research`, `mining_research`, `electronics_research`, `automotive_research`, `fashion_research`, `aerospace_research`, `chemistry_research` + `apply_research`).',
+  '- UPGRADE LOCK: Robotized buildings CANNOT be upgraded directly! Always emit `remove_robots` (50% Q0 refund) BEFORE `upgrade_building` on the same plot, and only emit `install_robots` AFTER upgrades.',
+  '- Do NOT assign `targetItemId` (e.g. "power") to amenity/service buildings (`park`, `lake`, `temple`, `bank`, `academy`).',
+  'ROUTE SUBMISSION (`submit_batch_routes` — required for ALL companies in `ALLOWED_COMPANIES`):',
+  '- Submit 3 GENUINELY DISTINCT improved routes (`A2`, `B2`, `C2`) and a concise `thought` per company:',
+  '  * `A2`: Immediate profit / specialization / B2B trade.',
+  '  * `B2`: Balanced growth / upgrades / new builds (respecting `remove_robots` before upgrading robotized plots).',
+  '  * `C2`: Long-term compounding via vertical supply, R&D quality push, or `install_robots` on mature plots.',
+  '- Use exact field name `from` (NOT `type`!) when patching from a Pass 1 route ("A", "B", or "C"). NEVER emit bare `{id, label, rationale, from}` stubs or 3 identical routes! Always provide either full `buildings` OR `from` + non-empty `changes`/`remove`. Use `plannedUpgrades` to note concrete capex/robot/R&D steps.',
+  '- Use `stageRole` from `input|mid|output|retail|research` and integer `quality` 0..12 (NOT daily output).',
+  'OPERATIONAL TOOL CALLS (required `companyId` on every call — emit in the SAME turn alongside `submit_batch_routes`, executed in this exact dependency order):',
+  '1) `remove_robots` (before `upgrade_building` on any robotized plot)',
+  '2) `upgrade_building` & `construct_building`',
+  '3) `market_buy` (needed inputs + research units)',
+  '4) `apply_research` (R&D quality unlocks)',
+  '5) `install_robots` (only on mature plots AFTER upgrades)',
+  '6) `send_contract` / `accept_contract` (profitable `b2bMatches`)',
+  '7) `start_production` / `set_daily_queue` / `start_retail` (keep all plots busy, max 4h/block)',
+  '8) `update_long_term_plan` LAST per company.',
 ].join('\n');
 
 function buildCompactSimDigestForPass2(
@@ -1712,7 +1758,7 @@ export async function runBatchedStrategicReview(
   const fallbackModel: AiPlannerModel =
     options?.fallbackModel ?? s.aiSettings?.fallbackModel ?? 'gemini-3.1-flash-lite';
   const thinkingLevel: AiThinkingLevel =
-    options?.thinkingLevel ?? s.aiSettings?.thinkingLevel ?? 'medium';
+    options?.thinkingLevel ?? s.aiSettings?.thinkingLevel ?? 'high';
   const preferFallback = Boolean(options?.preferFallback);
 
   const simHour = Math.round(workState.totalHours * 100) / 100;
@@ -1838,7 +1884,7 @@ export async function runBatchedStrategicReview(
     flowCols: 'item,prod24,cons24,net24,covPct,q,status',
   };
   const pass2CompaniesJson = JSON.stringify(pass2CompaniesPayloadObj);
-  const pass2Header = `ALLOWED_COMPANIES:${JSON.stringify(companyIds)}\nTASK: Call submit_batch_routes FIRST with A2/B2/C2 routes for ALL companies, THEN commit winning routes via operational tools (send_contract for b2bMatches, start_production/set_daily_queue, construct_building/upgrade_building, update_long_term_plan last).`;
+  const pass2Header = `ALLOWED_COMPANIES:${JSON.stringify(companyIds)}\nTASK: Emit ALL tool calls in THIS SAME TURN (parallel function calls): submit_batch_routes (3 DISTINCT routes A2/B2/C2 with real buildings or from+changes/remove — NO bare stubs, use field name \`from\` NOT \`type\`) AND operational tool calls for ALL companies (remove_robots before upgrade_building on robotized plots, construct_building, market_buy inputs/research, apply_research, install_robots after upgrades, send_contract for b2bMatches, start_production/set_daily_queue/start_retail, update_long_term_plan last).`;
   const pass2Prompt = `${pass2Header}\nSHARED:${sharedJson}\nPAYLOAD:${pass2CompaniesJson}`;
 
   const p2Start = performance.now();
@@ -1905,6 +1951,11 @@ export async function runBatchedStrategicReview(
         ok: aiPlanned > 0,
         resultSummary: `Captured structured A2/B2/C2 routes for ${aiPlanned}/${batch.length} companies (simulated pre-mutation).`,
       });
+      if (operationalCalls.length === 0) {
+        p2Warnings.push(
+          'Pass 2 called submit_batch_routes but emitted 0 operational tool calls in the same turn.'
+        );
+      }
     }
   }
 
