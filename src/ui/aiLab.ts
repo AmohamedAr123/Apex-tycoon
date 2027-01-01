@@ -2098,11 +2098,89 @@ function fmtSignedUsd(n: number): string {
   return rounded >= 0 ? `+$${abs}` : `-$${abs}`;
 }
 
-function statusPillStyle(status: string): string {
-  if (status === 'balanced') return 'background:var(--soft-success-bg);color:var(--soft-success-text);';
-  if (status === 'surplus') return 'background:var(--soft-info-bg);color:var(--primary-blue);';
-  if (status === 'deficit') return 'background:var(--soft-danger-bg);color:var(--soft-danger-text);';
-  return 'background:var(--soft-warning-bg, #fff8e6);color:var(--text-0);';
+export function buildBatchTraceExportPayload(
+  trace: AiBatchRunTrace,
+  s: GameState
+): Record<string, unknown> {
+  const p1 = trace.passes.find((p) => p.pass === 1);
+  const p2 = trace.passes.find((p) => p.pass === 2);
+  const p1Sims = p1?.routeSimulations ?? [];
+  const p2Sims = p2?.routeSimulations ?? [];
+  const companies = trace.companyIds.map((cid, idx) => {
+    const id = String(cid);
+    const co = s.aiCompanies?.[id];
+    const p1Sim = p1Sims.find((x) => x.companyId === id);
+    const p2Sim = p2Sims.find((x) => x.companyId === id);
+    return {
+      companyId: id,
+      companyName: trace.companyNames[idx] ?? co?.name ?? id,
+      personality: co?.personality,
+      specialty: co?.specialty,
+      cash: co?.cash,
+      strategy: p2Sim?.strategy ?? p1Sim?.strategy,
+      pass1PlanSource: p1Sim?.planSource,
+      pass2PlanSource: p2Sim?.planSource,
+      pass1BestRouteId: p1Sim?.bestRouteId,
+      pass2BestRouteId: p2Sim?.bestRouteId,
+      pass2DeltaVsPass1Best: p2Sim?.deltaVsPass1Best,
+    };
+  });
+
+  return {
+    schemaVersion: 'apex-tycoon.batch-trace.v2',
+    exportedAt: new Date().toISOString(),
+    gameClock: {
+      day: s.day,
+      hour: s.hour,
+      totalHours: s.totalHours,
+      economyPhase: s.economyPhase,
+      season: s.activeSeason,
+    },
+    batchMeta: {
+      id: trace.id,
+      simHour: trace.simHour,
+      startedAtMs: trace.startedAtMs,
+      totalDurationMs: trace.totalDurationMs,
+      companyCount: trace.companyIds.length,
+      rpdUsed: trace.rpdUsed,
+      savedRpdVsSingle: trace.savedRpdVsSingle,
+      aiPlannedPass1: p1Sims.filter((x) => x.planSource !== 'fallback').length,
+      aiPlannedPass2: p2Sims.filter((x) => x.planSource !== 'fallback').length,
+      fallbackPass1: p1Sims.filter((x) => x.planSource === 'fallback').length,
+      fallbackPass2: p2Sims.filter((x) => x.planSource === 'fallback').length,
+    },
+    companies,
+    passes: trace.passes,
+  };
+}
+
+export function exportBatchTraceAsJson(
+  traces: AiBatchRunTrace[] | undefined,
+  selectedBatchId: string | null | undefined,
+  s: GameState
+): { ok: boolean; filename?: string; error?: string } {
+  const list = Array.isArray(traces) ? traces : [];
+  if (list.length === 0) return { ok: false, error: 'No batch trace available to export.' };
+  const target = (selectedBatchId ? list.find((t) => t.id === selectedBatchId) : undefined) ?? list[0];
+  if (!target) return { ok: false, error: 'Selected batch trace not found.' };
+  try {
+    const payload = buildBatchTraceExportPayload(target, s);
+    const json = JSON.stringify(payload, null, 2);
+    const safeId = target.id.replace(/[^A-Za-z0-9_-]/g, '_');
+    const filename = `apex-tycoon-batch-${safeId}-h${Math.round(target.simHour)}.json`;
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return { ok: true, filename };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 function renderB2BMatchesHtml(
@@ -2324,6 +2402,8 @@ function renderSimulatedRouteCardHtml(
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:4px;font-size:10.5px;">
         <span class="tag info" style="font-size:10px;">Score ${route.balanceScore}</span>
+        ${route.profitScore !== undefined ? `<span class="tag" style="font-size:10px;">ProfS ${route.profitScore}</span>` : ''}
+        ${route.selfSufficiencyPct !== undefined ? `<span class="tag" style="font-size:10px;">Self ${Math.round(route.selfSufficiencyPct)}%</span>` : ''}
         <span class="tag ${route.estNetProfit24h >= 0 ? 'good' : 'bad'}" style="font-size:10px;">Net ${fmtSignedUsd(route.estNetProfit24h)}/24h</span>
       </div>
     </div>
@@ -2375,8 +2455,62 @@ function renderRouteSimulationsHtml(
   compact: boolean
 ): string {
   if (sims.length === 0) return '';
+  const aiCount = sims.filter((x) => x.planSource === 'ai').length;
+  const partialCount = sims.filter((x) => x.planSource === 'partial').length;
+  const fallbackCount = sims.filter((x) => x.planSource === 'fallback').length;
+
+  const overviewRows = sims
+    .map((sim) => {
+      const best = sim.routes.find((r) => r.isBest) ?? sim.routes[0];
+      const d = sim.deltaVsPass1Best;
+      const srcBadge =
+        sim.planSource === 'ai'
+          ? `<span class="tag good" style="font-size:9px;padding:0 4px;">AI (${sim.routes.length})</span>`
+          : sim.planSource === 'partial'
+          ? `<span class="tag warn" style="font-size:9px;padding:0 4px;">PARTIAL (${sim.routes.length})</span>`
+          : `<span class="tag bad" style="font-size:9px;padding:0 4px;">FALLBACK</span>`;
+      const stratTxt = sim.strategy
+        ? `${sim.strategy.label} (${Math.round(sim.strategy.profitWeight * 100)}/${Math.round(sim.strategy.independenceWeight * 100)})`
+        : '—';
+      return `<tr style="border-bottom:1px solid var(--border);">
+        <td style="padding:4px 6px;font-weight:600;white-space:nowrap;">${esc(sim.companyName)}</td>
+        <td style="padding:4px 6px;white-space:nowrap;font-size:10px;" class="muted">${esc(stratTxt)}</td>
+        <td style="padding:4px 6px;text-align:center;">${srcBadge}</td>
+        <td style="padding:4px 6px;text-align:center;" class="mono">${esc(sim.bestRouteId)}</td>
+        <td style="padding:4px 6px;text-align:right;" class="mono">${best?.selfSufficiencyPct !== undefined ? `${Math.round(best.selfSufficiencyPct)}%` : '—'}</td>
+        <td style="padding:4px 6px;text-align:right;color:${(best?.estNetProfit24h ?? 0) >= 0 ? 'var(--soft-success-text)' : 'var(--soft-danger-text)'};" class="mono">${best ? fmtSignedUsd(best.estNetProfit24h) : '—'}</td>
+        ${passNum === 2 ? `<td style="padding:4px 6px;text-align:right;color:${(d?.profit24hDelta ?? 0) >= 0 ? 'var(--soft-success-text)' : 'var(--soft-danger-text)'};" class="mono">${d ? fmtSignedUsd(d.profit24hDelta) : '—'}</td>` : ''}
+      </tr>`;
+    })
+    .join('');
+
+  const overviewHtml = `<div style="overflow-x:auto;border:1px solid var(--border);border-radius:5px;background:var(--card-bg);">
+    <table style="width:100%;border-collapse:collapse;font-size:${compact ? '10.5px' : '11.5px'};">
+      <thead>
+        <tr style="background:var(--well-bg);text-align:left;">
+          <th style="padding:4px 6px;border-bottom:1px solid var(--border);">Company</th>
+          <th style="padding:4px 6px;border-bottom:1px solid var(--border);">Strategy (Prof/Ind)</th>
+          <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:center;">Plan</th>
+          <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:center;">Best</th>
+          <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:right;">Self%</th>
+          <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:right;">Net/24h</th>
+          ${passNum === 2 ? `<th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:right;">ΔProf</th>` : ''}
+        </tr>
+      </thead>
+      <tbody>${overviewRows}</tbody>
+    </table>
+  </div>`;
+
   return `<div style="display:flex;flex-direction:column;gap:8px;">
-    <div class="tiny muted" style="font-weight:700;text-transform:uppercase;">Pass ${passNum} — Company Thoughts &amp; All 3 Production-Line Routes (${sims.length} companies)</div>
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;">
+      <div class="tiny muted" style="font-weight:700;text-transform:uppercase;">Pass ${passNum} — Company Thoughts &amp; All 3 Production-Line Routes (${sims.length} companies)</div>
+      <div style="display:flex;flex-wrap:wrap;gap:4px;">
+        <span class="tag ${aiCount === sims.length ? 'good' : aiCount > 0 ? 'warn' : 'bad'}" style="font-size:9.5px;padding:0 5px;">${aiCount}/${sims.length} Full AI</span>
+        ${partialCount > 0 ? `<span class="tag warn" style="font-size:9.5px;padding:0 5px;">${partialCount} Partial</span>` : ''}
+        ${fallbackCount > 0 ? `<span class="tag bad" style="font-size:9.5px;padding:0 5px;">${fallbackCount} Fallback</span>` : ''}
+      </div>
+    </div>
+    ${overviewHtml}
     ${sims
       .map((sim, idx) => {
         const bestRoute = sim.routes.find((r) => r.isBest) ?? sim.routes[0];
@@ -2388,12 +2522,23 @@ function renderRouteSimulationsHtml(
               <span class="tag ${d.deficitsDelta <= 0 ? 'good' : 'bad'}" style="font-size:9.5px;padding:0 5px;">ΔDef ${d.deficitsDelta >= 0 ? '+' : ''}${d.deficitsDelta}</span>
             </span>`
           : '';
+        const srcTag =
+          sim.planSource === 'ai'
+            ? `<span class="tag good" style="font-size:9px;padding:0 4px;">AI</span>`
+            : sim.planSource === 'partial'
+            ? `<span class="tag warn" style="font-size:9px;padding:0 4px;">PARTIAL</span>`
+            : sim.planSource === 'fallback'
+            ? `<span class="tag bad" style="font-size:9px;padding:0 4px;">FALLBACK</span>`
+            : '';
+        const stratTag = sim.strategy
+          ? `<span class="tag info" style="font-size:9px;padding:0 4px;" title="${esc(sim.strategy.description)}">${esc(sim.strategy.label)} ${Math.round(sim.strategy.profitWeight * 100)}/${Math.round(sim.strategy.independenceWeight * 100)}</span>`
+          : '';
         const thoughtText = sim.companyThought?.trim() || bestRoute?.rationale?.trim() || '';
         return `<details ${idx < 2 ? 'open' : ''} style="border:1px solid var(--border);border-radius:6px;background:var(--card-bg);overflow:hidden;">
           <summary style="padding:${compact ? '6px 8px' : '8px 10px'};cursor:pointer;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;background:var(--well-bg);font-size:${compact ? '11.5px' : '12.5px'};">
-            <span><strong>${esc(sim.companyName)}</strong> <span class="mono muted">(${esc(sim.companyId)})</span> · ${sim.routes.length} routes · Best <span class="tag good" style="font-size:9.5px;padding:0 5px;">${esc(sim.bestRouteId)}</span></span>
+            <span style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;"><strong>${esc(sim.companyName)}</strong> <span class="mono muted">(${esc(sim.companyId)})</span> ${srcTag} ${stratTag} · ${sim.routes.length} routes · Best <span class="tag good" style="font-size:9.5px;padding:0 5px;">${esc(sim.bestRouteId)}</span></span>
             <span style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
-              ${bestRoute ? `<span class="tiny mono">Score ${bestRoute.balanceScore} · ${fmtSignedUsd(bestRoute.estNetProfit24h)}/24h</span>` : ''}
+              ${bestRoute ? `<span class="tiny mono">Score ${bestRoute.balanceScore} · Self ${Math.round(bestRoute.selfSufficiencyPct ?? 0)}% · ${fmtSignedUsd(bestRoute.estNetProfit24h)}/24h</span>` : ''}
               ${deltaHtml}
             </span>
           </summary>
@@ -2596,6 +2741,7 @@ export function renderBatchRunTracesHtml(
         <div class="tiny muted">${esc(selectedTime)} · h${selected.simHour.toFixed(1)} · ${selected.companyIds.length} companies · ${selected.rpdUsed} req · saved ${selected.savedRpdVsSingle} RPD · ${selected.totalDurationMs}ms</div>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+        <button type="button" class="btn btn-xs" data-action="ailab-export-batch-json" data-batch-id="${esc(selected.id)}">Export JSON</button>
         <span class="tag info" style="font-size:11px;">${selected.rpdUsed} RPD used · saved ${selected.savedRpdVsSingle}</span>
         <span class="tag ${selectedOk ? 'good' : 'bad'}" style="font-size:11px;">${selectedOk ? 'BATCH OK' : 'ERROR'}</span>
       </div>

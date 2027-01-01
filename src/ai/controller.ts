@@ -1603,22 +1603,26 @@ export class AiRivalController {
 
 const BATCH_PASS1_SYSTEM_PROMPT = [
   'ROLE: Multi-Company Supply-Chain Strategist (Pass 1 of 2 — Full Audit & 3 Candidate Routes JSON ONLY, NO tools).',
-  'INPUT: shared{d,h,sea,phase{id,spd,retailMult,nextInHrs},ev,px,mkt[item,q,openAsk,waitDem,vol24h],rules} + isolated companies[id,...].',
-  'AUDIT RULES: Check bom, upg (paybackH,idle,robots), exp (emptyPlots,rem24h,paybackH), inv, cash, ctr, and live mkt depth. Never invent items, prices, recipes, or plot indices.',
-  'FORMULAS: wage/hr=baseWageL1*lv*(1+ao/100)*(robots?0.97:1); inputQ>=targetQ-1; Exch buy 0%/0tr, sell 4%/1tr; B2B 0%/0.5tr; max 4h/production block.',
-  'OUTPUT ONE STRICT RFC-8259 JSON OBJECT ONLY (double-quoted keys, NO trailing commas, NO comments, NO markdown prose):',
-  '{"companies":[{"companyId":"<exact id>","thought":"<1-2 concise sentences analyzing bottlenecks & ROI>","routes":[{"id":"A","label":"<short>","rationale":"<1 short sentence>","buildings":[{"plotIndex":0,"buildingType":"<id>","level":1,"targetItemId":"<id>","stageRole":"input|mid|output|retail|research","quality":0,"hours":24}],"plannedActions":"<short>","cashImpactEst":0},{"id":"B",...},{"id":"C",...}]}]}',
-  'REQUIREMENTS: Emit ALL companies in the batch with 3 distinct routes each (A: Vertical Self-Supply, B: Buy-Input Profit/hr, C: Upgrade & Expand). Include ALL active plots in buildings[]. Keep text super concise so every company fits cleanly without truncation.',
+  'INPUT: shared{d,h,sea,phase{id,spd,retailMult,nextInHrs},ev,px,mkt[item,q,openAsk,waitDem,vol24h],rules} + isolated companies[id,strat{arch,lbl,pw,iw},...].',
+  'STRATEGY RULE: Respect EACH company\'s own `strat` weights! `pw`=profit weight, `iw`=self-independence weight. Do NOT force self-sufficiency on profit-focused firms (pw>=0.70): let them buy cheap Exchange/B2B inputs and specialize plots on highest-margin outputs. Only `vertical_integrator` firms (iw>=0.60) strongly prioritize in-house supply.',
+  'AUDIT RULES: Check bom, upg, exp, inv, cash, ctr, live mkt depth. Never invent items, prices, recipes, or plot indices.',
+  'FORMULAS: wage/hr=baseWageL1*lv*(1+ao/100)*(robots?0.97:1); inputQ>=targetQ-1; Exch buy 0%/0tr, sell 4%/1tr; B2B 0%/0.5tr; max 4h/block.',
+  'OUTPUT: ONE MINIFIED SINGLE-LINE STRICT RFC-8259 JSON OBJECT (NO prose, NO trailing commas, NO comments). Use compact building tuples [plotIdx,"bldg",lv,"item","i|m|o|r|d",q,hrs]:',
+  '{"c":[{"id":"<exact id>","th":"<1-2 concise sentences tailored to strat>","r":[["A","<short>","<1 short sentence>",[[0,"<bldg>",1,"<item>","i|m|o|r|d",0,24]],"<act>",0],["B",...],["C",...]]}]}',
+  'CRITICAL: Include ALL companies in the batch (every single ID from BATCH list!) with 3 distinct routes each: A=Profit/Specialization (buy cheap inputs), B=Balanced/B2B Trade, C=Self-Supply OR Scale/Upgrade. Keep strings short & minified so ALL companies finish without truncation.',
 ].join('\n');
 
 const BATCH_PASS2_SYSTEM_PROMPT = [
   'ROLE: Portfolio Optimizer & Commit Engine (Pass 2 of 2 — Full Review, 3 Improved Routes A2/B2/C2 + Real Tool Commits).',
-  'INPUT: shared + full companies snapshot + Pass 1 deterministic simulations (itemFlows, coveragePct, bottlenecks, buyingTags/sellingTags, bestRouteId per company, and cross-company b2bMatches).',
-  'TASK FOR EVERY COMPANY IN BATCH:',
-  '1) Improve upon Pass 1 BEST using exact simulation numbers: fix deficits, push internal coverage toward 85%-145%, avoid thin-book market conflicts, and exploit batch b2bMatches.',
-  '2) Emit ONE STRICT RFC-8259 JSON OBJECT in text (double-quoted keys, NO trailing commas, NO comments, compact single-line per building) with per-company "thought" and 3 improved routes ("A2","B2","C2"):',
-  '{"companies":[{"companyId":"<id>","thought":"<1-2 sentences on what changed vs Pass 1 BEST & why>","routes":[{"id":"A2","label":"<short>","rationale":"<short>","buildings":[{"plotIndex":0,"buildingType":"<id>","level":1,"targetItemId":"<id>","stageRole":"input|mid|output|retail|research","quality":0,"hours":24}],"plannedActions":"<short>","cashImpactEst":0},{"id":"B2",...},{"id":"C2",...}]}]}',
-  '3) IMMEDIATELY commit the winning route via declared tools. EVERY tool call MUST include exact `companyId` matching allowed batch IDs. Call operational tools (accept_contract/decline_contract/send_contract/market_sell/construct_building/upgrade_building/install_robots/set_daily_queue) BEFORE update_long_term_plan. Max 4h per production block; respect cash buffers.',
+  'INPUT: shared + companies (each with `strat{arch,lbl,pw,iw}`) + pass1Simulations (score, profitScore, independenceScore, selfPct, rev24, cost24, prof24, flows, bn) + b2bMatches.',
+  'OPTIMIZATION RULE: Optimize EACH company for its OWN `strat` weights (NOT blind self-independence!).',
+  '- For profit_maximizer / market_trader / quality_specialist (pw>=0.70): PRIORITIZE HIGHER net profit (`prof24`). Do NOT add low-margin upstream input buildings if buying them on Exchange/B2B makes more money! Keep or beat Pass 1 BEST `prof24`.',
+  '- For balanced_operator: weigh profit and supply risk evenly.',
+  '- For vertical_integrator (iw>=0.60): improve self-sufficiency while avoiding steep profit drops.',
+  '- Exploit batch b2bMatches when profitable for both sides.',
+  'OUTPUT: Emit ONE MINIFIED SINGLE-LINE STRICT RFC-8259 JSON OBJECT in text (NO trailing commas, NO comments) covering ALL companies in ALLOWED_COMPANIES. To stay compact, either emit building tuples `[plotIdx,"bldg",lv,"item","i|m|o|r|d",q,hrs]` OR a Pass 1 delta patch `{"id":"A2","from":"A","lbl":"<short>","rat":"<short>","changes":[[plotIdx,"bldg",lv,"item","o",0,24]],"remove":[],"act":"<short>","cash":0}`:',
+  '{"c":[{"id":"<exact id>","th":"<1-2 sentences on profit & strat changes vs Pass 1 BEST>","r":[{"id":"A2","from":"A","lbl":"<short>","rat":"<short>","changes":[],"act":"<short>","cash":0},{"id":"B2",...},{"id":"C2",...}]}]}',
+  'TOOLS: IMMEDIATELY commit each company\'s winning route via declared tools (exact `companyId` required). Call operational tools BEFORE update_long_term_plan. Max 4h/production block; respect cash buffers.',
 ].join('\n');
 
 function buildCompactSimDigestForPass2(
@@ -1626,18 +1630,25 @@ function buildCompactSimDigestForPass2(
 ): Array<Record<string, unknown>> {
   return sims.map((sim) => ({
     companyId: sim.companyId,
+    strat: sim.strategy
+      ? { arch: sim.strategy.archetype, pw: sim.strategy.profitWeight, iw: sim.strategy.independenceWeight }
+      : undefined,
+    planSource: sim.planSource,
     bestRouteId: sim.bestRouteId,
     routes: sim.routes.map((r) => ({
       id: r.id,
       lbl: r.label,
       isBest: r.isBest ? 1 : 0,
       score: r.balanceScore,
+      pScore: r.profitScore,
+      iScore: r.independenceScore,
+      selfPct: r.selfSufficiencyPct,
       rev24: r.estRevenue24h,
       cost24: r.estInputCost24h,
       prof24: r.estNetProfit24h,
       buy: r.buyingTags,
       sell: r.sellingTags,
-      bn: r.bottlenecks.slice(0, 6),
+      bn: r.bottlenecks.slice(0, 5),
       flows: r.itemFlows.map((f) => [
         f.itemId,
         f.producedPerDay,
@@ -1777,10 +1788,13 @@ export async function runBatchedStrategicReview(
   });
   const p1Warnings = [...p1Parsed.warnings, ...p1Sim.warnings];
   const p1BestByCompanyId = new Map<string, AiSimulatedRouteTrace>();
+  const p1RoutesByCompanyId = new Map<string, readonly AiSimulatedRouteTrace[]>();
   for (const sim of p1Sim.simulations) {
     const best = sim.routes.find((r) => r.isBest) ?? sim.routes[0];
     if (best) p1BestByCompanyId.set(sim.companyId, best);
+    p1RoutesByCompanyId.set(sim.companyId, sim.routes);
   }
+  const p1AiCount = p1Sim.simulations.filter((sim) => sim.planSource !== 'fallback').length;
 
   const pass1Trace: AiBatchPassTrace = {
     pass: 1,
@@ -1795,7 +1809,7 @@ export async function runBatchedStrategicReview(
       companiesJson: companiesJson1,
     },
     rawOutput: res1.text ?? '',
-    parsedSummary: `${p1Sim.simulations.length} companies simulated (${p1Sim.simulations.reduce((n, s) => n + s.routes.length, 0)} routes) · ${p1Sim.b2bMatches.length} B2B match(es)`,
+    parsedSummary: `${p1AiCount}/${p1Sim.simulations.length} AI planned (${p1Sim.simulations.reduce((n, s) => n + s.routes.length, 0)} routes) · ${p1Sim.b2bMatches.length} B2B match(es)`,
     reasoningNotes: res1.thoughts,
     routeSimulations: p1Sim.simulations,
     b2bMatches: p1Sim.b2bMatches,
@@ -1879,6 +1893,7 @@ export async function runBatchedStrategicReview(
     const p2Parsed = parseBatchCandidateRoutes(res2.text ?? '', batch, ['A2', 'B2', 'C2']);
     p2Sim = simulateBatchRoutes(workState, batch, p2Parsed.byCompanyId, {
       pass1BestByCompanyId: p1BestByCompanyId,
+      pass1RoutesByCompanyId: p1RoutesByCompanyId,
       thoughtsByCompanyId: p2Parsed.thoughtsByCompanyId,
       fallbackRouteId: 'A2',
     });
@@ -1911,6 +1926,7 @@ export async function runBatchedStrategicReview(
   }
 
   const okCalls = pass2ToolTraces.filter((t) => t.ok).length;
+  const p2AiCount = p2Sim ? p2Sim.simulations.filter((sim) => sim.planSource !== 'fallback').length : 0;
   const pass2Trace: AiBatchPassTrace = {
     pass: 2,
     label: 'Pass 2 — Improved Routes (A2/B2/C2) & Scoped Commits',
@@ -1924,7 +1940,7 @@ export async function runBatchedStrategicReview(
       companiesJson: pass2CompaniesJson,
     },
     rawOutput: res2.text ?? '',
-    parsedSummary: `${okCalls}/${pass2ToolTraces.length} tool call(s) succeeded${p2Sim ? ` · ${p2Sim.b2bMatches.length} B2B match(es)` : ''}`,
+    parsedSummary: `${p2AiCount}/${batch.length} AI planned · ${okCalls}/${pass2ToolTraces.length} tool call(s) succeeded${p2Sim ? ` · ${p2Sim.b2bMatches.length} B2B match(es)` : ''}`,
     reasoningNotes: res2.thoughts,
     toolCalls: pass2ToolTraces,
     ...(p2Sim ? { routeSimulations: p2Sim.simulations, b2bMatches: p2Sim.b2bMatches } : {}),

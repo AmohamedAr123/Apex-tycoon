@@ -378,31 +378,37 @@ app.post('/api/ai/plan', async (req, res) => {
     baseParams.previous_interaction_id = previous_interaction_id.trim();
   }
 
-  const buildPlanPayload = (model, includeSummaries = true) => {
+  const buildPlanPayload = (model, includeSummaries = true, includeMaxTokens = true) => {
     const payload = { model, ...baseParams };
     if (!baseParams.previous_interaction_id) {
       payload.store = false;
     }
     if (model.startsWith('gemma-4-')) {
-      payload.generation_config = { thinking_level: level === 'minimal' ? 'minimal' : 'high' };
+      payload.generation_config = includeMaxTokens
+        ? { thinking_level: level === 'minimal' ? 'minimal' : 'high', max_output_tokens: 32768 }
+        : { thinking_level: level === 'minimal' ? 'minimal' : 'high' };
     } else {
-      payload.generation_config = includeSummaries
+      const cfg = includeSummaries
         ? { thinking_level: level, thinking_summaries: 'auto' }
         : { thinking_level: level };
+      if (includeMaxTokens) cfg.max_output_tokens = 32768;
+      payload.generation_config = cfg;
     }
     return payload;
   };
 
   const primary = preferFallback ? requestedFallback : requestedPlanner;
-  const primaryPayload = buildPlanPayload(primary, true);
+  const primaryPayload = buildPlanPayload(primary, true, true);
   try {
     const interaction = await clients.standard.interactions.create(primaryPayload);
     res.json({ ok: true, modelUsed: primary, interaction });
   } catch (err) {
     const details = await extractSdkErrorDetails(err);
-    if (details.status === 400 && /thinking_summaries/i.test(details.message)) {
+    const badSummaries = /thinking_summaries/i.test(details.message);
+    const badMaxTokens = /max_output_tokens/i.test(details.message);
+    if (details.status === 400 && (badSummaries || badMaxTokens)) {
       try {
-        const retryPayload = buildPlanPayload(primary, false);
+        const retryPayload = buildPlanPayload(primary, !badSummaries, !badMaxTokens);
         const interaction = await clients.standard.interactions.create(retryPayload);
         res.json({ ok: true, modelUsed: primary, interaction });
         return;

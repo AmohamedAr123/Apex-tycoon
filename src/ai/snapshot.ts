@@ -36,6 +36,7 @@ import {
   type BuildingRetailItemDossier,
   type BuildingTypeDossier,
 } from './buildingLibrary';
+import { getCompanyStrategyProfile } from './routeSimulator';
 import {
   DEFAULT_AI_BATCH_SIZE,
   type AiCompanyState,
@@ -1754,7 +1755,16 @@ export function buildBatchedPlanningSnapshot(
         }
       }
     }
-    const isolated: Record<string, unknown> = { id: snap.id ?? co.id };
+    const strat = getCompanyStrategyProfile(co);
+    const isolated: Record<string, unknown> = {
+      id: snap.id ?? co.id,
+      strat: {
+        arch: strat.archetype,
+        lbl: strat.label,
+        pw: strat.profitWeight,
+        iw: strat.independenceWeight,
+      },
+    };
     for (const [k, v] of Object.entries(snap)) {
       if (SHARED_BATCH_OMIT_KEYS.has(k) || k === 'id') continue;
       isolated[k] = v;

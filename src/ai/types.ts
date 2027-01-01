@@ -260,6 +260,21 @@ export interface AiBatchB2BMatch {
   quality: number;
 }
 
+export type AiStrategyArchetype =
+  | 'profit_maximizer'
+  | 'market_trader'
+  | 'balanced_operator'
+  | 'vertical_integrator'
+  | 'quality_specialist';
+
+export interface AiStrategyProfile {
+  archetype: AiStrategyArchetype;
+  label: string;
+  profitWeight: number;
+  independenceWeight: number;
+  description: string;
+}
+
 export interface AiSimulatedRouteTrace {
   id: string;
   label: string;
@@ -274,6 +289,10 @@ export interface AiSimulatedRouteTrace {
   estInputCost24h: number;
   estNetProfit24h: number;
   balanceScore: number;
+  strategyScore?: number;
+  profitScore?: number;
+  independenceScore?: number;
+  selfSufficiencyPct?: number;
   bottlenecks: string[];
   isBest: boolean;
   plannedActions?: string;
@@ -283,6 +302,8 @@ export interface AiCompanyRouteSimTrace {
   companyId: string;
   companyName: string;
   companyThought?: string;
+  strategy?: AiStrategyProfile;
+  planSource?: 'ai' | 'partial' | 'fallback';
   routes: AiSimulatedRouteTrace[];
   bestRouteId: string;
   deltaVsPass1Best?: {

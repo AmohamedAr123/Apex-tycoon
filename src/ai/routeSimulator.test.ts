@@ -5,6 +5,7 @@ import { DEFAULT_AI_BATCH_SIZE, runBatchedStrategicReview } from './controller';
 import { computeCompanyItemFlows, deriveCompanyTags } from './roster200';
 import {
   detectBatchB2BMatches,
+  getCompanyStrategyProfile,
   parseBatchCandidateRoutes,
   simulateBatchRoutes,
   simulateCandidateRoute,
@@ -330,4 +331,93 @@ test('6. parseBatchCandidateRoutes repairs trailing commas/unquoted keys/comment
   assert.equal(salvaged.byCompanyId.has(c2.id), false);
   assert.ok(salvaged.warnings.length > 0);
 });
+
+test('7. Compact tuple JSON, Pass 2 patch resolution, and differentiated profit-vs-independence strategies', () => {
+  const s = createInitialState();
+  const batch = makeBatchCompanies(s, 2);
+  const [profitCo, selfCo] = batch;
+  profitCo.id = 'ironclad';
+  profitCo.name = 'Ironclad';
+  profitCo.personality = 'Aggressive industrial expansionist; profit focused.';
+  selfCo.id = 'vanguard_auto';
+  selfCo.name = 'Vanguard Auto';
+  selfCo.personality = 'Vertically integrated automaker; protects supply chains.';
+  s.aiCompanies![profitCo.id] = profitCo;
+  s.aiCompanies![selfCo.id] = selfCo;
+
+  const profitStrat = getCompanyStrategyProfile(profitCo);
+  const selfStrat = getCompanyStrategyProfile(selfCo);
+  assert.ok(profitStrat.profitWeight > selfStrat.profitWeight);
+  assert.ok(selfStrat.independenceWeight > profitStrat.independenceWeight);
+
+  // Ultra-compact minified tuple JSON covering both companies
+  const compactJson = JSON.stringify({
+    c: [
+      {
+        id: 'IRONCLAD', // verify case-insensitive match
+        th: 'Specialize in higher-margin output and buy power cheaply.',
+        r: [
+          ['A', 'Buy Input High Profit', 'Max $/d', [[0, 'reservoir', 3, 'water', 'o', 0, 24]], 'Run water', 0],
+          ['B', 'Self Powered', 'Integrated', [[0, 'power_plant', 1, 'power', 'i', 0, 24], [1, 'reservoir', 1, 'water', 'o', 0, 24]], 'Self power', 0],
+          ['C', 'Mid', 'Balanced', [[0, 'reservoir', 2, 'water', 'o', 0, 24]], 'Scale', 0],
+        ],
+      },
+      {
+        id: 'vanguard_auto',
+        th: 'Prioritize vertical integration and in-house inputs.',
+        r: [
+          ['A', 'Buy Input High Profit', 'Max $/d', [[0, 'reservoir', 3, 'water', 'o', 0, 24]], 'Run water', 0],
+          ['B', 'Self Powered', 'Integrated', [[0, 'power_plant', 1, 'power', 'i', 0, 24], [1, 'reservoir', 1, 'water', 'o', 0, 24]], 'Self power', 0],
+          ['C', 'Mid', 'Balanced', [[0, 'reservoir', 2, 'water', 'o', 0, 24]], 'Scale', 0],
+        ],
+      },
+    ],
+  });
+
+  const parsed1 = parseBatchCandidateRoutes(compactJson, batch, ['A', 'B', 'C']);
+  assert.equal(parsed1.byCompanyId.get(profitCo.id)?.length, 3);
+  assert.equal(parsed1.byCompanyId.get(selfCo.id)?.length, 3);
+  assert.equal(parsed1.thoughtsByCompanyId.get(profitCo.id), 'Specialize in higher-margin output and buy power cheaply.');
+
+  const sim1 = simulateBatchRoutes(s, batch, parsed1.byCompanyId, {
+    thoughtsByCompanyId: parsed1.thoughtsByCompanyId,
+  });
+  const profitSim = sim1.simulations.find((x) => x.companyId === profitCo.id)!;
+  const selfSim = sim1.simulations.find((x) => x.companyId === selfCo.id)!;
+  assert.equal(profitSim.planSource, 'ai');
+  assert.equal(selfSim.planSource, 'ai');
+
+  // Verify self-sufficiency % is higher on Route B (self-powered) than Route A (buy-input)
+  const routeA = profitSim.routes.find((r) => r.id === 'A')!;
+  const routeB = profitSim.routes.find((r) => r.id === 'B')!;
+  assert.ok((routeB.selfSufficiencyPct ?? 0) > (routeA.selfSufficiencyPct ?? 0));
+
+  // Verify Pass 2 delta patch ("from": "A", "changes": [...]) resolves cleanly without re-sending all plots
+  const p1RoutesMap = new Map(sim1.simulations.map((x) => [x.companyId, x.routes]));
+  const p1BestMap = new Map(sim1.simulations.map((x) => [x.companyId, x.routes.find((r) => r.isBest)!]));
+  const patchJson = JSON.stringify({
+    c: [
+      {
+        id: 'ironclad',
+        th: 'Patched Route A upward.',
+        r: [
+          { id: 'A2', from: 'A', lbl: 'Upgraded Water', rat: 'More profit', changes: [[0, 'reservoir', 4, 'water', 'o', 0, 24]] },
+          { id: 'B2', from: 'B', lbl: 'Keep B', rat: 'Alt', changes: [] },
+          { id: 'C2', from: 'C', lbl: 'Keep C', rat: 'Alt', changes: [] },
+        ],
+      },
+    ],
+  });
+  const parsed2 = parseBatchCandidateRoutes(patchJson, [profitCo], ['A2', 'B2', 'C2']);
+  const sim2 = simulateBatchRoutes(s, [profitCo], parsed2.byCompanyId, {
+    pass1BestByCompanyId: p1BestMap,
+    pass1RoutesByCompanyId: p1RoutesMap,
+    thoughtsByCompanyId: parsed2.thoughtsByCompanyId,
+  });
+  const a2 = sim2.simulations[0].routes.find((r) => r.id === 'A2')!;
+  assert.equal(a2.buildings.length, 1);
+  assert.equal(a2.buildings[0].level, 4);
+  assert.ok(sim2.simulations[0].deltaVsPass1Best);
+});
+
 

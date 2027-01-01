@@ -164,6 +164,7 @@ import {
   createAiLabState,
   hydrateAiLabState,
   refreshAiLabStatus,
+  exportBatchTraceAsJson,
   runAiLabBatch10,
   runAiLabExperiment,
   runAiLabQuickDm,
@@ -1833,6 +1834,17 @@ document.addEventListener('click', (e) => {
     }
     case 'ailab-select-batch': {
       draft.aiLab.selectedBatchTraceId = target.dataset.batchId ?? null;
+      playSfx('click');
+      break;
+    }
+    case 'ailab-export-batch-json': {
+      const batchId = target.dataset.batchId ?? draft.aiLab.selectedBatchTraceId;
+      const res = exportBatchTraceAsJson(draft.aiLab.batchTraces, batchId, state);
+      if (res.ok) {
+        pushToast(`Exported ${res.filename}`, 'good');
+      } else {
+        pushToast(`Export failed: ${res.error ?? 'Unknown error'}`, 'bad');
+      }
       playSfx('click');
       break;
     }
