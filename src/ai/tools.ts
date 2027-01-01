@@ -1982,3 +1982,116 @@ export function executeAiTool(
       return { ok: false, reason: `Unknown tool: ${toolName}` };
   }
 }
+
+/**
+ * Returns Pass 3 batched Commit Action tool declarations: every tool from `getToolsForIntent('pass2')`
+ * augmented with a required `companyId` parameter so multi-company calls target exact batch members.
+ */
+export function getBatchedToolsForCommit() {
+  const baseTools = getToolsForIntent('pass2');
+  return baseTools.map((decl) => {
+    const params = decl.parameters as {
+      type?: string;
+      properties?: Record<string, unknown>;
+      required?: readonly string[];
+    };
+    const existingProps = params?.properties ?? {};
+    const existingReq = Array.isArray(params?.required) ? [...params.required] : [];
+    if (!existingReq.includes('companyId')) {
+      existingReq.unshift('companyId');
+    }
+    return {
+      ...decl,
+      parameters: {
+        type: 'object',
+        ...params,
+        properties: {
+          companyId: {
+            type: 'string',
+            description: 'Target company id from the active batch (required).',
+          },
+          ...existingProps,
+        },
+        required: existingReq,
+      },
+    };
+  });
+}
+
+function isCompanyIdAllowed(
+  allowedCompanyIds: ReadonlySet<string | number> | ReadonlySet<string> | ReadonlySet<number>,
+  companyId: string | number
+): boolean {
+  const setAny = allowedCompanyIds as ReadonlySet<string | number>;
+  if (setAny.has(companyId)) return true;
+  const strId = String(companyId).trim();
+  if (!strId) return false;
+  if (setAny.has(strId)) return true;
+  if (typeof companyId === 'string' && /^\d+$/.test(strId)) {
+    const numId = Number(strId);
+    if (Number.isInteger(numId) && setAny.has(numId)) return true;
+  }
+  return false;
+}
+
+/**
+ * Executes a batched planner tool call scoped strictly to `allowedCompanyIds` with per-company
+ * error isolation so a single bad argument or missing company never aborts the rest of the batch.
+ */
+export function executeBatchedAiTool(
+  s: GameState,
+  allowedCompanyIds: ReadonlySet<string | number> | ReadonlySet<string> | ReadonlySet<number>,
+  companyId: string | number,
+  toolName: string,
+  args: Record<string, unknown>,
+  onNotify?: (text: string, tone: 'info' | 'good' | 'warn' | 'bad') => void,
+  onAiEvent?: (companyId: string, event: AiTriggerEvent, context?: PendingAiTrigger['context']) => void
+): AiToolResult {
+  if (
+    (typeof companyId !== 'string' && (typeof companyId !== 'number' || !Number.isFinite(companyId))) ||
+    String(companyId).trim() === ''
+  ) {
+    return { ok: false, reason: 'Missing or invalid companyId for batched tool call.' };
+  }
+
+  if (!isCompanyIdAllowed(allowedCompanyIds, companyId)) {
+    return {
+      ok: false,
+      reason: `Company "${String(companyId)}" is outside the allowed batch scope.`,
+    };
+  }
+
+  const key = String(companyId).trim();
+  const map = s.aiCompanies ?? {};
+  let company = map[key];
+  if (!company) {
+    const numericId = typeof companyId === 'number' ? companyId : /^\d+$/.test(key) ? Number(key) : NaN;
+    if (Number.isInteger(numericId) && numericId >= 0) {
+      const list = Object.values(map);
+      if (numericId < list.length) {
+        company = list[numericId];
+      }
+    }
+  }
+
+  if (!company) {
+    return {
+      ok: false,
+      reason: `Target company "${String(companyId)}" was not found in game state.`,
+    };
+  }
+
+  const safeArgs: Record<string, unknown> = args && typeof args === 'object' ? { ...args } : {};
+  delete safeArgs.companyId;
+
+  try {
+    return executeAiTool(s, company, toolName, safeArgs, onNotify, onAiEvent);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      reason: `Batched tool "${toolName}" failed for ${company.name}: ${msg.slice(0, 180)}`,
+    };
+  }
+}
+

@@ -270,7 +270,7 @@ export function getCompanyFocusItems(company: AiCompanyState): Set<ResourceId> {
 export function computeOwnedInputUsageMap(company: AiCompanyState): Map<string, string[]> {
   const usage = new Map<string, Set<string>>();
   const ownedTypes = new Set<string>();
-  for (const p of company.plots.slice(0, 12)) {
+  for (const p of company.plots) {
     if (p.buildingType && BUILDINGS[p.buildingType]) ownedTypes.add(p.buildingType);
   }
   for (const bType of ownedTypes) {
@@ -484,7 +484,7 @@ export function getSpecialtyBuildingTypes(company: AiCompanyState): string[] {
 /** Lightweight ID/name/category index for this company's specialty building library (NO recipes or specs dumped upfront). */
 export function getSpecialtyBuildingIndex(company: AiCompanyState): SpecialtyLibraryIndexEntry[] {
   const ownedSet = new Set<string>();
-  for (const p of company.plots.slice(0, 12)) {
+  for (const p of company.plots) {
     if (p.buildingType) ownedSet.add(p.buildingType);
   }
   const seen = new Set<string>();
@@ -515,7 +515,7 @@ export function lookupBuildingLibraryEntries(
   const focusItems = getCompanyFocusItems(company);
 
   const ownedPlotsByType = new Map<string, number[]>();
-  for (const p of company.plots.slice(0, 12)) {
+  for (const p of company.plots) {
     if (!p.buildingType || !BUILDINGS[p.buildingType]) continue;
     const list = ownedPlotsByType.get(p.buildingType) ?? [];
     list.push(p.index);

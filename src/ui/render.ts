@@ -81,6 +81,7 @@ import {
   updateMobileInspectorBarsInPlace,
 } from './mobile';
 import {
+  renderMobileAiLabTabHtml,
   renderMobileExecutivesTabHtml,
   renderMobileHqBondsHtml,
   renderMobileHqStatementsHtml,
@@ -609,6 +610,15 @@ export function parseSmartProductionInput(
   };
 }
 
+export function esc(v: string | null | undefined): string {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function fmtMoney(n: number): string {
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : '';
@@ -905,8 +915,8 @@ export function renderTopbar(
         <span>🔔</span>${unreadNews > 0 ? `<span style="color:#f0ad4e">•</span>` : ''}
       </button>
       <button class="tb-avatar-pill" data-action="jump-hq" data-sub="overview" title="Headquarters & Profile">
-        <span class="tb-avatar-circle" style="background:${s.companyLogoColor || '#2f7bb5'};">${s.companyLogoIcon || s.companyName.slice(0, 1).toUpperCase()}</span>
-        <span class="tb-avatar-name">${s.companyName.slice(0, 14)}</span>
+        <span class="tb-avatar-circle" style="background:${s.companyLogoColor || '#2f7bb5'};">${esc(s.companyLogoIcon || s.companyName.slice(0, 1).toUpperCase())}</span>
+        <span class="tb-avatar-name">${esc(s.companyName.slice(0, 14))}</span>
       </button>
     </div>
   `;
@@ -1806,7 +1816,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
             <button class="simco-sq-btn" ${upgradeDisabled ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="${upgradeBlockedByRobots ? 'Remove robots before scrapping' : 'Scrap Building'}">🗑</button>
           </div>
           <button class="wiki-link" style="font-size:12px;" data-action="enc-open-building" data-building="${def.type}">? Encyclopedia</button>
-          <div class="simco-bldg-title">${displayName} <span class="status-pill ${status}" style="vertical-align:middle;">${status}</span>${plot.inAuction ? ` <span class="mod-chip neg" style="vertical-align:middle;">🔨 In Auction (Locked)</span>` : ''}</div>
+          <div class="simco-bldg-title">${esc(displayName)} <span class="status-pill ${status}" style="vertical-align:middle;">${status}</span>${plot.inAuction ? ` <span class="mod-chip neg" style="vertical-align:middle;">🔨 In Auction (Locked)</span>` : ''}</div>
           <div class="simco-bldg-level">LEVEL ${plot.level} · SLOT #${plotIndex + 1}</div>
         </div>
         ${def.hasTexture ? `<img class="simco-bldg-art" src="${getBuildingArtworkUrl(def.type, getBuildingVisualTier(plot.level))}" alt="${def.name}" loading="lazy" decoding="async" />` : renderBuildingThumb(def, true)}
@@ -2485,7 +2495,7 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
           <div class="form-row">
             <div class="field">
               <label>Company Name</label>
-              <input type="text" value="${(draft.companyNameDraft || s.companyName).replace(/"/g, '&quot;')}" data-draft="companyNameDraft" />
+              <input type="text" value="${esc(draft.companyNameDraft || s.companyName)}" data-draft="companyNameDraft" />
             </div>
             <button class="btn btn-primary btn-sm" data-action="save-company-name">Save Name</button>
           </div>
@@ -2750,7 +2760,7 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
     <section class="panel">
       <div class="panel-header">
         <div>
-          <div class="panel-title">Headquarters — ${s.companyName}</div>
+          <div class="panel-title">Headquarters — ${esc(s.companyName)}</div>
           <div class="panel-sub">AO, Accounting Income Statement, R&amp;D Quality Unlocks &amp; Economy Cycle</div>
         </div>
       </div>
@@ -2866,7 +2876,7 @@ function renderContractsTab(s: GameState, draft: UiDraft): string {
                       const isLive = Boolean(s.aiSettings?.enabled && aiC?.enabled && draft.aiServerConfigured);
                       const status = aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic';
                       const cls = aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : isLive ? 'good' : '';
-                      const errTitle = aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${aiC.lastError.replace(/"/g, '&quot;')}"` : '';
+                      const errTitle = aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${esc(aiC.lastError)}"` : '';
                       return `<span class="tag ${cls}" style="font-size:10px;"${errTitle}>${status}</span>`;
                     })()}
                     <span class="muted" style="font-size:11px;">${partner.reliability}% Rel.</span>
@@ -3154,7 +3164,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
       if (kind === 'notes') {
         inner = `
           <div class="mob-comm-sub">Personal scratchpad saved locally on this device.</div>
-          <textarea class="mob-notes-area" data-draft-input="mobScratchpadText" placeholder="Write price targets, contract plans, or building goals...">${String(draft.mobScratchpadText ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</textarea>
+          <textarea class="mob-notes-area" data-draft-input="mobScratchpadText" placeholder="Write price targets, contract plans, or building goals...">${esc(draft.mobScratchpadText ?? '')}</textarea>
           <div class="mob-comm-hint">Changes save automatically.</div>
         `;
       } else if (kind === 'creators') {
@@ -3162,7 +3172,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
           <div class="mob-comm-sub">Share guides, balance sheets, and supply-chain builds with other Apex Supply Tycoon players.</div>
           <div class="mob-comm-card">
             <strong>Community Showcase</strong>
-            <div class="mob-comm-hint">Company: ${String(s.companyName).replace(/&/g, '&amp;').replace(/</g, '&lt;')} · Level ${s.playerLevel}</div>
+            <div class="mob-comm-hint">Company: ${esc(s.companyName)} · Level ${s.playerLevel}</div>
           </div>
         `;
       } else if (kind === 'skins') {
@@ -3227,7 +3237,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
       return `
         <div class="sub-card ${isActive ? 'highlight' : ''}" style="flex-direction:row;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <div>
-            <div style="font-weight:700;">${slot.companyName} ${isActive ? '<span class="tag good">ACTIVE</span>' : ''}</div>
+            <div style="font-weight:700;">${esc(slot.companyName)} ${isActive ? '<span class="tag good">ACTIVE</span>' : ''}</div>
             <div class="tiny muted">${slot.label} · Day ${slot.day} · Cash <b class="mono">${fmtMoney(slot.cash)}</b> · ${dt}</div>
           </div>
           <div style="display:flex;gap:6px;">
@@ -3268,7 +3278,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
           <button class="btn btn-xs" data-action="close-modal">✕</button>
         </div>
         <div class="modal-body">
-          <p style="font-size:13px;">This permanently resets <b>${s.companyName}</b> in the current save slot back to Day 1. Other save slots stay untouched.</p>
+          <p style="font-size:13px;">This permanently resets <b>${esc(s.companyName)}</b> in the current save slot back to Day 1. Other save slots stay untouched.</p>
         </div>
         <div class="modal-footer">
           <button class="btn" data-action="open-saves-modal">Cancel</button>
@@ -3533,20 +3543,20 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
             }).join('');
             const logRows = aiC.decisionLog.slice(0, 8).map((l) => `
               <div style="font-size:11px;padding:4px 6px;border-left:3px solid ${l.ok ? 'var(--simco-green)' : 'var(--danger-bg)'};background:var(--card-bg);margin-bottom:4px;">
-                <div style="display:flex;justify-content:space-between;"><b>${l.action}</b><span class="mono muted">${l.brain} · D${l.day} ${String(l.hour).padStart(2, '0')}h</span></div>
-                <div class="muted">${l.rationale}</div>
+                <div style="display:flex;justify-content:space-between;"><b>${esc(l.action)}</b><span class="mono muted">${esc(l.brain)} · D${l.day} ${String(l.hour).padStart(2, '0')}h</span></div>
+                <div class="muted">${esc(l.rationale)}</div>
               </div>
             `).join('');
             return `
               <div class="wiki-section" style="margin:0;">
                 <div class="wiki-section-title" style="flex-wrap:wrap;gap:6px;">
-                  <span>AI Executive Intelligence <span class="tag ${aiC.lastStatus === 'thinking' ? 'warn' : aiC.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC.lastStatus === 'error' && aiC.lastError ? ` title="${aiC.lastError.replace(/"/g, '&quot;')}"` : ''}>${aiC.lastStatus === 'thinking' ? 'Thinking...' : aiC.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
+                  <span>AI Executive Intelligence <span class="tag ${aiC.lastStatus === 'thinking' ? 'warn' : aiC.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC.lastStatus === 'error' && aiC.lastError ? ` title="${esc(aiC.lastError)}"` : ''}>${aiC.lastStatus === 'thinking' ? 'Thinking...' : aiC.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <span class="tiny mono">Trust: <b>${aiC.memory.playerTrust}</b> · AI CV: <b>${fmtMoney(getAiCompanyValue(s, aiC))}</b></span>
                     <button class="btn btn-xs btn-primary" data-action="test-ai-plan" data-partner="${p.id}">Run AI Plan Now (Test)</button>
                   </div>
                 </div>
-                <div class="tiny" style="margin-bottom:6px;"><b>Current Goal:</b> ${aiC.memory.currentGoal}</div>
+                <div class="tiny" style="margin-bottom:6px;"><b>Current Goal:</b> ${esc(aiC.memory.currentGoal)}</div>
                 ${execRows ? `<div style="margin-bottom:8px;">${execRows}</div>` : ''}
                 <button class="btn btn-xs" data-action="toggle-ai-log" style="margin-bottom:6px;">${draft.showAiLogInProfile ? 'Hide' : 'Show'} AI Decision Log (${aiC.decisionLog.length})</button>
                 ${draft.showAiLogInProfile ? (logRows || '<div class="tiny muted">No AI decisions logged yet.</div>') : ''}
@@ -3577,7 +3587,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
         <div class="modal-body">
           <div class="field">
             <label>Custom Facility Name</label>
-            <input type="text" maxlength="28" value="${draft.renameValue.replace(/"/g, '&quot;')}" data-draft="renameValue" />
+            <input type="text" maxlength="28" value="${esc(draft.renameValue)}" data-draft="renameValue" />
           </div>
         </div>
         <div class="modal-footer">
@@ -3602,7 +3612,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
         const targetLabel = isEmpty ? 'Empty Slot' : `${p.customName || tDef.name} (Lv.${p.level})`;
         return `
           <button class="btn" data-action="confirm-move" data-from="${m.plotIndex}" data-to="${i}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:10px 12px;text-align:left;">
-            <span><strong>Slot #${i + 1}</strong> · ${targetLabel}</span>
+            <span><strong>Slot #${i + 1}</strong> · ${esc(targetLabel)}</span>
             <span class="tag ${isEmpty ? 'good' : 'warn'}" style="font-size:10px;">${isEmpty ? 'MOVE HERE' : 'SWAP'}</span>
           </button>
         `;
@@ -3612,7 +3622,7 @@ export function renderModal(el: HTMLElement, s: GameState, draft: UiDraft): void
     el.innerHTML = `
       <div class="modal-dialog" role="dialog" aria-modal="true">
         <div class="modal-header">
-          <strong>Move ${srcLabel} (Slot #${m.plotIndex + 1})</strong>
+          <strong>Move ${esc(srcLabel)} (Slot #${m.plotIndex + 1})</strong>
           <button class="btn btn-xs" data-action="close-modal">✕</button>
         </div>
         <div class="modal-body">
@@ -3768,7 +3778,10 @@ function computeNonMapWorkspaceKey(s: GameState, draft: UiDraft): string {
       return `set:${JSON.stringify(s.settings ?? {})}:${s.theme}`;
     case 'ai_lab': {
       const l = draft.aiLab;
-      return `ailab:${l.status?.configured ? 1 : 0}:${l.status?.keyMask ?? ''}:${l.lastSmokeTest?.ok ?? 'n'}:${l.mode}:${l.dmRouteMode}:${l.dmMessage}:${l.condition}:${l.partnerId}:${l.plannerModel}:${l.thinkingLevel}:${l.economyOverride}:${l.dryRun ? 1 : 0}:${l.includeTools ? 1 : 0}:${l.preferFallback ? 1 : 0}:${l.promptDirty ? 1 : 0}:${l.promptViewMode}:${l.running ? 1 : 0}:${l.statusMessage}:${l.selectedRunId ?? ''}:${l.runs.length}:${l.dmTranscript.length}:${l.showAllToolsTable ? 1 : 0}:${l.showToolsJson ? 1 : 0}:${l.showRawJson ? 1 : 0}`;
+      const coDecSig = Object.values(s.aiCompanies ?? {})
+        .map((c) => `${c.id}:${c.decisionLog?.length ?? 0}:${c.decisionLog?.[0]?.timestampMs ?? 0}`)
+        .join(',');
+      return `${mob}:ailab:${l.status?.configured ? 1 : 0}:${l.status?.keyMask ?? ''}:${l.lastSmokeTest?.ok ?? 'n'}:${l.mode}:${l.dmRouteMode}:${l.dmMessage}:${l.condition}:${l.partnerId}:${l.plannerModel}:${l.fallbackModel}:${l.thinkingLevel}:${l.economyOverride}:${l.dryRun ? 1 : 0}:${l.includeTools ? 1 : 0}:${l.preferFallback ? 1 : 0}:${l.promptDirty ? 1 : 0}:${l.promptViewMode}:${l.running ? 1 : 0}:${l.statusMessage}:${l.selectedRunId ?? ''}:${l.runs.length}:${l.selectedBatchTraceId ?? ''}:${l.batchTraces.length}:${l.batchTraces[0]?.id ?? ''}:${l.dmTranscript.length}:${l.showAllToolsTable ? 1 : 0}:${l.showToolsJson ? 1 : 0}:${l.showRawJson ? 1 : 0}:${s.aiSettings?.callsToday ?? 0}:${coDecSig}`;
     }
     case 'exchange_lab': {
       const ex = draft.exchangeLab;
@@ -3881,15 +3894,15 @@ export function buildCompetitorViewState(s: GameState, partnerId: string, select
     companyTags: p.tags ?? [],
     cash: aiC?.cash ?? Math.round((p.cv ?? 120_000) * 0.22),
     playerLevel: aiC?.playerLevel ?? Math.max(3, Math.round((p.cv ?? 120_000) / 80_000)),
-    plots: basePlots.slice(0, 12),
-    selectedPlot: Math.max(0, Math.min(11, selectedPlot)),
+    plots: basePlots,
+    selectedPlot: Math.max(0, Math.min(Math.max(0, basePlots.length - 1), selectedPlot)),
     inventory: aiC?.inventory ?? [],
     executives: aiC?.executives ?? { COO: null, CFO: null, CMO: null, CTO: null },
   };
 }
 
 function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PARTNERS)[number]): string {
-  const plotIdx = Math.max(0, Math.min(11, view.selectedPlot));
+  const plotIdx = Math.max(0, Math.min(Math.max(0, view.plots.length - 1), view.selectedPlot));
   const plot = view.plots[plotIdx];
   if (!plot || !plot.buildingType) {
     return `
@@ -3969,7 +3982,7 @@ function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PAR
         <div class="item-cell">
           <img src="${getBuildingArtworkUrl(plot.buildingType, tier)}" alt="${def?.name ?? plot.buildingType}" style="width:48px;height:48px;object-fit:contain;border-radius:6px;background:var(--well-bg);padding:2px;" loading="lazy" decoding="async" />
           <div>
-            <div class="panel-title">${plot.customName || def?.name || plot.buildingType} <span class="status-pill ${statusPill}" style="vertical-align:middle;">${statusPill}</span></div>
+            <div class="panel-title">${esc(plot.customName || def?.name || plot.buildingType)} <span class="status-pill ${statusPill}" style="vertical-align:middle;">${statusPill}</span></div>
             <div class="panel-sub">Plot #${plotIdx + 1} · Level <b class="mono">${plot.level}</b> (${roman[tier - 1]})</div>
           </div>
         </div>
@@ -4051,6 +4064,9 @@ function renderCompetitorInspector(s: GameState, view: GameState, p: (typeof PAR
 }
 
 function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): void {
+  const mob = isMobileMode(s);
+  el.classList.remove('mob-non-map', 'mob-shell-locked');
+  el.classList.toggle('mob-mirror-view', mob);
   const pid = draft.viewingCompanyId!;
   const p = PARTNERS.find((x) => x.id === pid) ?? PARTNERS[0];
   const aiC = s.aiCompanies?.[p.id];
@@ -4069,7 +4085,7 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <strong style="font-size:16px;">${p.name}</strong>
             <span class="tag good">${p.rating ?? 'A'}</span>
-            <span class="tag ${aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${aiC.lastError.replace(/"/g, '&quot;')}"` : ''}>${aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span>
+            <span class="tag ${aiC?.lastStatus === 'thinking' ? 'warn' : aiC?.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC?.lastStatus === 'error' && aiC.lastError ? ` title="${esc(aiC.lastError)}"` : ''}>${aiC?.lastStatus === 'thinking' ? 'Thinking...' : aiC?.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span>
             <span class="tag">Viewing Rival Campus</span>
           </div>
           <div class="panel-sub">${p.specialty} · CV <b class="mono">${fmtMoney(cv)}</b> · ${builtPlots.length} Buildings (${totalLevels} total levels)</div>
@@ -4087,7 +4103,7 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
   `;
 
   if (tab === 'map') {
-    const plotIdx = Math.max(0, Math.min(11, draft.viewingCompanyPlot));
+    const plotIdx = Math.max(0, Math.min(Math.max(0, view.plots.length - 1), draft.viewingCompanyPlot));
     const mapKey = `cv:map:${p.id}:${plotIdx}:${builtPlots.map((b) => `${b.index}:${b.buildingType}:${b.level}:${b.production?.recipeId ?? ''}:${b.retail?.itemId ?? ''}`).join(',')}`;
     if (mapKey === lastWorkspaceKey && el.querySelector('#campus-canvas')) {
       const insp = el.querySelector('.inspector-panel');
@@ -4107,11 +4123,11 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
           <div class="campus-stage">
             <canvas id="campus-canvas"></canvas>
             <div class="campus-hud">
-              <div class="hud-chip">${p.name} — 12-Plot Campus (Read-Only)</div>
+              <div class="hud-chip">${p.name} — ${view.plots.length}-Plot Campus (Read-Only)</div>
               <div class="hud-controls">
-                <button class="btn btn-xs" data-action="zoom-in" title="Zoom in">+</button>
-                <button class="btn btn-xs" data-action="zoom-out" title="Zoom out">−</button>
-                <button class="btn btn-xs" data-action="zoom-reset" title="Reset view">⌂</button>
+                <button class="btn btn-xs" data-action="campus-zoom-in" title="Zoom in">+</button>
+                <button class="btn btn-xs" data-action="campus-zoom-out" title="Zoom out">−</button>
+                <button class="btn btn-xs" data-action="campus-zoom-reset" title="Reset view">⌂</button>
               </div>
             </div>
           </div>
@@ -4231,8 +4247,8 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
     .map(
       (l) => `
       <div style="font-size:11px;padding:6px 8px;border-left:3px solid ${l.ok ? 'var(--simco-green)' : 'var(--danger-bg)'};background:var(--card-bg);margin-bottom:5px;border-radius:3px;">
-        <div style="display:flex;justify-content:space-between;"><b>${l.action}</b><span class="mono muted">${l.brain} · D${l.day} ${String(l.hour).padStart(2, '0')}h</span></div>
-        <div class="muted">${l.rationale}</div>
+        <div style="display:flex;justify-content:space-between;"><b>${esc(l.action)}</b><span class="mono muted">${esc(l.brain)} · D${l.day} ${String(l.hour).padStart(2, '0')}h</span></div>
+        <div class="muted">${esc(l.rationale)}</div>
       </div>`
     )
     .join('');
@@ -4251,14 +4267,14 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
         aiC
           ? `<div class="wiki-section" style="margin-top:12px;">
               <div class="wiki-section-title" style="flex-wrap:wrap;gap:6px;">
-                <span>AI Executive Intelligence <span class="tag ${aiC.lastStatus === 'thinking' ? 'warn' : aiC.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC.lastStatus === 'error' && aiC.lastError ? ` title="${aiC.lastError.replace(/"/g, '&quot;')}"` : ''}>${aiC.lastStatus === 'thinking' ? 'Thinking...' : aiC.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
+                <span>AI Executive Intelligence <span class="tag ${aiC.lastStatus === 'thinking' ? 'warn' : aiC.lastStatus === 'error' ? 'bad' : isLive ? 'good' : ''}"${aiC.lastStatus === 'error' && aiC.lastError ? ` title="${esc(aiC.lastError)}"` : ''}>${aiC.lastStatus === 'thinking' ? 'Thinking...' : aiC.lastStatus === 'error' ? 'AI Error' : isLive ? 'AI Live' : 'Heuristic'}</span></span>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <span class="tiny mono">Trust: <b>${aiC.memory.playerTrust}</b> · AI CV: <b>${fmtMoney(cv)}</b></span>
                   <button class="btn btn-xs btn-primary" data-action="test-ai-plan" data-partner="${p.id}">Run AI Plan Now (Test)</button>
                 </div>
               </div>
-              <div class="tiny" style="margin-bottom:6px;"><b>Current Goal:</b> ${aiC.memory.currentGoal}</div>
-              <div class="tiny muted" style="margin-bottom:8px;"><b>Notes:</b> ${aiC.memory.notesToSelf}</div>
+              <div class="tiny" style="margin-bottom:6px;"><b>Current Goal:</b> ${esc(aiC.memory.currentGoal)}</div>
+              <div class="tiny muted" style="margin-bottom:8px;"><b>Notes:</b> ${esc(aiC.memory.notesToSelf)}</div>
               <button class="btn btn-xs" data-action="toggle-ai-log" style="margin-bottom:6px;">${draft.showAiLogInProfile ? 'Hide' : 'Show'} AI Decision Log (${aiC.decisionLog.length})</button>
               ${draft.showAiLogInProfile ? (logRows || '<div class="tiny muted">No AI decisions logged yet.</div>') : ''}
             </div>`
@@ -4268,6 +4284,18 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
   `;
 }
 
+const MOB_SHELL_LOCKED_TABS = new Set<TabId>([
+  'warehouse',
+  'market',
+  'hq',
+  'executives',
+  'auctions',
+  'encyclopedia',
+  'ai_lab',
+  'chat',
+  'exchange_lab',
+]);
+
 export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): void {
   if (draft.viewingCompanyId) {
     renderCompetitorMirrorWorkspace(el, s, draft);
@@ -4275,7 +4303,9 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
   }
 
   const mob = isMobileMode(s);
+  el.classList.remove('mob-mirror-view');
   el.classList.toggle('mob-non-map', mob && s.selectedTab !== 'map');
+  el.classList.toggle('mob-shell-locked', mob && MOB_SHELL_LOCKED_TABS.has(s.selectedTab));
 
   if (s.selectedTab === 'map') {
     if (mob) {
@@ -4396,7 +4426,7 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       el.innerHTML = renderSettingsTab(s);
       break;
     case 'ai_lab':
-      el.innerHTML = renderAiLabTab(s, draft.aiLab);
+      el.innerHTML = mob ? renderMobileAiLabTabHtml(s, draft.aiLab) : renderAiLabTab(s, draft.aiLab);
       break;
     case 'exchange_lab':
       el.innerHTML = renderExchangeLabTab(s, draft.exchangeLab);

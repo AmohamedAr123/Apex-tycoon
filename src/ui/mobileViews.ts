@@ -38,6 +38,8 @@ import {
   isInventoryLocked,
 } from '../sim/engine';
 import type { B2BContract, BuildingAuction, GameState, HqSubTab, ResourceCategory, ResourceId, TransactionEntry } from '../types';
+import type { AiCompanyState, AiDecisionLogEntry } from '../ai/types';
+import { renderAiLoadingCardHtml, renderBatchRunTracesHtml, type AiLabState } from './aiLab';
 import type { UiDraft } from './render';
 import { uiIconImg } from '../icons';
 import { paPortraitSvg } from './mobile';
@@ -2069,3 +2071,165 @@ export function renderMobileExecutivesTabHtml(s: GameState): string {
     </div>
   `;
 }
+
+// ================================================================
+// MOBILE AI LAB (Batched 10-Company × 3-Pass Inspector + Decisions)
+// ================================================================
+
+export function renderMobileAiLabTabHtml(s: GameState, lab: AiLabState): string {
+  const st = lab.status;
+  const activeModel = lab.preferFallback ? lab.fallbackModel : lab.plannerModel;
+  const enabledCount = Object.values(s.aiCompanies ?? {}).filter((c) => c.enabled).length;
+  const latestBatch = lab.batchTraces[0];
+
+  const statusTag = st
+    ? st.configured
+      ? `<span class="tag good" style="font-size:10px;">API READY</span>`
+      : `<span class="tag bad" style="font-size:10px;">NOT CONFIGURED</span>`
+    : `<span class="tag warn" style="font-size:10px;">CHECKING...</span>`;
+
+  interface MobileDecisionRow {
+    company: AiCompanyState;
+    entry: AiDecisionLogEntry;
+  }
+
+  const allDecisions: MobileDecisionRow[] = [];
+  for (const co of Object.values(s.aiCompanies ?? {})) {
+    for (const entry of co.decisionLog ?? []) {
+      allDecisions.push({ company: co, entry });
+    }
+  }
+  allDecisions.sort((a, b) => (b.entry.timestampMs ?? 0) - (a.entry.timestampMs ?? 0));
+  const recent10 = allDecisions.slice(0, 10);
+
+  const recentDecisionsHtml =
+    recent10.length > 0
+      ? recent10
+          .map(({ company, entry }, idx) => {
+            const insight = company.lastInsight;
+            const plan = company.memory.strategicPlan;
+            const matchesLatestInsight =
+              insight &&
+              insight.event === entry.event &&
+              Math.abs((insight.timestampMs ?? 0) - (entry.timestampMs ?? 0)) < 180_000;
+            const reasoning = matchesLatestInsight
+              ? insight?.reasoningSummary
+              : plan?.reasoningSummary;
+            const options = matchesLatestInsight
+              ? insight?.optionsConsidered
+              : plan?.optionsConsidered;
+            const timeLabel = entry.timestampMs
+              ? new Date(entry.timestampMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              : '—';
+            return `<details ${idx === 0 ? 'open' : ''} class="mob-ailab-dec-item">
+              <summary class="mob-ailab-dec-sum">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-weight:700;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(company.name)} · <span class="mono">${esc(entry.action)}</span></div>
+                  <div class="tiny muted">${esc(entry.event)} · ${esc(entry.brain)} · ${esc(timeLabel)}</div>
+                </div>
+                <span class="tag ${entry.ok ? 'good' : 'bad'}" style="font-size:10px;flex-shrink:0;">${entry.ok ? 'OK' : 'ERR'}</span>
+              </summary>
+              <div class="mob-ailab-dec-body">
+                ${entry.rationale ? `<div style="font-size:12px;line-height:1.45;word-break:break-word;"><strong>Outcome:</strong> ${esc(entry.rationale)}</div>` : ''}
+                ${reasoning ? `<div style="font-size:12px;line-height:1.45;word-break:break-word;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);"><strong>Reasoning:</strong> ${esc(reasoning)}</div>` : ''}
+                ${
+                  options && options.length > 0
+                    ? `<div style="margin-top:4px;font-size:11.5px;">
+                        <strong>Options Considered:</strong>
+                        <ul style="margin:3px 0 0 16px;padding:0;">
+                          ${options.map((opt) => `<li style="word-break:break-word;">${esc(opt)}</li>`).join('')}
+                        </ul>
+                      </div>`
+                    : ''
+                }
+              </div>
+            </details>`;
+          })
+          .join('')
+      : `<div class="tiny muted" style="padding:10px;border:1px dashed var(--border);border-radius:6px;text-align:center;">No single-company or DM decisions logged yet.</div>`;
+
+  return `
+    <div class="mob-page-shell">
+      <div class="mob-page-body">
+        <div class="mob-sheet-scroll mob-ailab-stack">
+          <div class="mob-ailab-card">
+            <div class="mob-ailab-sec-head">
+              <div>
+                <div class="mob-ailab-title">AI Experiential Lab</div>
+                <div class="tiny muted">10-Company × 3-Pass Batch &amp; Live Decisions</div>
+              </div>
+              ${statusTag}
+            </div>
+
+            <div class="mob-ailab-badges">
+              <span class="tag info" style="font-size:10.5px;">Model: ${esc(activeModel)}</span>
+              <span class="tag" style="font-size:10.5px;">Fallback: ${esc(lab.fallbackModel)}</span>
+              <span class="tag" style="font-size:10.5px;">Thinking: ${esc(lab.thinkingLevel)}</span>
+              <span class="tag" style="font-size:10.5px;">Rivals: ${enabledCount}/10</span>
+              <span class="tag" style="font-size:10.5px;">Today: ${s.aiSettings?.callsToday ?? 0} req</span>
+            </div>
+
+            ${
+              latestBatch
+                ? `<div class="mob-ailab-stats">
+                    <div><span>Batches</span><strong>${lab.batchTraces.length}</strong></div>
+                    <div><span>Last RPD</span><strong>${latestBatch.rpdUsed} used</strong></div>
+                    <div><span>Saved RPD</span><strong style="color:var(--soft-success-text);">+${latestBatch.savedRpdVsSingle}</strong></div>
+                  </div>`
+                : ''
+            }
+
+            <button
+              type="button"
+              class="btn btn-primary"
+              data-action="ai-lab-run-batch-10"
+              ${lab.running ? 'disabled' : ''}
+              style="width:100%;min-height:42px;font-weight:700;font-size:13.5px;"
+            >
+              ${lab.running ? '<span class="ai-btn-spinner"></span>Running 3-Pass Batch...' : 'Run 10-Company 3-Pass Batch'}
+            </button>
+
+            <div class="mob-ailab-subactions">
+              <label class="mob-ailab-check">
+                <input type="checkbox" data-ailab-check="dryRun" ${lab.dryRun ? 'checked' : ''} />
+                <span>Dry-Run</span>
+              </label>
+              <button type="button" class="btn btn-xs" data-action="ailab-smoke-test" ${lab.running ? 'disabled' : ''}>Smoke Test</button>
+              <button type="button" class="btn btn-xs" data-action="ailab-refresh-status">Refresh</button>
+            </div>
+
+            ${lab.statusMessage ? `<div class="mob-ailab-status">${esc(lab.statusMessage)}</div>` : ''}
+          </div>
+
+          ${
+            lab.running
+              ? renderAiLoadingCardHtml(
+                  'Running 10-Company 3-Pass Batch',
+                  lab.statusMessage || `Model: ${activeModel}`,
+                  ['Pass 1: Audit & Draft', 'Pass 2: Conflict & B2B Check', 'Pass 3: Scoped Tool Commits']
+                )
+              : ''
+          }
+
+          ${renderBatchRunTracesHtml(lab.batchTraces, {
+            compactMobile: true,
+            selectedRunId: lab.selectedBatchTraceId ?? undefined,
+          })}
+
+          <div class="mob-ailab-card">
+            <div class="mob-ailab-sec-head">
+              <div>
+                <div class="mob-ailab-title">Recent Single-Company / DM Decisions (${recent10.length})</div>
+                <div class="tiny muted">Latest 10 live company actions &amp; instant DM responses</div>
+              </div>
+            </div>
+            <div class="mob-ailab-dec-list">
+              ${recentDecisionsHtml}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+

@@ -142,7 +142,7 @@ import type {
   ResourceId,
   TabId,
 } from './types';
-import { BUILDINGS, RESOURCES, itemSupportsQuality, sanitizeItemQuality } from './data/catalog';
+import { BUILDINGS, MAX_BUILDING_PLOTS, RESOURCES, itemSupportsQuality, sanitizeItemQuality } from './data/catalog';
 import { openItemPickerForButton } from './ui/itemPicker';
 import {
   buildCompetitorViewState,
@@ -164,6 +164,7 @@ import {
   createAiLabState,
   hydrateAiLabState,
   refreshAiLabStatus,
+  runAiLabBatch10,
   runAiLabExperiment,
   runAiLabQuickDm,
   runAiLabRouteTestOnly,
@@ -512,6 +513,16 @@ document.addEventListener('click', (e) => {
       applyTheme();
       playSfx('click');
       persistActiveSave();
+      break;
+    }
+    case 'set-theme': {
+      const nextTheme = target.dataset.theme === 'dark' ? 'dark' : target.dataset.theme === 'light' ? 'light' : null;
+      if (nextTheme) {
+        state.theme = nextTheme;
+        applyTheme();
+        playSfx('click');
+        persistActiveSave();
+      }
       break;
     }
     case 'toggle-dev-mode': {
@@ -1805,6 +1816,26 @@ document.addEventListener('click', (e) => {
       playSfx('click');
       break;
     }
+    case 'ai-lab-run-batch-10': {
+      void runAiLabBatch10(
+        state,
+        draft.aiLab,
+        () => {
+          uiDirty = true;
+          renderAll(true);
+        },
+        (text, tone) => pushToast(text, tone)
+      ).then(() => {
+        persistActiveSave();
+      });
+      playSfx('click');
+      break;
+    }
+    case 'ailab-select-batch': {
+      draft.aiLab.selectedBatchTraceId = target.dataset.batchId ?? null;
+      playSfx('click');
+      break;
+    }
     case 'ailab-clear-history': {
       draft.aiLab.runs = [];
       draft.aiLab.selectedRunId = null;
@@ -3058,7 +3089,8 @@ document.addEventListener('click', (e) => {
         draft.drawerOpen = false;
         draft.viewingCompanyId = pid;
         draft.viewingCompanyTab = 'map';
-        draft.viewingCompanyPlot = Number.isFinite(plotIdx) ? Math.max(0, Math.min(11, Math.floor(plotIdx))) : 0;
+        const maxPlotIdx = Math.max(0, (state.aiCompanies?.[pid]?.plots.length ?? MAX_BUILDING_PLOTS) - 1);
+        draft.viewingCompanyPlot = Number.isFinite(plotIdx) ? Math.max(0, Math.min(maxPlotIdx, Math.floor(plotIdx))) : 0;
         playSfx('click');
       }
       break;

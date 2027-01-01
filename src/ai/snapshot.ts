@@ -3,6 +3,7 @@ import {
   BASE_ROBOT_COST,
   BUILDINGS,
   ECONOMY_PHASE_META,
+  EXCHANGE_MARKET_FEE_RATE,
   MATERIALS_PER_COST_UNIT,
   NON_EXCHANGEABLE_ITEMS,
   PARTNERS,
@@ -22,6 +23,7 @@ import {
   getSpotPrice,
   getTransportCost,
 } from '../sim/engine';
+import { getLiveExchangeState, hasLiveExchangeState } from '../sim/liveExchange';
 import type { GameState, ResourceId } from '../types';
 import {
   buildBuildingTypeDossier,
@@ -325,7 +327,7 @@ function evaluateContract(
   const trNeed = companyIsSelling ? getTransportCost(itemId, qty, true) : 0;
   const contractTrPerUnit = qty > 0 ? (getTransportCost(itemId, qty, true) * trSpot) / qty : 0;
   const exchTrPerUnit = qty > 0 ? (getTransportCost(itemId, qty, false) * trSpot) / qty : 0;
-  const exchangeNet = round2(Math.max(0, spotAtQ * 0.97 - exchTrPerUnit));
+  const exchangeNet = round2(Math.max(0, spotAtQ * (1 - EXCHANGE_MARKET_FEE_RATE) - exchTrPerUnit));
   const vsSpotPct = round2(((unitPrice - spotAtQ) / Math.max(0.01, spotAtQ)) * 100);
 
   const cashRequired = companyIsSelling ? 0 : round2(qty * unitPrice);
@@ -422,7 +424,7 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
 
   // Group owned plots by unique buildingType (ZERO repetition across plots of the same type!)
   const ownedPlotsByType = new Map<string, number[]>();
-  for (const p of company.plots.slice(0, 12)) {
+  for (const p of company.plots) {
     if (!p.buildingType || !BUILDINGS[p.buildingType]) continue;
     const list = ownedPlotsByType.get(p.buildingType) ?? [];
     list.push(p.index);
@@ -526,7 +528,7 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
   let totalProjectedSellRev8h = 0;
   let totalProjectedSellProfit8h = 0;
 
-  for (const p of company.plots.slice(0, 12)) {
+  for (const p of company.plots) {
     if (!p.buildingType || !BUILDINGS[p.buildingType]) {
       emptyPlotIndices.push(p.index);
       plots.push({
@@ -614,7 +616,7 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
           const outSpot = getSpotPrice(s, ord.outputId, ord.quality);
           const outNonExch = NON_EXCHANGEABLE_ITEMS.has(ord.outputId);
           const trPerUnit = outNonExch ? 0 : (getTransportCost(ord.outputId, qty, false) * trSpot) / Math.max(1, qty);
-          const estRev = round2(Math.max(0, outSpot * (outNonExch ? 1 : 0.97) - trPerUnit) * qty);
+          const estRev = round2(Math.max(0, outSpot * (outNonExch ? 1 : 1 - EXCHANGE_MARKET_FEE_RATE) - trPerUnit) * qty);
           const estCost = round2((ord.unitCostEstimate ?? 0) * qty);
           const estProf = round2(estRev - estCost);
           job.estExchangeNetRev = estRev;
@@ -797,7 +799,7 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
             const trPerUnit = outNonExch
               ? 0
               : (getTransportCost(r.outputId, qty, false) * trSpot) / Math.max(1, qty);
-            const netPerUnit = outNonExch ? outSpotQ0 : Math.max(0, outSpotQ0 * 0.97 - trPerUnit);
+            const netPerUnit = outNonExch ? outSpotQ0 : Math.max(0, outSpotQ0 * (1 - EXCHANGE_MARKET_FEE_RATE) - trPerUnit);
             const estExchangeNetRev = round2(netPerUnit * qty);
             const estProfitIfSold = round2(estExchangeNetRev - totalProductionCost);
             quote.estExchangeNetRev = estExchangeNetRev;
@@ -894,7 +896,7 @@ export function buildCompactAiSnapshot(s: GameState, company: AiCompanyState): C
     const exchTr = getTransportCost(itemId, 10, false) / 10;
     const exchangeSellerNet = NON_EXCHANGEABLE_ITEMS.has(itemId)
       ? spotPrice
-      : round2(Math.max(0, spotPrice * 0.97 - exchTr * trSpot));
+      : round2(Math.max(0, spotPrice * (1 - EXCHANGE_MARKET_FEE_RATE) - exchTr * trSpot));
     const mod = s.activeModifiers.find((m) => m.itemId === itemId);
     const opp: CompactAiSnapshot['marketOpportunities'][number] = {
       itemId,
@@ -1391,7 +1393,7 @@ export function buildUnifiedCompactSnapshot(
     }
     return row;
   };
-  for (const p of company.plots.slice(0, 12)) {
+  for (const p of company.plots) {
     if (!p.buildingType || p.construction || p.retail) continue;
     const def = BUILDINGS[p.buildingType];
     if (!def || def.recipes.length === 0) continue;
@@ -1405,7 +1407,7 @@ export function buildUnifiedCompactSnapshot(
       const inpCost = r.inputs.reduce((sum, inp) => sum + inp.qty * getSpotPrice(s, inp.itemId, 0), 0);
       const outSpot = getSpotPrice(s, r.outputId, 0);
       const trUnit = NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 0 : (getTransportCost(r.outputId, r.outputQty, false) * trSpot) / Math.max(1, r.outputQty);
-      const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 0.97) - trUnit) * r.outputQty;
+      const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 1 - EXCHANGE_MARKET_FEE_RATE) - trUnit) * r.outputQty;
       const profHr = (netRev - inpCost - wageHr * hrs) / hrs;
       if (profHr > bestProfHr) {
         bestProfHr = profHr;
@@ -1454,7 +1456,7 @@ export function buildUnifiedCompactSnapshot(
 
   // Building Upgrade & Robot ROI Matrix (matches upgrade_building & install_robots costs in tools.ts)
   const upgCandidates: Array<{ paybackSort: number; row: unknown[] }> = [];
-  for (const p of company.plots.slice(0, 12)) {
+  for (const p of company.plots) {
     if (!p.buildingType || !BUILDINGS[p.buildingType]) continue;
     const def = BUILDINGS[p.buildingType];
     const lv = Math.max(1, p.level);
@@ -1479,7 +1481,7 @@ export function buildUnifiedCompactSnapshot(
         const trUnit = NON_EXCHANGEABLE_ITEMS.has(r.outputId)
           ? 0
           : (getTransportCost(r.outputId, r.outputQty, false) * trSpot) / Math.max(1, r.outputQty);
-        const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 0.97) - trUnit) * r.outputQty;
+        const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 1 - EXCHANGE_MARKET_FEE_RATE) - trUnit) * r.outputQty;
         const profHr = (netRev - inpCost - wageHr * recHrs) / recHrs;
         if (profHr > bestProfHr) bestProfHr = profHr;
       }
@@ -1552,7 +1554,7 @@ export function buildUnifiedCompactSnapshot(
           const trUnit = NON_EXCHANGEABLE_ITEMS.has(r.outputId)
             ? 0
             : (getTransportCost(r.outputId, r.outputQty, false) * trSpot) / Math.max(1, r.outputQty);
-          const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 0.97) - trUnit) * r.outputQty;
+          const netRev = Math.max(0, outSpot * (NON_EXCHANGEABLE_ITEMS.has(r.outputId) ? 1 : 1 - EXCHANGE_MARKET_FEE_RATE) - trUnit) * r.outputQty;
           const profHr = (netRev - inpCost - wageHrLv1 * recHrs) / recHrs;
           if (profHr > maxP) maxP = profHr;
         }
@@ -1586,6 +1588,45 @@ export function buildUnifiedCompactSnapshot(
   const px: Record<string, number> = {};
   for (const [k, v] of Object.entries(full.prices)) px[k] = round2(v);
 
+  // Compact live exchange depth tuples for company-relevant items: [itemId, quality, openAskQty, waitingDemandQty, vol24h]
+  const mkt: Array<[string, number, number, number, number]> = [];
+  if (hasLiveExchangeState(s)) {
+    const lex = getLiveExchangeState(s);
+    const relevantItemQs = new Map<string, Set<number>>();
+    const addRelQ = (itemId: string, q: number) => {
+      if (!RESOURCES[itemId] || NON_EXCHANGEABLE_ITEMS.has(itemId)) return;
+      if (!relevantItemQs.has(itemId)) relevantItemQs.set(itemId, new Set([0]));
+      relevantItemQs.get(itemId)!.add(Math.max(0, Math.min(12, Math.floor(q))));
+    };
+    for (const id of company.preferredItems) addRelQ(id, company.qualityUnlocks[id] ?? 0);
+    for (const l of full.inventory) addRelQ(l.item, l.q);
+    for (const d of Object.values(full.buildingCatalog)) {
+      for (const r of d.recipes) {
+        addRelQ(r.outputId, company.qualityUnlocks[r.outputId] ?? 0);
+        for (const inp of r.inputs) addRelQ(inp.itemId, 0);
+      }
+      if (d.sellsItems) {
+        for (const sid of d.sellsItems) addRelQ(sid, 0);
+      }
+    }
+    for (const p of full.plots) {
+      if (p.activeOutput) addRelQ(p.activeOutput, p.activeQuality ?? 0);
+      if (p.retailItem) addRelQ(p.retailItem, p.retailQuality ?? 0);
+    }
+    for (const [itemId, qs] of relevantItemQs.entries()) {
+      for (const q of Array.from(qs).sort((a, b) => a - b)) {
+        const book = lex.books[`${itemId}:Q${q}`];
+        if (!book) continue;
+        const openAskQty = Math.round(book.asks.reduce((sum, a) => sum + (a.qty > 0 ? a.qty : 0), 0));
+        const waitingDemandQty = Math.round(book.waitingDemand.reduce((sum, w) => sum + (w.qty > 0 ? w.qty : 0), 0));
+        const vol24h = Math.round(book.vol24h ?? 0);
+        if (openAskQty > 0 || waitingDemandQty > 0 || vol24h > 0 || q === 0) {
+          mkt.push([itemId, q, openAskQty, waitingDemandQty, vol24h]);
+        }
+      }
+    }
+  }
+
   const plan = full.strategicContext.strategicPlan;
   return {
     id: full.company.id,
@@ -1602,7 +1643,12 @@ export function buildUnifiedCompactSnapshot(
     tr: Math.floor(full.company.transportOwned),
     ao,
     maxQ: full.company.maxQueueHours,
-    phase: { id: s.economyPhase, spd: phaseMeta.prodMult, nextInHrs: getHoursUntilNextPhaseShift(s) },
+    phase: {
+      id: s.economyPhase,
+      spd: phaseMeta.prodMult,
+      retailMult: phaseMeta.retailMult ?? 1,
+      nextInHrs: getHoursUntilNextPhaseShift(s),
+    },
     phaseMult: phaseMeta.prodMult,
     ev,
     ...(so ? { standingOrders: so } : {}),
@@ -1628,6 +1674,7 @@ export function buildUnifiedCompactSnapshot(
     lib: full.buildingLibraryAvailable.buildingTypes.map((b) => b.id),
     cat,
     px,
+    mkt,
     mod: full.global.relevantModifiers.map((m) => [m.itemId, m.speedPct]),
     opp: full.marketOpportunities.slice(0, 6).map((o) => [o.itemId, o.quality, round2(o.spotPrice), round2(o.exchangeSellerNet)]),
     peers: full.ecosystemPeers.map((p) => [p.id, p.name, p.isPlayer ? 1 : 0, p.trust, p.dealsCompleted]),
@@ -1642,6 +1689,98 @@ export function buildUnifiedCompactSnapshot(
       fail: full.strategicContext.recentFailures,
       qU: full.strategicContext.qualityUnlocks,
     },
+  };
+}
+
+export interface BatchedPlanningSnapshot {
+  shared: {
+    d: number;
+    h: number;
+    sea: GameState['activeSeason'];
+    phase: {
+      id: GameState['economyPhase'];
+      spd: number;
+      retailMult: number;
+      nextInHrs: number;
+    };
+    ev: Array<[string, string, number]>;
+    px: Record<string, number>;
+    mkt: Array<[string, number, number, number, number]>;
+    rules: {
+      feeRate: number;
+      b2bFeeRate: number;
+      b2bTransportMult: number;
+      maxBlockHrs: number;
+    };
+  };
+  companies: Array<Record<string, unknown>>;
+}
+
+const SHARED_BATCH_OMIT_KEYS = new Set(['d', 'h', 'sea', 'phase', 'phaseMult', 'ev', 'px', 'mkt']);
+
+/**
+ * Shared-once snapshot builder for up to 10 AI companies in a single batched strategic review.
+ * Emits global clock, economy phase, events, merged prices & live exchange depth once in `shared`,
+ * and keeps each company's isolated planning slice keyed by `id`.
+ */
+export function buildBatchedPlanningSnapshot(
+  s: GameState,
+  companies: AiCompanyState[]
+): BatchedPlanningSnapshot {
+  const batch = companies.filter(Boolean).slice(0, 10);
+  const phaseMeta = ECONOMY_PHASE_META[s.economyPhase];
+  const mergedPx: Record<string, number> = {};
+  const mergedMktMap = new Map<string, [string, number, number, number, number]>();
+  const isolatedCompanies: Array<Record<string, unknown>> = [];
+
+  for (const co of batch) {
+    const snap = buildUnifiedCompactSnapshot(s, co);
+    const px = snap.px as Record<string, number> | undefined;
+    if (px && typeof px === 'object') {
+      for (const [k, v] of Object.entries(px)) {
+        if (typeof v === 'number') mergedPx[k] = v;
+      }
+    }
+    const mktRows = snap.mkt as Array<[string, number, number, number, number]> | undefined;
+    if (Array.isArray(mktRows)) {
+      for (const row of mktRows) {
+        if (!Array.isArray(row) || row.length < 5) continue;
+        const mKey = `${row[0]}:Q${row[1]}`;
+        if (!mergedMktMap.has(mKey)) {
+          mergedMktMap.set(mKey, row);
+        }
+      }
+    }
+    const isolated: Record<string, unknown> = { id: snap.id ?? co.id };
+    for (const [k, v] of Object.entries(snap)) {
+      if (SHARED_BATCH_OMIT_KEYS.has(k) || k === 'id') continue;
+      isolated[k] = v;
+    }
+    isolatedCompanies.push(isolated);
+  }
+
+  return {
+    shared: {
+      d: s.day,
+      h: Math.floor(s.hour),
+      sea: s.activeSeason,
+      phase: {
+        id: s.economyPhase,
+        spd: phaseMeta.prodMult,
+        retailMult: phaseMeta.retailMult ?? 1,
+        nextInHrs: getHoursUntilNextPhaseShift(s),
+      },
+      ev: buildActiveDisruptionTuples(s),
+      px: mergedPx,
+      mkt: Array.from(mergedMktMap.values()),
+      rules: {
+        feeRate: EXCHANGE_MARKET_FEE_RATE,
+        b2bFeeRate: 0,
+        b2bTransportMult: 0.5,
+        maxBlockHrs: 4,
+      },
+    },
+    companies: isolatedCompanies,
   };
 }
 

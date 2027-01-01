@@ -582,6 +582,16 @@
       flex-direction: column;
       gap: 12px;
     }
+    .workspace-pad {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 4px 2px calc(16px + env(safe-area-inset-bottom));
+      min-width: 0;
+    }
+    html[data-mobile-mode="true"] .workspace-pad {
+      padding: 2px 0 calc(20px + env(safe-area-inset-bottom));
+    }
 
     /* Panels & Cards */
     .panel {
@@ -3583,8 +3593,25 @@
       position: relative;
     }
     html[data-mobile-mode="true"] .workspace.mob-non-map {
-      padding: 10px;
+      padding: 10px 10px calc(16px + env(safe-area-inset-bottom));
       background: var(--app-bg);
+      overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+    }
+    html[data-mobile-mode="true"] .workspace.mob-non-map:not(.mob-shell-locked) > * {
+      flex-shrink: 0;
+    }
+    html[data-mobile-mode="true"] .workspace.mob-mirror-view {
+      padding: 10px 10px calc(20px + env(safe-area-inset-bottom));
+      background: var(--app-bg);
+      overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      gap: 10px;
+    }
+    html[data-mobile-mode="true"] .workspace.mob-mirror-view > * {
+      flex-shrink: 0;
     }
     html[data-mobile-mode="true"] .toast-stack {
       bottom: calc(var(--mob-bottom-h) + env(safe-area-inset-bottom) + 10px);
@@ -4438,7 +4465,7 @@
     }
 
     /* Mobile Page Shell + Bottom Sub-Nav Bar (Warehouse / Exchange / HQ) */
-    html[data-mobile-mode="true"] .workspace.mob-non-map {
+    html[data-mobile-mode="true"] .workspace.mob-non-map.mob-shell-locked {
       padding: 0 !important;
       overflow: hidden !important;
       display: flex !important;
@@ -7962,6 +7989,131 @@
       text-align: center;
       font-size: 12px;
       color: var(--text-2);
+    }
+
+    /* Mobile AI Lab */
+    .mob-ailab-stack {
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-width: 100%;
+      box-sizing: border-box;
+      overflow-x: hidden;
+    }
+    .mob-ailab-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+    .mob-ailab-sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mob-ailab-title {
+      font-family: var(--font-heading);
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-0);
+    }
+    .mob-ailab-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .mob-ailab-stats {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      padding: 7px 8px;
+      border-radius: 6px;
+      background: var(--well-bg);
+      border: 1px solid var(--border);
+      text-align: center;
+      font-size: 11px;
+    }
+    .mob-ailab-stats span {
+      display: block;
+      color: var(--text-2);
+      font-size: 10px;
+      text-transform: uppercase;
+    }
+    .mob-ailab-stats strong {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .mob-ailab-subactions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mob-ailab-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mob-ailab-status {
+      font-size: 12px;
+      color: var(--text-1);
+      background: var(--well-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+      word-break: break-word;
+    }
+    .mob-ailab-selector-row {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      max-width: 100%;
+    }
+    .mob-ailab-dec-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      min-width: 0;
+    }
+    .mob-ailab-dec-item {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--well-bg);
+      overflow: hidden;
+      min-width: 0;
+    }
+    .mob-ailab-dec-sum {
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      list-style: none;
+    }
+    .mob-ailab-dec-body {
+      padding: 8px 10px;
+      border-top: 1px solid var(--border);
+      background: var(--card-bg);
+    }
+    .mob-ailab-card pre {
+      max-width: 100%;
+      overflow-x: auto;
+      box-sizing: border-box;
     }
 
     @media (prefers-reduced-motion: reduce) {

@@ -231,3 +231,48 @@ export interface DecisionAnswer {
   value?: boolean | string | number;
   scores?: Record<string, number>;
 }
+
+export interface AiBatchPromptSections {
+  header: string;
+  sharedTokens: number;
+  companiesTokens: number;
+  totalEstTokens: number;
+  rawHeader: string;
+  sharedJson: string;
+  companiesJson: string;
+}
+
+export interface AiBatchToolCallTrace {
+  companyId: string | number;
+  name: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  resultSummary: string;
+}
+
+export interface AiBatchPassTrace {
+  pass: 1 | 2 | 3;
+  label: string;
+  promptSections: AiBatchPromptSections;
+  rawOutput: string;
+  parsedSummary?: string;
+  reasoningNotes?: string;
+  toolCalls?: AiBatchToolCallTrace[];
+  durationMs: number;
+  modelUsed?: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface AiBatchRunTrace {
+  id: string;
+  simHour: number;
+  startedAtMs: number;
+  totalDurationMs: number;
+  companyIds: Array<string | number>;
+  companyNames: string[];
+  passes: AiBatchPassTrace[];
+  rpdUsed: number;
+  savedRpdVsSingle: number;
+}
+

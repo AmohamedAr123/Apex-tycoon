@@ -315,7 +315,7 @@ app.post('/api/ai/decision', async (req, res) => {
   const formattedInput = formatInteractionsInput(input);
   const normalizedQuestions = normalizeDecisionQuestions(questions);
   if (!formattedInput || !normalizedQuestions) {
-    res.status(400).json({ ok: false, error: 'Invalid decision payload: non-empty input and valid questions (1-32) are required.' });
+    res.status(400).json({ ok: false, error: 'Invalid decision payload: non-empty input and valid questions (1-250) are required.' });
     return;
   }
   const payload = {
@@ -416,12 +416,12 @@ app.post('/api/ai/plan', async (req, res) => {
     const gemmaTransientFailure =
       primary.startsWith('gemma-4-') &&
       (details.status === 400 || details.status === 500 || details.status === 503);
+    const fallbackModelToUse = gemmaTransientFailure ? PLANNER_MODEL : requestedFallback;
     if (
       !preferFallback &&
-      requestedFallback !== primary &&
+      fallbackModelToUse !== primary &&
       (isQuotaError(err, details.message) || modelUnavailable || gemmaTransientFailure)
     ) {
-      const fallbackModelToUse = gemmaTransientFailure ? PLANNER_MODEL : requestedFallback;
       const fallbackPayload = buildPlanPayload(fallbackModelToUse);
       try {
         const interaction = await clients.standard.interactions.create(fallbackPayload);

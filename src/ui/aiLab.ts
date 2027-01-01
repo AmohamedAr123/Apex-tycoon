@@ -10,6 +10,7 @@ import {
 import {
   captureCompanyMemorySnapshot,
   computeAiMessageEffect,
+  runBatchedStrategicReview,
   UNIFIED_PLANNER_SYSTEM_PROMPT,
 } from '../ai/controller';
 import {
@@ -33,6 +34,7 @@ import {
   getToolsForIntent,
 } from '../ai/tools';
 import type {
+  AiBatchRunTrace,
   AiCompanyState,
   AiPlannerModel,
   AiThinkingLevel,
@@ -179,8 +181,10 @@ export interface PersistedAiLabState {
   cashOverride: string;
   promptViewMode: 'divided' | 'raw';
   selectedRunId: string | null;
+  selectedBatchTraceId?: string | null;
   dmTranscript: AiLabDmEntry[];
   runs: AiLabRunRecord[];
+  batchTraces?: AiBatchRunTrace[];
 }
 
 export function serializeAiLabState(lab: AiLabState): PersistedAiLabState {
@@ -204,6 +208,20 @@ export function serializeAiLabState(lab: AiLabState): PersistedAiLabState {
       },
     };
   });
+  const trimmedBatches: AiBatchRunTrace[] = (lab.batchTraces ?? []).slice(0, 10).map((bt, idx) => ({
+    ...bt,
+    passes: bt.passes.map((p) => ({
+      ...p,
+      promptSections:
+        idx < 3
+          ? p.promptSections
+          : {
+              ...p.promptSections,
+              sharedJson: '(trimmed in older saved run)',
+              companiesJson: p.promptSections.companiesJson.slice(0, 800),
+            },
+    })),
+  }));
   return {
     version: 1,
     mode: lab.mode,
@@ -220,8 +238,10 @@ export function serializeAiLabState(lab: AiLabState): PersistedAiLabState {
     cashOverride: lab.cashOverride,
     promptViewMode: lab.promptViewMode,
     selectedRunId: lab.selectedRunId,
+    selectedBatchTraceId: lab.selectedBatchTraceId,
     dmTranscript: lab.dmTranscript.slice(-60),
     runs: trimmedRuns,
+    batchTraces: trimmedBatches,
   };
 }
 
@@ -277,13 +297,18 @@ export function hydrateAiLabState(lab: AiLabState, saved: unknown): void {
   if (p.promptViewMode === 'divided' || p.promptViewMode === 'raw') lab.promptViewMode = p.promptViewMode;
   if (Array.isArray(p.dmTranscript)) lab.dmTranscript = p.dmTranscript.slice(-60);
   if (Array.isArray(p.runs)) lab.runs = p.runs.slice(0, 20);
+  lab.batchTraces = Array.isArray(p.batchTraces) ? p.batchTraces.slice(0, 10) : [];
   lab.selectedRunId =
     typeof p.selectedRunId === 'string' && lab.runs.some((r) => r.id === p.selectedRunId)
       ? p.selectedRunId
       : lab.runs[0]?.id ?? null;
+  lab.selectedBatchTraceId =
+    typeof p.selectedBatchTraceId === 'string' && lab.batchTraces.some((b) => b.id === p.selectedBatchTraceId)
+      ? p.selectedBatchTraceId
+      : lab.batchTraces[0]?.id ?? null;
   lab.promptDirty = false;
-  if (lab.runs.length > 0 || lab.dmTranscript.length > 0) {
-    lab.statusMessage = `Loaded ${lab.runs.length} saved run(s) & ${lab.dmTranscript.length} DM message(s).`;
+  if (lab.runs.length > 0 || lab.dmTranscript.length > 0 || lab.batchTraces.length > 0) {
+    lab.statusMessage = `Loaded ${lab.runs.length} run(s), ${lab.batchTraces.length} batch trace(s) & ${lab.dmTranscript.length} DM(s).`;
   }
 }
 
@@ -338,7 +363,9 @@ export interface AiLabState {
   running: boolean;
   statusMessage: string;
   selectedRunId: string | null;
+  selectedBatchTraceId: string | null;
   runs: AiLabRunRecord[];
+  batchTraces: AiBatchRunTrace[];
   showAllToolsTable: boolean;
   showToolsJson: boolean;
   showRawJson: boolean;
@@ -369,7 +396,9 @@ export function createAiLabState(): AiLabState {
     running: false,
     statusMessage: 'Ready to run AI experiments.',
     selectedRunId: null,
+    selectedBatchTraceId: null,
     runs: [],
+    batchTraces: [],
     showAllToolsTable: false,
     showToolsJson: false,
     showRawJson: false,
@@ -1999,6 +2028,199 @@ export async function runAiLabQuickDm(
   }
 }
 
+export async function runAiLabBatch10(
+  s: GameState,
+  lab: AiLabState,
+  onProgress: () => void,
+  onToast?: (text: string, tone: 'info' | 'good' | 'warn' | 'bad') => void
+): Promise<AiBatchRunTrace | null> {
+  if (lab.running) return null;
+  lab.running = true;
+  if (!lab.status) {
+    await refreshAiLabStatus(lab);
+  }
+  const allCompanies = Object.values(s.aiCompanies ?? {});
+  const enabledFirst = [
+    ...allCompanies.filter((c) => c.enabled),
+    ...allCompanies.filter((c) => !c.enabled),
+  ].slice(0, 10);
+
+  if (enabledFirst.length === 0) {
+    lab.running = false;
+    lab.statusMessage = 'No AI companies available for 10-company batched review.';
+    onProgress();
+    return null;
+  }
+
+  lab.statusMessage = `Running 3-pass batched review for ${enabledFirst.length} companies (${lab.preferFallback ? lab.fallbackModel : lab.plannerModel})...`;
+  onProgress();
+
+  try {
+    const trace = await runBatchedStrategicReview(s, enabledFirst, {
+      plannerModel: lab.plannerModel,
+      fallbackModel: lab.fallbackModel,
+      thinkingLevel: lab.thinkingLevel,
+      preferFallback: lab.preferFallback,
+      dryRun: lab.dryRun,
+      onToast,
+    });
+    if (!Array.isArray(lab.batchTraces)) lab.batchTraces = [];
+    lab.batchTraces.unshift(trace);
+    if (lab.batchTraces.length > 10) lab.batchTraces.length = 10;
+    lab.selectedBatchTraceId = trace.id;
+    const batchOk = trace.passes.length > 0 && trace.passes.every((p) => p.ok);
+    const firstErr = trace.passes.find((p) => p.error)?.error;
+    lab.statusMessage = batchOk
+      ? `3-Pass Batch (${trace.companyIds.length} companies) finished in ${trace.totalDurationMs}ms — ${trace.rpdUsed} RPD used (saved ${trace.savedRpdVsSingle}).`
+      : `3-Pass Batch finished with error: ${firstErr ?? 'Unknown error'}`;
+    return trace;
+  } catch (err) {
+    lab.statusMessage = `Batch Error: ${err instanceof Error ? err.message : String(err)}`;
+    return null;
+  } finally {
+    lab.running = false;
+    onProgress();
+  }
+}
+
+export function renderBatchRunTracesHtml(
+  traces: AiBatchRunTrace[] | undefined,
+  options?: { compactMobile?: boolean; selectedRunId?: string }
+): string {
+  const list = Array.isArray(traces) ? traces : [];
+  const compact = Boolean(options?.compactMobile);
+
+  if (list.length === 0) {
+    return `<div class="${compact ? 'mob-ailab-card' : 'panel'}" style="${compact ? '' : 'padding:14px;'}">
+      <div class="${compact ? 'mob-ailab-sec-head' : 'panel-header'}" style="${compact ? '' : 'padding:0 0 8px 0;border:none;'}">
+        <div class="${compact ? 'mob-ailab-title' : 'panel-title'}">10-Company × 3-Pass Batch Traces (0)</div>
+      </div>
+      <div class="tiny muted" style="padding:10px;border:1px dashed var(--border);border-radius:6px;text-align:center;">
+        No 3-pass batched runs recorded yet. Tap <strong>Run 10-Company 3-Pass Batch</strong> to inspect Pass 1 Drafts, Pass 2 Critique &amp; B2B Conflicts, and Pass 3 Scoped Tool Commits.
+      </div>
+    </div>`;
+  }
+
+  const selected =
+    (options?.selectedRunId ? list.find((t) => t.id === options.selectedRunId) : undefined) ?? list[0];
+  const selectedOk = selected.passes.length > 0 && selected.passes.every((p) => p.ok);
+  const selectedTime = selected.startedAtMs ? new Date(selected.startedAtMs).toLocaleTimeString() : '—';
+  const selectedErr = selected.passes.find((p) => p.error)?.error;
+
+  const companyNameMap = new Map<string, string>();
+  selected.companyIds.forEach((cid, idx) => {
+    companyNameMap.set(String(cid), selected.companyNames[idx] ?? String(cid));
+  });
+
+  const selectorHtml = list.length > 1
+    ? `<div class="${compact ? 'mob-ailab-selector-row' : ''}" style="${compact ? '' : 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;'}">
+        ${list
+          .map((bt) => {
+            const active = bt.id === selected.id;
+            const btOk = bt.passes.length > 0 && bt.passes.every((p) => p.ok);
+            const btTime = bt.startedAtMs ? new Date(bt.startedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
+            return `<button type="button" class="btn btn-xs ${active ? 'btn-primary' : ''}" data-action="ailab-select-batch" data-batch-id="${esc(bt.id)}" style="${compact ? 'flex-shrink:0;' : ''}">
+              ${esc(btTime)} · ${bt.companyIds.length} co · ${bt.rpdUsed} RPD · ${btOk ? 'OK' : 'ERR'}
+            </button>`;
+          })
+          .join('')}
+      </div>`
+    : '';
+
+  const passesHtml = selected.passes
+    .map((p) => {
+      const toolCalls = Array.isArray(p.toolCalls) ? p.toolCalls : [];
+      const toolCallsHtml =
+        toolCalls.length > 0
+          ? `<div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+              <div class="tiny muted" style="font-weight:700;text-transform:uppercase;">Pass ${p.pass} Tool Calls (${toolCalls.length})</div>
+              ${toolCalls
+                .map((tc) => {
+                  const cname = companyNameMap.get(String(tc.companyId));
+                  return `<div style="padding:6px 8px;border:1px solid var(--border);border-radius:5px;background:var(--well-bg);font-size:12px;">
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:2px;">
+                      <span class="tag ${tc.ok ? 'good' : 'bad'}" style="font-size:10px;padding:0 5px;">${tc.ok ? 'OK' : 'ERR'}</span>
+                      <strong class="mono">${esc(cname ? `${cname} (${tc.companyId})` : tc.companyId)}</strong>
+                      <span class="mono" style="color:var(--primary-blue);font-weight:700;">${esc(tc.name)}</span>
+                    </div>
+                    <div style="font-size:11.5px;color:var(--text-1);word-break:break-word;">${esc(tc.resultSummary)}</div>
+                  </div>`;
+                })
+                .join('')}
+            </div>`
+          : '';
+
+      const preStyle = 'margin:0;padding:8px 10px;background:var(--input-bg);border:1px solid var(--border);border-radius:5px;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;overflow-x:auto;max-width:100%;max-height:280px;';
+      return `<details ${p.pass === 3 || !p.ok ? 'open' : ''} style="border:1px solid var(--border);border-radius:6px;background:var(--card-bg);overflow:hidden;">
+        <summary style="padding:9px 12px;cursor:pointer;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;background:var(--well-bg);font-size:12.5px;font-weight:700;">
+          <span>${esc(p.label)}</span>
+          <span style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+            <span class="tag" style="font-size:10px;">${esc(p.modelUsed ?? 'planner')}</span>
+            <span class="tag" style="font-size:10px;">${p.durationMs}ms</span>
+            <span class="tag ${p.ok ? 'good' : 'bad'}" style="font-size:10px;">${p.ok ? 'OK' : 'ERR'}</span>
+          </span>
+        </summary>
+        <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:0;">
+          ${p.error ? `<div style="padding:6px 9px;border-radius:4px;background:var(--soft-danger-bg);color:var(--soft-danger-text);font-size:12px;"><strong>Error:</strong> ${esc(p.error)}</div>` : ''}
+          <details style="border:1px solid var(--border);border-radius:5px;background:var(--panel-bg);overflow:hidden;">
+            <summary style="padding:6px 10px;cursor:pointer;font-size:11.5px;font-weight:700;">Prompt Sections (shared ~${p.promptSections.sharedTokens.toLocaleString()} tok · companies ~${p.promptSections.companiesTokens.toLocaleString()} tok · total ~${p.promptSections.totalEstTokens.toLocaleString()} tok)</summary>
+            <div style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
+              <div class="tiny muted" style="font-weight:700;">System / Raw Header</div>
+              <pre class="mono" style="${preStyle}">${esc(p.promptSections.rawHeader || p.promptSections.header)}</pre>
+              <div class="tiny muted" style="font-weight:700;">Shared Context JSON</div>
+              <pre class="mono" style="${preStyle}">${esc(p.promptSections.sharedJson)}</pre>
+              <div class="tiny muted" style="font-weight:700;">Companies Payload JSON</div>
+              <pre class="mono" style="${preStyle}">${esc(p.promptSections.companiesJson)}</pre>
+            </div>
+          </details>
+          ${
+            p.reasoningNotes
+              ? `<div style="padding:8px 10px;background:var(--soft-warning-bg, #fff8e6);border:1px solid var(--warning-border, #e0a800);border-radius:5px;">
+                  <div class="tiny" style="font-weight:700;text-transform:uppercase;margin-bottom:4px;">Model Thoughts</div>
+                  <pre style="margin:0;font-family:inherit;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-x:auto;max-width:100%;max-height:260px;">${esc(p.reasoningNotes)}</pre>
+                </div>`
+              : ''
+          }
+          ${
+            p.rawOutput
+              ? `<div>
+                  <div class="tiny muted" style="font-weight:700;text-transform:uppercase;margin-bottom:3px;">Pass ${p.pass} Output</div>
+                  <pre style="${preStyle}font-family:inherit;font-size:12.5px;">${esc(p.rawOutput)}</pre>
+                </div>`
+              : p.parsedSummary
+              ? `<div class="tiny muted">${esc(p.parsedSummary)}</div>`
+              : ''
+          }
+          ${toolCallsHtml}
+        </div>
+      </details>`;
+    })
+    .join('');
+
+  return `<div class="${compact ? 'mob-ailab-card' : 'panel'}" style="${compact ? '' : 'border:1px solid var(--primary-blue);'}">
+    <div class="${compact ? 'mob-ailab-sec-head' : 'panel-header'}" style="flex-wrap:wrap;gap:6px;${compact ? '' : 'background:var(--soft-info-bg);'}">
+      <div>
+        <div class="${compact ? 'mob-ailab-title' : 'panel-title'}">10-Company × 3-Pass Batch Trace (${list.length})</div>
+        <div class="tiny muted">${esc(selectedTime)} · h${selected.simHour.toFixed(1)} · ${selected.companyIds.length} companies · ${selected.totalDurationMs}ms</div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+        <span class="tag info" style="font-size:11px;">${selected.rpdUsed} RPD used · saved ${selected.savedRpdVsSingle}</span>
+        <span class="tag ${selectedOk ? 'good' : 'bad'}" style="font-size:11px;">${selectedOk ? 'BATCH OK' : 'ERROR'}</span>
+      </div>
+    </div>
+    <div style="padding:${compact ? '8px 0 0' : '12px'};display:flex;flex-direction:column;gap:8px;min-width:0;">
+      ${selectorHtml}
+      <div style="display:flex;flex-wrap:wrap;gap:4px;font-size:11px;">
+        ${selected.companyIds
+          .map((cid, i) => `<span class="tag" style="font-size:10.5px;">${esc(selected.companyNames[i] ?? cid)}</span>`)
+          .join('')}
+      </div>
+      ${selectedErr ? `<div style="padding:6px 10px;border-radius:5px;background:var(--soft-danger-bg);color:var(--soft-danger-text);font-size:12px;"><strong>Batch Error:</strong> ${esc(selectedErr)}</div>` : ''}
+      ${passesHtml}
+    </div>
+  </div>`;
+}
+
 function renderRoutingPipelineHtml(routing: AiLabRoutingTrace, modelUsed?: string, durationTotalMs?: number): string {
   const isSimple = routing.chosenRoute === 'simple_gemma_26b';
   const verdictText = isSimple
@@ -2309,7 +2531,8 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
             ${statusBadge}
             <button class="btn btn-sm" data-action="ailab-toggle-all-tools">${lab.showAllToolsTable ? 'Hide' : 'Show'} All Tools (${AI_TOOL_DECLARATIONS.length})</button>
             <button class="btn btn-sm" data-action="ailab-refresh-status">Refresh Status</button>
-            <button class="btn btn-sm btn-primary" data-action="ailab-smoke-test" ${lab.running ? 'disabled' : ''}>Run Smoke Test (/api/ai/test)</button>
+            <button class="btn btn-sm" data-action="ailab-smoke-test" ${lab.running ? 'disabled' : ''}>Run Smoke Test (/api/ai/test)</button>
+            <button class="btn btn-sm btn-primary" data-action="ai-lab-run-batch-10" ${lab.running ? 'disabled' : ''}>Run 10-Company 3-Pass Batch</button>
           </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:16px;padding:10px 14px;background:var(--well-bg);border-top:1px solid var(--border);font-size:12px;align-items:center;">
@@ -2322,6 +2545,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
         </div>
       </div>
       ${lab.showAllToolsTable ? renderAllToolsTableHtml() : ''}
+      ${renderBatchRunTracesHtml(lab.batchTraces, { selectedRunId: lab.selectedBatchTraceId ?? undefined })}
       ${renderDailyQueueTimelineHtml(s.aiCompanies?.[lab.partnerId] ?? null)}
       ${renderAiInsightHtml(
         s.aiCompanies?.[lab.partnerId]?.lastInsight,
