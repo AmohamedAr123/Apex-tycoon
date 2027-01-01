@@ -307,6 +307,14 @@ export interface AiCompanyRouteSimTrace {
   planSource?: 'ai' | 'partial' | 'fallback';
   routes: AiSimulatedRouteTrace[];
   bestRouteId: string;
+  baselineRoute?: AiSimulatedRouteTrace;
+  deltaVsLive?: {
+    profit24hDelta: number;
+    rev24hDelta: number;
+    cost24hDelta: number;
+    balanceScoreDelta: number;
+    deficitsDelta: number;
+  };
   deltaVsPass1Best?: {
     profit24hDelta: number;
     balanceScoreDelta: number;

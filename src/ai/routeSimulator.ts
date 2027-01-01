@@ -99,30 +99,30 @@ const STRATEGY_PROFILES: Record<AiStrategyArchetype, AiStrategyProfile> = {
   market_trader: {
     archetype: 'market_trader',
     label: 'Market Trader',
-    profitWeight: 0.75,
-    independenceWeight: 0.25,
+    profitWeight: 0.78,
+    independenceWeight: 0.22,
     description: 'Exploits Exchange liquidity and B2B spreads; buys inputs when cheaper than making them.',
   },
   quality_specialist: {
     archetype: 'quality_specialist',
     label: 'Quality Spec',
-    profitWeight: 0.70,
-    independenceWeight: 0.30,
+    profitWeight: 0.75,
+    independenceWeight: 0.25,
     description: 'Targets high-margin specialized or higher-Q production while sourcing commoditized inputs externally.',
   },
   balanced_operator: {
     archetype: 'balanced_operator',
     label: 'Balanced',
-    profitWeight: 0.55,
-    independenceWeight: 0.45,
+    profitWeight: 0.68,
+    independenceWeight: 0.32,
     description: 'Balances daily net profit with selective self-supply on volatile or tight-book inputs.',
   },
   vertical_integrator: {
     archetype: 'vertical_integrator',
     label: 'Self-Reliant',
-    profitWeight: 0.32,
-    independenceWeight: 0.68,
-    description: 'Prefers vertical integration and reliable in-house inputs, while still avoiding severe profit loss.',
+    profitWeight: 0.58,
+    independenceWeight: 0.42,
+    description: 'Prefers vertical integration when profit stays competitive, never sacrificing major daily profit for self-supply.',
   },
 };
 
@@ -200,20 +200,47 @@ function toFiniteNumber(val: unknown, fallback = 0): number {
 }
 
 function normalizeStageRole(raw: unknown, buildingType: BuildingType): RosterStageRole {
+  const def = BUILDINGS[buildingType];
+  // Research buildings (including launch_pad) must always classify as research, never retail.
+  if (def?.category === 'Research') return 'research';
+  const nonProd = isNonProductionBuilding(buildingType);
   if (typeof raw === 'string') {
     const clean = raw.trim().toLowerCase();
     // Treat literal pipe placeholders like "i|m|o|r|d" as unspecified so we derive from buildingType
     if (clean && !clean.includes('|')) {
       const mapped = STAGE_ROLE_SHORTHAND[clean];
-      if (mapped) return mapped;
-      if (VALID_STAGE_ROLES.has(clean as RosterStageRole)) return clean as RosterStageRole;
+      if (mapped && !(nonProd && mapped === 'retail')) return mapped;
+      if (VALID_STAGE_ROLES.has(clean as RosterStageRole) && !(nonProd && clean === 'retail')) {
+        return clean as RosterStageRole;
+      }
     }
   }
-  const def = BUILDINGS[buildingType];
-  if (!def) return 'output';
+  if (!def || nonProd) return 'output';
   if (def.isRetail || def.category === 'Sales') return 'retail';
-  if (def.category === 'Research') return 'research';
   return 'output';
+}
+
+const JSON_LEAK_RE = /\}\s*\]|\b(?:thought|companyId)\s*:/i;
+
+function sanitizeRouteText(
+  raw: unknown,
+  field: 'label' | 'rationale',
+  warnings?: string[],
+  ctx?: string
+): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const match = JSON_LEAK_RE.exec(s);
+  if (match && match.index >= 0) {
+    const cleaned = s.slice(0, match.index).replace(/[,;"'\s]+$/, '').trim();
+    if (warnings) {
+      warnings.push(
+        `${ctx ? `${ctx}: ` : ''}Stripped malformed JSON fragment leaked into route ${field} (possible cross-company splice).`
+      );
+    }
+    return cleaned;
+  }
+  return s;
 }
 
 function extractJsonCandidates(rawText: string): string[] {
@@ -584,8 +611,8 @@ function parseRouteEntry(
   if (Array.isArray(raw)) {
     const id = String(raw[0] ?? fallbackId).trim() || fallbackId;
     const ctx = companyId ? `${companyId}/${id}` : id;
-    const label = String(raw[1] ?? `Route ${id}`).trim() || `Route ${id}`;
-    const rationale = String(raw[2] ?? '').trim();
+    const label = sanitizeRouteText(raw[1] ?? `Route ${id}`, 'label', warnings, ctx) || `Route ${id}`;
+    const rationale = sanitizeRouteText(raw[2] ?? '', 'rationale', warnings, ctx);
     const rawBuildings = Array.isArray(raw[3]) ? raw[3] : [];
     const buildings = rawBuildings
       .map((b) => parseBuildingEntry(b, warnings, ctx))
@@ -606,8 +633,8 @@ function parseRouteEntry(
   const o = raw as Record<string, unknown>;
   const id = String(o.id ?? fallbackId).trim() || fallbackId;
   const ctx = companyId ? `${companyId}/${id}` : id;
-  const label = String(o.label ?? o.lbl ?? `Route ${id}`).trim() || `Route ${id}`;
-  const rationale = String(o.rationale ?? o.rat ?? '').trim();
+  const label = sanitizeRouteText(o.label ?? o.lbl ?? `Route ${id}`, 'label', warnings, ctx) || `Route ${id}`;
+  const rationale = sanitizeRouteText(o.rationale ?? o.rat ?? '', 'rationale', warnings, ctx);
   const rawBuildings = Array.isArray(o.buildings)
     ? o.buildings
     : Array.isArray(o.bldgs)
@@ -668,24 +695,60 @@ function parseRouteEntry(
   };
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 function extractCompanyEntriesFromParsed(parsed: unknown): unknown[] {
   const companyEntries: unknown[] = [];
   if (Array.isArray(parsed)) {
     companyEntries.push(...parsed);
-  } else if (parsed && typeof parsed === 'object') {
-    const root = parsed as Record<string, unknown>;
+  } else if (isPlainObject(parsed)) {
+    const root = parsed;
     if (Array.isArray(root.companies)) {
       companyEntries.push(...root.companies);
+    } else if (isPlainObject(root.companies)) {
+      for (const [cid, val] of Object.entries(root.companies)) {
+        if (isPlainObject(val)) {
+          companyEntries.push({ companyId: cid, ...val });
+        } else if (Array.isArray(val)) {
+          companyEntries.push({ companyId: cid, routes: val });
+        }
+      }
     } else if (Array.isArray(root.c)) {
       companyEntries.push(...root.c);
     } else if (Array.isArray(root.results)) {
       companyEntries.push(...root.results);
-    } else if (root.routesByCompany && typeof root.routesByCompany === 'object') {
-      for (const [cid, routes] of Object.entries(root.routesByCompany as Record<string, unknown>)) {
-        companyEntries.push({ companyId: cid, routes });
+    } else if (isPlainObject(root.routesByCompany)) {
+      for (const [cid, routes] of Object.entries(root.routesByCompany)) {
+        if (isPlainObject(routes)) {
+          companyEntries.push({ companyId: cid, ...routes });
+        } else {
+          companyEntries.push({ companyId: cid, routes });
+        }
       }
-    } else if ((Array.isArray(root.routes) || Array.isArray(root.r)) && (root.companyId !== undefined || root.cid !== undefined || root.id !== undefined)) {
+    } else if (
+      (Array.isArray(root.routes) || Array.isArray(root.r)) &&
+      (root.companyId !== undefined ||
+        root.company_id !== undefined ||
+        root.cid !== undefined ||
+        root.id !== undefined ||
+        root.company !== undefined ||
+        root.companyName !== undefined ||
+        root.name !== undefined)
+    ) {
       companyEntries.push(root);
+    } else {
+      // Support direct object-map shape: { verdant: { thought, routes: [...] }, ... }
+      const entries = Object.entries(root);
+      const mapEntries = entries.filter(
+        ([, v]) => isPlainObject(v) && (Array.isArray(v.routes) || Array.isArray(v.r))
+      );
+      if (mapEntries.length > 0) {
+        for (const [cid, val] of mapEntries) {
+          companyEntries.push({ companyId: cid, ...(val as Record<string, unknown>) });
+        }
+      }
     }
   }
   return companyEntries;
@@ -760,11 +823,45 @@ export function parseBatchCandidateRoutes(
   }
 
   for (const entry of companyEntries) {
-    if (!entry || typeof entry !== 'object') continue;
-    const o = entry as Record<string, unknown>;
-    const rawCid = String(o.companyId ?? o.cid ?? o.id ?? '').trim();
+    if (!isPlainObject(entry)) continue;
+    let o: Record<string, unknown> = entry;
+    const readCid = (obj: Record<string, unknown>): string => {
+      const candidate =
+        obj.companyId ??
+        obj.company_id ??
+        obj.cid ??
+        obj.id ??
+        (typeof obj.company === 'string' || typeof obj.company === 'number' ? obj.company : undefined) ??
+        obj.companyName ??
+        obj.name;
+      return candidate !== undefined && candidate !== null ? String(candidate).trim() : '';
+    };
+
+    let rawCid = readCid(o);
     if (!rawCid) {
-      warnings.push('Skipped a route entry missing companyId.');
+      // Unwrap nested `{ company: { ... } }` wrapper
+      if (isPlainObject(o.company)) {
+        o = o.company;
+        rawCid = readCid(o);
+      } else {
+        // Unwrap single-key map `{ verdant: { routes: [...] } }`
+        const keys = Object.keys(o);
+        if (keys.length === 1) {
+          const singleKey = keys[0];
+          const singleVal = o[singleKey];
+          if (isPlainObject(singleVal) && (Array.isArray(singleVal.routes) || Array.isArray(singleVal.r))) {
+            rawCid = singleKey.trim();
+            o = singleVal;
+          } else if (Array.isArray(singleVal)) {
+            rawCid = singleKey.trim();
+            o = { routes: singleVal };
+          }
+        }
+      }
+    }
+
+    if (!rawCid) {
+      warnings.push(`Skipped a route entry missing companyId (keys: ${Object.keys(entry).join(', ')}).`);
       continue;
     }
     const matchedCid = resolveBatchCompanyId(rawCid);
@@ -777,10 +874,27 @@ export function parseBatchCandidateRoutes(
       thoughtsByCompanyId.set(matchedCid, rawThought.trim());
     }
     const rawRoutes = Array.isArray(o.routes) ? o.routes : Array.isArray(o.r) ? o.r : [];
+    const seenRouteIds = new Set<string>();
     const routes: RawCandidateRoute[] = [];
+    const maxRoutes = Math.max(1, defaultRouteIds.length);
     for (let i = 0; i < rawRoutes.length; i++) {
       const parsedRoute = parseRouteEntry(rawRoutes[i], defaultRouteIds[i] ?? `R${i + 1}`, warnings, matchedCid);
-      if (parsedRoute) routes.push(parsedRoute);
+      if (!parsedRoute) continue;
+      const normId = parsedRoute.id.trim().toUpperCase();
+      if (seenRouteIds.has(normId)) {
+        warnings.push(
+          `Company "${matchedCid}" emitted duplicate route ID "${parsedRoute.id}"; kept first occurrence and dropped duplicate.`
+        );
+        continue;
+      }
+      if (routes.length >= maxRoutes) {
+        warnings.push(
+          `Company "${matchedCid}" emitted extra route "${parsedRoute.id}" beyond ${maxRoutes}-route limit (possible cross-company splice); dropped.`
+        );
+        continue;
+      }
+      seenRouteIds.add(normId);
+      routes.push(parsedRoute);
     }
     if (routes.length === 0) {
       warnings.push(`Company "${matchedCid}" returned 0 valid routes; using live baseline fallback.`);
@@ -867,7 +981,8 @@ export function isNonProductionBuilding(buildingType: BuildingType): boolean {
 function toRosterBuildings(
   rawBuildings: readonly RawCandidateRouteBuilding[],
   warnings?: string[],
-  ctx?: string
+  ctx?: string,
+  qualityUnlocks?: Partial<Record<ResourceId, number>>
 ): { rosterBuildings: RosterBuilding[]; totalIdleHours: number; activeHoursByIdx: number[] } {
   const rosterBuildings: RosterBuilding[] = [];
   const activeHoursByIdx: number[] = [];
@@ -878,11 +993,16 @@ function toRosterBuildings(
     const def = BUILDINGS[bt];
     if (!def) continue;
 
-    let targetItemId = raw.targetItemId as ResourceId | undefined;
+    const hours = raw.hours !== undefined ? clamp(raw.hours, 0, 24) : 24;
+    const isRetail = Boolean(def.isRetail || def.category === 'Sales');
+    const isNursery = bt === 'forest_nursery';
     const nonProd = isNonProductionBuilding(bt);
-    if (nonProd) {
+    let targetItemId = raw.targetItemId as ResourceId | undefined;
+    const intentionallyIdledNoItem = !nonProd && hours === 0 && !targetItemId;
+
+    if (nonProd || intentionallyIdledNoItem) {
       targetItemId = undefined;
-    } else if (def.isRetail || def.category === 'Sales') {
+    } else if (isRetail) {
       if (!targetItemId || !def.sellsItems?.includes(targetItemId)) {
         const fallback = def.sellsItems?.[0];
         if (warnings && fallback) {
@@ -907,10 +1027,20 @@ function toRosterBuildings(
     const level = clamp(Math.round(raw.level ?? 1), 1, 30);
     const rawQ = raw.quality ?? 0;
     const safeQ = rawQ > 12 || rawQ < 0 ? 0 : rawQ;
-    const quality = !nonProd && targetItemId ? sanitizeItemQuality(targetItemId, safeQ) : 0;
+    let quality = !nonProd && targetItemId ? sanitizeItemQuality(targetItemId, safeQ) : 0;
+    if (qualityUnlocks && !nonProd && !isRetail && !isNursery && targetItemId && quality > 0) {
+      const unlockedQ = sanitizeItemQuality(targetItemId, qualityUnlocks[targetItemId] ?? 0);
+      if (quality > unlockedQ) {
+        if (warnings) {
+          warnings.push(
+            `${ctx ? `${ctx}: ` : ''}${bt} (${targetItemId}) requested Q${quality} above unlocked Q${unlockedQ}; simulated at Q${unlockedQ}.`
+          );
+        }
+        quality = unlockedQ;
+      }
+    }
     const stageRole = normalizeStageRole(raw.stageRole, bt);
-    const hours = raw.hours !== undefined ? clamp(raw.hours, 0, 24) : 24;
-    if (hours < 24) totalIdleHours += 24 - hours;
+    if (!nonProd && hours < 24) totalIdleHours += 24 - hours;
 
     const rb: RosterBuilding = {
       buildingType: bt,
@@ -918,8 +1048,9 @@ function toRosterBuildings(
       ...(targetItemId ? { targetItemId } : {}),
       stageRole,
       quality,
+      activeHours: hours,
     };
-    const stats = nonProd ? { dailyOutput: 0 } : computeBuildingDailyStats(rb);
+    const stats = nonProd || !targetItemId ? { dailyOutput: 0 } : computeBuildingDailyStats(rb);
     rb.dailyOutput = Math.round(stats.dailyOutput);
     rosterBuildings.push(rb);
     activeHoursByIdx.push(hours);
@@ -959,8 +1090,15 @@ export function simulateCandidateRoute(
   warnings?: string[]
 ): Omit<AiSimulatedRouteTrace, 'isBest'> {
   const ctx = `${company.id}/${rawRoute.id}`;
-  const { rosterBuildings, totalIdleHours, activeHoursByIdx } = toRosterBuildings(rawRoute.buildings, warnings, ctx);
-  const derived = deriveCompanyTags(rosterBuildings);
+  const { rosterBuildings, totalIdleHours, activeHoursByIdx } = toRosterBuildings(
+    rawRoute.buildings,
+    warnings,
+    ctx,
+    company.qualityUnlocks
+  );
+  // Exclude idled buildings (activeHours <= 0) from material flows so idling unprofitable plots accurately saves costs & stops deficits
+  const activeRosterBuildings = rosterBuildings.filter((_, i) => (activeHoursByIdx[i] ?? 24) > 0);
+  const derived = deriveCompanyTags(activeRosterBuildings);
   const { itemFlows, buyingTags, sellingTags, buyingOffers, sellingOffers } = derived;
 
   const phaseMeta = ECONOMY_PHASE_META[s.economyPhase];
@@ -1011,7 +1149,7 @@ export function simulateCandidateRoute(
         `Deficit: ${f.itemId}${qLabel} (${f.coveragePct ?? 0}% cov, -${Math.round(Math.abs(f.netPerDay))}/d)`
       );
     } else if (f.status === 'retail_buy') {
-      const dailyUnits = getEffectiveRetailDailyUnits(s, f.itemId, q, rosterBuildings, retailMult);
+      const dailyUnits = getEffectiveRetailDailyUnits(s, f.itemId, q, activeRosterBuildings, retailMult);
       estRevenue24h += dailyUnits * spot * 1.05;
       estInputCost24h += dailyUnits * spot;
       const neededVal = dailyUnits * spot;
@@ -1076,34 +1214,37 @@ export function simulateCandidateRoute(
     bottlenecks.push(`Unassigned plots: ${unusedPlots} plot(s) left idle`);
   }
 
-  // Absolute profit score (0-100): scales smoothly across both small early firms and large industrial corps
-  const profitScale = Math.max(5_000, Math.abs(estRevenue24h) * 0.25);
+  // Non-saturating monotonic profit score (0-100): $0 or negative -> 0; log scale ensures
+  // +$287,824/24h always scores strictly higher than +$178,754/24h instead of both clamping at 100.
   const marginPct = estRevenue24h > 0 ? (estNetProfit24h / estRevenue24h) * 100 : estNetProfit24h >= 0 ? 0 : -50;
-  const profitScore = round1(
-    clamp(50 + (estNetProfit24h / profitScale) * 28 + marginPct * 0.35, 0, 100)
-  );
+  const profitScore =
+    estNetProfit24h <= 0
+      ? 0
+      : round1(clamp((Math.log10(1 + estNetProfit24h / 500) / Math.log10(1 + 20_000)) * 100, 0, 100));
 
   // Independence score (0-100): reflects actual internal input coverage (including retail sourcing!)
   const independenceScore = round1(
     clamp(selfSufficiencyPct - severeDeficitCount * 6, 0, 100)
   );
 
-  // Unprofitable routes cannot win via independence alone
-  const effectiveIndScore = estNetProfit24h < 0 ? independenceScore * 0.25 : independenceScore;
-  const lossPenalty = estNetProfit24h < 0 ? Math.min(35, Math.abs(marginPct) * 0.6 + 8) : 0;
-
+  // Hard negative-profit rule: net-negative routes never earn independence credit and cap <= 15
+  // For non-negative routes, scale independence credit by profitScore/100 so Self% never overrides weak profit.
+  // Formula is strictly sibling-independent so identical Pass 2 clones always produce balanceScoreDelta === 0.
   let strategyScore = 0;
   if (rosterBuildings.length === 0) {
     strategyScore = 0;
     bottlenecks.push('No valid buildings in route');
+  } else if (estNetProfit24h < 0) {
+    strategyScore = clamp(15 - Math.min(15, Math.abs(marginPct) * 0.3), 0, 15);
+    bottlenecks.push(`Negative net profit: -$${Math.abs(estNetProfit24h).toLocaleString()}/24h`);
   } else {
+    const scaledIndScore = independenceScore * (profitScore / 100);
     strategyScore =
       profitScore * strategy.profitWeight +
-      effectiveIndScore * strategy.independenceWeight -
+      scaledIndScore * strategy.independenceWeight -
       idlePenalty -
       unusedPlotPenalty -
-      cashPenalty -
-      lossPenalty;
+      cashPenalty;
   }
   const finalScore = round1(clamp(strategyScore, 0, 100));
 
@@ -1199,7 +1340,9 @@ export function detectBatchB2BMatches(
 function resolvePatchedRoute(
   company: AiCompanyState,
   rawRoute: RawCandidateRoute,
-  pass1Routes?: readonly AiSimulatedRouteTrace[]
+  pass1Routes?: readonly AiSimulatedRouteTrace[],
+  warnings?: string[],
+  ctx?: string
 ): RawCandidateRoute {
   if (!rawRoute.baseRouteId && rawRoute.buildings.length > 0) return rawRoute;
   if (!pass1Routes || pass1Routes.length === 0) {
@@ -1223,7 +1366,7 @@ function resolvePatchedRoute(
       ...(b.targetItemId ? { targetItemId: b.targetItemId } : {}),
       ...(b.stageRole ? { stageRole: b.stageRole } : {}),
       ...(b.quality !== undefined ? { quality: b.quality } : {}),
-      hours: 24,
+      hours: b.activeHours ?? 24,
     }))
     .filter((b) => b.plotIndex === undefined || !removeSet.has(b.plotIndex));
 
@@ -1232,7 +1375,19 @@ function resolvePatchedRoute(
     if (ch.plotIndex !== undefined) {
       const existingIdx = patched.findIndex((b) => b.plotIndex === ch.plotIndex);
       if (existingIdx >= 0) {
-        patched[existingIdx] = ch;
+        const existing = patched[existingIdx];
+        if (existing.buildingType !== ch.buildingType) {
+          if (warnings) {
+            warnings.push(
+              `${ctx ? `${ctx}: ` : ''}Rejected patch on plot ${ch.plotIndex} replacing ${existing.buildingType} with different buildingType "${ch.buildingType}" (possible cross-company splice).`
+            );
+          }
+          continue;
+        }
+        patched[existingIdx] = {
+          ...ch,
+          hours: ch.hours !== undefined ? ch.hours : (existing.hours ?? 24),
+        };
         continue;
       }
     }
@@ -1288,7 +1443,9 @@ export function simulateBatchRoutes(
     }
 
     const resolvedRoutes = rawRoutes.map((rr) =>
-      rr.baseRouteId || rr.buildings.length === 0 ? resolvePatchedRoute(co, rr, p1Routes) : rr
+      rr.baseRouteId || rr.buildings.length === 0
+        ? resolvePatchedRoute(co, rr, p1Routes, warnings, `${co.id}/${rr.id}`)
+        : rr
     );
 
     const simulated: AiSimulatedRouteTrace[] = resolvedRoutes.map((rr) => ({
@@ -1298,28 +1455,62 @@ export function simulateBatchRoutes(
 
     // Keep balanceScore/strategyScore strictly on the consistent absolute scale across Pass 1 and Pass 2
     // so spread === 0 (identical routes) never creates an artificial negative balanceScoreDelta vs Pass 1.
-    if (isPass2 && planSource !== 'fallback' && simulated.length >= 2) {
-      const sigs = simulated.map((r) =>
-        [...r.buildings]
+    if (planSource !== 'fallback' && simulated.length >= 2) {
+      const bySig = new Map<string, string[]>();
+      for (const r of simulated) {
+        const sig = [...r.buildings]
           .map(
             (b) =>
-              `${b.buildingType}@L${b.level}:${b.targetItemId ?? '-'}:Q${b.quality ?? 0}:${b.stageRole ?? '-'}`
+              `${b.buildingType}@L${b.level}:${b.targetItemId ?? '-'}:Q${b.quality ?? 0}:${b.activeHours ?? 24}:${b.stageRole ?? '-'}`
           )
           .sort()
-          .join('|')
-      );
-      if (new Set(sigs).size === 1) {
-        warnings.push(
-          `${co.name} (${co.id}): Pass 2 routes (${simulated.map((r) => r.id).join('/')}) resolved to identical building assignments and target items.`
-        );
+          .join('|');
+        const list = bySig.get(sig) ?? [];
+        list.push(r.id);
+        bySig.set(sig, list);
+      }
+      const dupGroups = [...bySig.values()].filter((ids) => ids.length >= 2);
+      if (dupGroups.length > 0) {
+        const phaseLabel = isPass2 ? 'Pass 2' : 'Pass 1';
+        if (bySig.size === 1) {
+          warnings.push(
+            `${co.name} (${co.id}): ${phaseLabel} routes (${simulated.map((r) => r.id).join('/')}) resolved to identical building assignments and target items.`
+          );
+        } else {
+          const pairs = dupGroups.map((ids) => ids.join(' === ')).join(', ');
+          warnings.push(
+            `${co.name} (${co.id}): ${phaseLabel} contains duplicate route(s) (${pairs}) with identical building assignments and target items.`
+          );
+        }
       }
     }
 
-    // Pick BEST route: highest strategy-weighted score, tie-break by estNetProfit24h
+    // Pick BEST route:
+    // 1) Strictly prefer non-negative net profit (>= 0) over any loss-making route.
+    // 2) Never sacrifice major daily profit (>= 25% AND >= $10,000/24h gap) purely for higher Self%.
+    // 3) Otherwise pick highest pure strategy-weighted balanceScore, tie-break by estNetProfit24h.
+    // Note: balanceScore remains strictly sibling-independent so identical Pass 2 clones have balanceScoreDelta === 0.
     let bestIdx = 0;
     for (let i = 1; i < simulated.length; i++) {
       const cand = simulated[i];
       const curr = simulated[bestIdx];
+      const candNeg = cand.estNetProfit24h < 0;
+      const currNeg = curr.estNetProfit24h < 0;
+      if (currNeg && !candNeg) {
+        bestIdx = i;
+        continue;
+      }
+      if (!currNeg && candNeg) continue;
+      if (!candNeg && !currNeg) {
+        const profitDiff = cand.estNetProfit24h - curr.estNetProfit24h;
+        if (profitDiff >= 10_000 && cand.estNetProfit24h >= curr.estNetProfit24h * 1.25) {
+          bestIdx = i;
+          continue;
+        }
+        if (-profitDiff >= 10_000 && curr.estNetProfit24h >= cand.estNetProfit24h * 1.25) {
+          continue;
+        }
+      }
       if (
         cand.balanceScore > curr.balanceScore ||
         (cand.balanceScore === curr.balanceScore && cand.estNetProfit24h > curr.estNetProfit24h)
@@ -1327,11 +1518,131 @@ export function simulateBatchRoutes(
         bestIdx = i;
       }
     }
+
+    // Hard guarantee: NO company may ever choose a winning plan with negative total net profit (< $0).
+    // If all candidates are negative, greedily idle the worst-performing building(s) until net >= $0.
+    if (simulated[bestIdx].estNetProfit24h < 0) {
+      const baseRaw = resolvedRoutes[bestIdx];
+      let repairedBuildings = baseRaw.buildings.map((b) => ({ ...b }));
+      let idledCount = 0;
+      for (let guard = 0; guard < repairedBuildings.length; guard++) {
+        const testSim = simulateCandidateRoute(s, co, {
+          ...baseRaw,
+          id: `${baseRaw.id}_SAFE`,
+          label: `${baseRaw.label} (Break-Even Guard)`,
+          buildings: repairedBuildings,
+        });
+        if (testSim.estNetProfit24h >= 0) break;
+        // Find the active building whose idling yields the highest net profit
+        let bestDropIdx = -1;
+        let bestDropProfit = testSim.estNetProfit24h;
+        for (let bIdx = 0; bIdx < repairedBuildings.length; bIdx++) {
+          if ((repairedBuildings[bIdx].hours ?? 24) <= 0) continue;
+          const trial = repairedBuildings.map((b, k) => (k === bIdx ? { ...b, hours: 0 } : b));
+          const trialSim = simulateCandidateRoute(s, co, {
+            ...baseRaw,
+            id: `${baseRaw.id}_SAFE`,
+            buildings: trial,
+          });
+          if (trialSim.estNetProfit24h > bestDropProfit) {
+            bestDropProfit = trialSim.estNetProfit24h;
+            bestDropIdx = bIdx;
+          }
+        }
+        if (bestDropIdx < 0) break;
+        repairedBuildings[bestDropIdx] = { ...repairedBuildings[bestDropIdx], hours: 0 };
+        idledCount++;
+      }
+      const repairedSim = simulateCandidateRoute(s, co, {
+        ...baseRaw,
+        id: `${baseRaw.id}_SAFE`,
+        label: 'Profit Guard (Unprofitable Plots Idled)',
+        rationale: `Auto-idled ${idledCount} unprofitable plot(s) to guarantee non-negative daily net profit.`,
+        buildings: repairedBuildings,
+      });
+      if (repairedSim.estNetProfit24h < 0) {
+        // Ultimate safety floor: idle every plot to guarantee $0/24h (never negative)
+        const allIdleSim = simulateCandidateRoute(s, co, {
+          ...baseRaw,
+          id: `${baseRaw.id}_IDLE`,
+          label: 'All Plots Idled (Break-Even)',
+          rationale: 'All candidate routes were unprofitable at live prices; idled campus to prevent losses.',
+          buildings: repairedBuildings.map((b) => ({ ...b, hours: 0 })),
+        });
+        allIdleSim.bottlenecks.push('Auto-idled all plots to enforce non-negative net profit.');
+        simulated.push({ ...allIdleSim, isBest: false });
+        bestIdx = simulated.length - 1;
+      } else {
+        repairedSim.bottlenecks.push(`Auto-idled ${idledCount} unprofitable plot(s) to prevent negative net profit.`);
+        simulated.push({ ...repairedSim, isBest: false });
+        bestIdx = simulated.length - 1;
+      }
+      warnings.push(
+        `${co.name} (${co.id}): All submitted routes had negative net profit; auto-repaired winning plan (${simulated[bestIdx].id}) to $${simulated[bestIdx].estNetProfit24h.toLocaleString()}/24h.`
+      );
+    }
+
+    const p1Best = opts?.pass1BestByCompanyId?.get(co.id);
+    if (p1Best && isPass2 && planSource !== 'fallback') {
+      const allowedDip =
+        p1Best.estNetProfit24h > 0 ? Math.max(2_500, Math.round(p1Best.estNetProfit24h * 0.05)) : 0;
+      const minAllowedProfit = p1Best.estNetProfit24h - allowedDip;
+      if (simulated[bestIdx].estNetProfit24h < minAllowedProfit) {
+        // First look for another Pass 2 route that stays within the small allowed profit dip
+        let altIdx = -1;
+        for (let i = 0; i < simulated.length; i++) {
+          if (simulated[i].estNetProfit24h < minAllowedProfit) continue;
+          if (simulated[i].estNetProfit24h < 0) continue;
+          if (
+            altIdx < 0 ||
+            simulated[i].balanceScore > simulated[altIdx].balanceScore ||
+            (simulated[i].balanceScore === simulated[altIdx].balanceScore &&
+              simulated[i].estNetProfit24h > simulated[altIdx].estNetProfit24h)
+          ) {
+            altIdx = i;
+          }
+        }
+        const origBest = simulated[bestIdx];
+        if (altIdx >= 0) {
+          bestIdx = altIdx;
+          warnings.push(
+            `${co.name} (${co.id}): Pass 2 ${origBest.id} ($${origBest.estNetProfit24h.toLocaleString()}/24h) dropped significantly below Pass 1 ${p1Best.id} ($${p1Best.estNetProfit24h.toLocaleString()}/24h); selected ${simulated[bestIdx].id} ($${simulated[bestIdx].estNetProfit24h.toLocaleString()}/24h).`
+          );
+        } else {
+          // No Pass 2 route preserves profit within tolerance: keep Pass 1 BEST intact
+          const keepRaw: RawCandidateRoute = {
+            id: `${p1Best.id}_KEEP`,
+            label: `Keep ${p1Best.id} (Profit Guard)`,
+            rationale: `Preserved Pass 1 ${p1Best.id} because Pass 2 routes dropped profit beyond the 5% / $2,500 tolerance.`,
+            buildings: p1Best.buildings.map((b, idx) => ({
+              plotIndex: idx,
+              buildingType: b.buildingType,
+              level: b.level,
+              ...(b.targetItemId ? { targetItemId: b.targetItemId } : {}),
+              ...(b.stageRole ? { stageRole: b.stageRole } : {}),
+              ...(b.quality !== undefined ? { quality: b.quality } : {}),
+              hours: b.activeHours ?? 24,
+            })),
+            ...(p1Best.plannedActions ? { plannedActions: p1Best.plannedActions } : {}),
+            ...(p1Best.plannedUpgrades ? { plannedUpgrades: p1Best.plannedUpgrades } : {}),
+          };
+          const keepSim = simulateCandidateRoute(s, co, keepRaw);
+          keepSim.bottlenecks.push(
+            `Profit guard kept Pass 1 ${p1Best.id} to prevent drop from $${p1Best.estNetProfit24h.toLocaleString()} to $${origBest.estNetProfit24h.toLocaleString()}/24h.`
+          );
+          simulated.push({ ...keepSim, isBest: false });
+          bestIdx = simulated.length - 1;
+          warnings.push(
+            `${co.name} (${co.id}): Pass 2 ${origBest.id} ($${origBest.estNetProfit24h.toLocaleString()}/24h) dropped significantly below Pass 1 ${p1Best.id} ($${p1Best.estNetProfit24h.toLocaleString()}/24h); kept ${keepRaw.id}.`
+          );
+        }
+      }
+    }
+
     simulated[bestIdx].isBest = true;
     const best = simulated[bestIdx];
 
     let deltaVsPass1Best: AiCompanyRouteSimTrace['deltaVsPass1Best'];
-    const p1Best = opts?.pass1BestByCompanyId?.get(co.id);
     if (p1Best) {
       const p1Deficits = p1Best.itemFlows.filter((f) => f.status === 'deficit').length;
       const p2Deficits = best.itemFlows.filter((f) => f.status === 'deficit').length;
@@ -1351,6 +1662,26 @@ export function simulateBatchRoutes(
       }
     }
 
+    const baselineRaw = buildBaselineRouteFromCompany(
+      co,
+      'LIVE',
+      'Current Production Line',
+      'Simulated snapshot of live campus plots before this AI run.'
+    );
+    const baselineRoute: AiSimulatedRouteTrace = {
+      ...simulateCandidateRoute(s, co, baselineRaw),
+      isBest: false,
+    };
+    const liveDeficits = baselineRoute.itemFlows.filter((f) => f.status === 'deficit').length;
+    const bestDeficitsForLive = best.itemFlows.filter((f) => f.status === 'deficit').length;
+    const deltaVsLive: AiCompanyRouteSimTrace['deltaVsLive'] = {
+      profit24hDelta: Math.round(best.estNetProfit24h - baselineRoute.estNetProfit24h),
+      rev24hDelta: Math.round(best.estRevenue24h - baselineRoute.estRevenue24h),
+      cost24hDelta: Math.round(best.estInputCost24h - baselineRoute.estInputCost24h),
+      balanceScoreDelta: round2(best.balanceScore - baselineRoute.balanceScore),
+      deficitsDelta: bestDeficitsForLive - liveDeficits,
+    };
+
     const companyThought = opts?.thoughtsByCompanyId?.get(co.id);
     simulations.push({
       companyId: co.id,
@@ -1360,6 +1691,8 @@ export function simulateBatchRoutes(
       planSource,
       routes: simulated,
       bestRouteId: best.id,
+      baselineRoute,
+      deltaVsLive,
       ...(deltaVsPass1Best ? { deltaVsPass1Best } : {}),
     });
   }

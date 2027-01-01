@@ -26,6 +26,7 @@ import {
 } from './audio';
 import { startBackgroundCanvas } from './canvasBg';
 import {
+  AUCTIONS_LOCKED,
   acceptIncomingContract,
   addPriceAlert,
   advanceGameTime,
@@ -1673,6 +1674,10 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'open-auction-list-modal': {
+      if (AUCTIONS_LOCKED) {
+        pushToast('Building Auctions are coming soon while the live Exchange rolls out.', 'info');
+        break;
+      }
       const plotIdx = Number(target.dataset.plot);
       const plot = state.plots[plotIdx];
       if (plot?.buildingType) {
@@ -1685,6 +1690,10 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'confirm-auction-list': {
+      if (AUCTIONS_LOCKED) {
+        pushToast('Building Auctions are coming soon while the live Exchange rolls out.', 'info');
+        break;
+      }
       const plotIdx = Number(target.dataset.plot);
       if (listBuildingForAuction(state, plotIdx, draft.auctionStartBid, draft.auctionDurationHrs, simCallbacks)) {
         draft.modal = null;
@@ -2693,6 +2702,10 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'place-auction-bid': {
+      if (AUCTIONS_LOCKED) {
+        pushToast('Building Auctions are coming soon while the live Exchange rolls out.', 'info');
+        break;
+      }
       const aucId = target.dataset.auction ?? '';
       const inputId = target.dataset.input;
       const inpEl = inputId ? (document.getElementById(inputId) as HTMLInputElement | null) : null;
@@ -2703,6 +2716,10 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'withdraw-auction-bid': {
+      if (AUCTIONS_LOCKED) {
+        pushToast('Building Auctions are coming soon while the live Exchange rolls out.', 'info');
+        break;
+      }
       const aucId = target.dataset.auction ?? '';
       if (withdrawAuctionBid(state, aucId, simCallbacks)) {
         persistActiveSave();
@@ -2710,6 +2727,10 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'unlock-similar-auctions': {
+      if (AUCTIONS_LOCKED) {
+        pushToast('Building Auctions are coming soon while the live Exchange rolls out.', 'info');
+        break;
+      }
       const bType = target.dataset.building ?? '';
       if (bType && unlockSimilarAuctions(state, bType, simCallbacks)) {
         persistActiveSave();

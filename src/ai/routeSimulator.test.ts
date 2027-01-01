@@ -671,6 +671,8 @@ test('12. Pass 2 type alias clones exact Pass 1 route, warns on bare/identical s
   );
 
   // Case B: Pass 2 uses `from` + concrete `changes` + `plannedUpgrades` -> 3 distinct routes
+  // Unlock grain Q1 explicitly so quality clamping lets an unlocked R&D quality push simulate at Q1.
+  co.qualityUnlocks = { ...(co.qualityUnlocks ?? {}), grain: 1 };
   const distinctPayload = JSON.stringify({
     companies: [
       {
@@ -838,4 +840,502 @@ test('14. runBatchedStrategicReview defaults thinkingLevel to high and warns whe
     (trace.passes[1].parseWarnings ?? []).some((w) => w.includes('0 operational tool calls')),
     'Expected warning when submit_batch_routes ran with 0 operational tool calls'
   );
+  // Deterministic fallback commits update_long_term_plan for each AI-planned company
+  const fallbackTraces = (trace.passes[1].toolCalls ?? []).filter(
+    (tc) => tc.name === 'update_long_term_plan' && tc.resultSummary.includes('[Deterministic Fallback]')
+  );
+  assert.equal(fallbackTraces.length, 2, 'Expected deterministic fallback commit for both AI-planned companies');
+  assert.ok(fallbackTraces.every((tc) => tc.ok));
+});
+
+test('15. parseBatchCandidateRoutes accepts companyId, company_id, id, company, nested wrapper, object-map, and logs keys when missing', async () => {
+  const s = createInitialState();
+  const batch = makeBatchCompanies(s, 5);
+  const [c0, c1, c2, c3, c4] = batch;
+  c0.id = 'verdant';
+  c0.name = 'Verdant Foods';
+  s.aiCompanies![c0.id] = c0;
+
+  const mkRoutes = (lvl: number) => [
+    { id: 'A2', label: 'A', rationale: 'r', buildings: [{ buildingType: 'farm', level: lvl, targetItemId: 'grain' }] },
+    { id: 'B2', label: 'B', rationale: 'r', buildings: [{ buildingType: 'reservoir', level: lvl, targetItemId: 'water' }] },
+    { id: 'C2', label: 'C', rationale: 'r', buildings: [{ buildingType: 'power_plant', level: lvl, targetItemId: 'power' }] },
+  ];
+
+  // Array covering companyId, company_id, id, company (string), nested company object, and 1 broken entry without identifier
+  const mixedPayload = JSON.stringify({
+    companies: [
+      { companyId: c0.id, thought: 'via companyId', routes: mkRoutes(1) },
+      { company_id: c1.id, thought: 'via company_id', routes: mkRoutes(2) },
+      { id: c2.id, thought: 'via id', routes: mkRoutes(3) },
+      { company: c3.id, thought: 'via company string', routes: mkRoutes(4) },
+      { company: { companyId: c4.id, thought: 'via nested company', routes: mkRoutes(5) } },
+      { foo: 'bar', routes: mkRoutes(1) },
+    ],
+  });
+  const parsedMixed = parseBatchCandidateRoutes(mixedPayload, batch, ['A2', 'B2', 'C2']);
+  for (const co of batch) {
+    assert.equal(parsedMixed.byCompanyId.get(co.id)?.length, 3, `Expected 3 routes for ${co.id}`);
+  }
+  assert.ok(
+    parsedMixed.warnings.some((w) => w.includes('missing companyId') && w.includes('foo')),
+    `Expected missing companyId warning to list keys (foo), got: ${JSON.stringify(parsedMixed.warnings)}`
+  );
+
+  // Direct object-map shape: { verdant: { routes: [...] }, ... }
+  const objMapPayload = JSON.stringify({
+    verdant: { thought: 'map shape', routes: mkRoutes(2) },
+    [c1.id]: { thought: 'map shape 2', routes: mkRoutes(3) },
+  });
+  const parsedMap = parseBatchCandidateRoutes(objMapPayload, batch, ['A2', 'B2', 'C2']);
+  assert.equal(parsedMap.byCompanyId.get('verdant')?.length, 3);
+  assert.equal(parsedMap.byCompanyId.get(c1.id)?.length, 3);
+  assert.equal(parsedMap.thoughtsByCompanyId.get('verdant'), 'map shape');
+
+  // Verify runBatchedStrategicReview supports object-map `companies` inside submit_batch_routes
+  // and surfaces raw arguments when aiPlanned === 0
+  let callNum = 0;
+  const traceBad = await runBatchedStrategicReview(s, [c0], {
+    batchSize: 1,
+    dryRun: true,
+    plannerCaller: async () => {
+      callNum++;
+      if (callNum === 1) {
+        return {
+          ok: true,
+          modelUsed: 'gemini-3.5-flash-lite' as const,
+          text: JSON.stringify({
+            c: [{ id: c0.id, th: 'p1', r: [['A', 'Farm', 'r', [[0, 'farm', 1, 'grain', 'o', 0, 24]], 'Run', 0]] }],
+          }),
+          toolCalls: [],
+        };
+      }
+      return {
+        ok: true,
+        modelUsed: 'gemini-3.5-flash-lite' as const,
+        text: '',
+        toolCalls: [
+          {
+            name: SUBMIT_BATCH_ROUTES_TOOL_NAME,
+            arguments: { badWrapperKey: [{ nope: 1 }] },
+          },
+        ],
+      };
+    },
+  });
+  const p2Bad = traceBad.passes[1];
+  assert.equal(p2Bad.toolCalls?.[0].ok, false);
+  assert.ok(p2Bad.rawOutput.includes('badWrapperKey'), 'rawOutput must surface emitted arguments when aiPlanned === 0');
+  assert.ok((p2Bad.parseWarnings ?? []).some((w) => w.includes('badWrapperKey')));
+});
+
+test('16. Recipe economics audit has zero inverted recipes (>1.25x) and simulateBatchRoutes populates baselineRoute + deltaVsLive', async () => {
+  const { BUILDINGS, RESOURCES, AVERAGE_SALARY } = await import('../data/catalog');
+  const flagged: string[] = [];
+  for (const [bId, b] of Object.entries(BUILDINGS)) {
+    for (const r of b.recipes ?? []) {
+      const outPrice = RESOURCES[r.outputId]?.basePrice ?? 0;
+      const inCost = r.inputs.reduce((sum, inp) => sum + (RESOURCES[inp.itemId]?.basePrice ?? 0) * inp.qty, 0);
+      const costPerUnit = inCost / Math.max(0.0001, r.outputQty);
+      if (costPerUnit > outPrice * 1.25) {
+        flagged.push(`${bId}/${r.outputId}: in $${costPerUnit.toFixed(2)} > 1.25 * out $${outPrice.toFixed(2)}`);
+      }
+    }
+  }
+  assert.deepEqual(flagged, [], `Found inverted recipes: ${flagged.join('; ')}`);
+
+  // Specifically verify Launch Pad / Aerospace research is economically viable
+  const launchRec = BUILDINGS.launch_pad.recipes.find((r) => r.outputId === 'aerospace_research');
+  assert.ok(launchRec, 'Expected aerospace_research recipe on launch_pad');
+  const launchIn = launchRec!.inputs.reduce((sum, inp) => sum + (RESOURCES[inp.itemId]?.basePrice ?? 0) * inp.qty, 0);
+  const launchInPerUnit = launchIn / Math.max(1, launchRec!.outputQty);
+  const launchWagePerUnit = (AVERAGE_SALARY * (BUILDINGS.launch_pad.salaryModifier ?? 1)) / Math.max(0.1, launchRec!.l1UnitsPerHour ?? 1);
+  assert.ok(launchInPerUnit < RESOURCES.aerospace_research.basePrice, `Launch Pad input/unit $${launchInPerUnit.toFixed(2)} should be < base price $${RESOURCES.aerospace_research.basePrice}`);
+  assert.ok(launchInPerUnit + launchWagePerUnit < RESOURCES.aerospace_research.basePrice * 0.96, 'Launch Pad should be profitable at baseline after 4% fee');
+
+  // Verify baselineRoute + deltaVsLive are populated in simulateBatchRoutes
+  const s = createInitialState();
+  const [co] = makeBatchCompanies(s, 1);
+  const parsed = new Map([
+    [
+      co.id,
+      [
+        {
+          id: 'A',
+          label: 'Boosted Power',
+          rationale: 'Higher level',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 4, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+        {
+          id: 'B',
+          label: 'Water Line',
+          rationale: 'Pump water',
+          buildings: [{ plotIndex: 0, buildingType: 'reservoir', level: 2, targetItemId: 'water', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+        {
+          id: 'C',
+          label: 'Farm Line',
+          rationale: 'Grow grain',
+          buildings: [{ plotIndex: 0, buildingType: 'farm', level: 2, targetItemId: 'grain', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+      ],
+    ],
+  ]);
+  const res = simulateBatchRoutes(s, [co], parsed);
+  const sim = res.simulations[0];
+  assert.ok(sim.baselineRoute, 'Expected baselineRoute to be populated');
+  assert.equal(sim.baselineRoute!.id, 'LIVE');
+  assert.ok(sim.deltaVsLive, 'Expected deltaVsLive to be populated');
+  const best = sim.routes.find((r) => r.isBest)!;
+  assert.equal(sim.deltaVsLive!.profit24hDelta, Math.round(best.estNetProfit24h - sim.baselineRoute!.estNetProfit24h));
+  assert.equal(sim.deltaVsLive!.rev24hDelta, Math.round(best.estRevenue24h - sim.baselineRoute!.estRevenue24h));
+  assert.equal(sim.deltaVsLive!.cost24hDelta, Math.round(best.estInputCost24h - sim.baselineRoute!.estInputCost24h));
+});
+
+test('17. Higher profit beats high Self% even for Self-Reliant firms, and no winning plan is ever net negative', () => {
+  const s = createInitialState();
+  const [co, lossCo] = makeBatchCompanies(s, 2);
+  co.id = 'vanguard_auto';
+  co.name = 'Vanguard Auto';
+  co.cash = 1_000_000;
+  s.aiCompanies![co.id] = co;
+
+  // Case A: Lower-profit high-self route vs much higher-profit lower-self route on a vertical_integrator
+  const simProfit = simulateBatchRoutes(
+    s,
+    [co],
+    new Map([
+      [
+        co.id,
+        [
+          {
+            id: 'A',
+            label: 'Self-Sufficient Low Profit',
+            rationale: 'Makes its own water and power',
+            buildings: [
+              { plotIndex: 0, buildingType: 'power_plant', level: 2, targetItemId: 'power', stageRole: 'input', quality: 0, hours: 24 },
+              { plotIndex: 1, buildingType: 'reservoir', level: 2, targetItemId: 'water', stageRole: 'input', quality: 0, hours: 24 },
+              { plotIndex: 2, buildingType: 'farm', level: 5, targetItemId: 'grain', stageRole: 'output', quality: 0, hours: 24 },
+            ],
+          },
+          {
+            id: 'B',
+            label: 'Specialized High Profit',
+            rationale: 'Buys inputs to maximize daily net profit',
+            buildings: [
+              { plotIndex: 0, buildingType: 'electronics_factory', level: 8, targetItemId: 'smart_phones', stageRole: 'output', quality: 0, hours: 24 },
+              { plotIndex: 1, buildingType: 'electronics_factory', level: 8, targetItemId: 'laptops', stageRole: 'output', quality: 0, hours: 24 },
+            ],
+          },
+        ],
+      ],
+    ])
+  ).simulations[0];
+  const routeA = simProfit.routes.find((r) => r.id === 'A')!;
+  const routeB = simProfit.routes.find((r) => r.id === 'B')!;
+  assert.ok(routeB.estNetProfit24h > routeA.estNetProfit24h * 1.4, `Expected B net (${routeB.estNetProfit24h}) >> A net (${routeA.estNetProfit24h})`);
+  assert.ok((routeB.profitScore ?? 0) > (routeA.profitScore ?? 0), `Expected non-saturating profitScore B (${routeB.profitScore}) > A (${routeA.profitScore})`);
+  assert.equal(simProfit.bestRouteId, 'B', `Much higher profit route B (score ${routeB.balanceScore}, net ${routeB.estNetProfit24h}) must beat lower-profit route A (score ${routeA.balanceScore}, net ${routeA.estNetProfit24h})`);
+
+  // Case B: All submitted routes are strictly net negative (e.g. research labs burning high wages with no offset)
+  const lossRes = simulateBatchRoutes(
+    s,
+    [lossCo],
+    new Map([
+      [
+        lossCo.id,
+        [
+          {
+            id: 'A',
+            label: 'Loss Lab 1',
+            rationale: 'Burns wages',
+            buildings: [
+              { plotIndex: 0, buildingType: 'physics_laboratory', level: 4, targetItemId: 'energy_research', stageRole: 'research', quality: 0, hours: 24 },
+            ],
+          },
+          {
+            id: 'B',
+            label: 'Loss Lab 2',
+            rationale: 'Burns even more wages',
+            buildings: [
+              { plotIndex: 0, buildingType: 'physics_laboratory', level: 6, targetItemId: 'mining_research', stageRole: 'research', quality: 0, hours: 24 },
+            ],
+          },
+        ],
+      ],
+    ])
+  );
+  const lossSim = lossRes.simulations[0];
+  const lossBest = lossSim.routes.find((r) => r.isBest)!;
+  assert.ok(lossBest.estNetProfit24h >= 0, `Winning plan must NEVER be net negative, got ${lossBest.estNetProfit24h}`);
+  assert.ok(
+    lossRes.warnings.some((w) => w.includes('auto-repaired winning plan')),
+    'Expected warning explaining auto-repair of all-negative routes'
+  );
+});
+
+test('18. Regression guards for BATCH-1798812688695-516: duplicate pairs, hours:0 preservation, amenity/research roles, Q unlock cap, rationale leak & splice guards', () => {
+  const s = createInitialState();
+  const [verdant, ironclad] = makeBatchCompanies(s, 2);
+  verdant.id = 'verdant';
+  verdant.name = 'Verdant Agro Holdings';
+  verdant.qualityUnlocks = {};
+  ironclad.id = 'ironclad';
+  ironclad.name = 'Ironclad Industrial';
+  ironclad.qualityUnlocks = {};
+  s.aiCompanies![verdant.id] = verdant;
+  s.aiCompanies![ironclad.id] = ironclad;
+
+  // 1) Pass 1 duplicate route pair (A === C), intentionally idled launch_pad/sales_offices with no item,
+  //    amenity park at hours:0, and launch_pad mistakenly tagged stageRole: "r"
+  const p1Raw = JSON.stringify({
+    c: [
+      {
+        id: 'verdant',
+        th: 'Pass 1 test',
+        r: [
+          [
+            'A',
+            'Base Farm',
+            'Apples + idle park + launch pad',
+            [
+              [0, 'farm', 5, 'apples', 'o', 0, 24],
+              [1, 'park', 2, '', 'r', 0, 0],
+              [2, 'launch_pad', 2, '', 'r', 0, 0],
+              [3, 'sales_offices', 2, '', 'r', 0, 0],
+              [4, 'grocery', 2, 'apples', 'r', 0, 0],
+            ],
+            'Run',
+            0,
+          ],
+          [
+            'B',
+            'Alt Water',
+            'Pump water',
+            [
+              [0, 'reservoir', 3, 'water', 'i', 0, 24],
+              [1, 'park', 2, '', 'o', 0, 0],
+            ],
+            'Run',
+            0,
+          ],
+          [
+            'C',
+            'Duplicate Of A',
+            'Copied A',
+            [
+              [0, 'farm', 5, 'apples', 'o', 0, 24],
+              [1, 'park', 2, '', 'r', 0, 0],
+              [2, 'launch_pad', 2, '', 'r', 0, 0],
+              [3, 'sales_offices', 2, '', 'r', 0, 0],
+              [4, 'grocery', 2, 'apples', 'r', 0, 0],
+            ],
+            'Run',
+            0,
+          ],
+        ],
+      },
+    ],
+  });
+  const p1Parsed = parseBatchCandidateRoutes(p1Raw, [verdant], ['A', 'B', 'C']);
+  const p1Sim = simulateBatchRoutes(s, [verdant], p1Parsed.byCompanyId, {
+    thoughtsByCompanyId: p1Parsed.thoughtsByCompanyId,
+  });
+  const p1A = p1Sim.simulations[0].routes.find((r) => r.id === 'A')!;
+
+  // Duplicate pair A === C warned in Pass 1
+  assert.ok(
+    p1Sim.warnings.some((w) => w.includes('Pass 1') && w.includes('A === C')),
+    `Expected Pass 1 duplicate route pair warning (A === C), got: ${JSON.stringify(p1Sim.warnings)}`
+  );
+  // Idled launch_pad and sales_offices produce no noisy substitution warning and stay unassigned
+  assert.ok(
+    !p1Sim.warnings.some((w) => w.includes('substituted') && (w.includes('launch_pad') || w.includes('sales_offices'))),
+    `Expected no substitution warning for intentionally idled launch_pad/sales_offices, got: ${JSON.stringify(p1Sim.warnings)}`
+  );
+  const p1Park = p1A.buildings.find((b) => b.buildingType === 'park')!;
+  const p1LaunchPad = p1A.buildings.find((b) => b.buildingType === 'launch_pad')!;
+  const p1Grocery = p1A.buildings.find((b) => b.buildingType === 'grocery')!;
+  assert.equal(p1Park.stageRole, 'output', 'park must never classify as retail');
+  assert.equal(p1LaunchPad.stageRole, 'research', 'launch_pad must always classify as research, never retail');
+  assert.equal(p1LaunchPad.activeHours, 0);
+  assert.equal(p1Grocery.activeHours, 0);
+  // Idle hours bottleneck should count launch_pad (24) + sales_offices (24) + grocery (24) = 72h, NOT park
+  assert.ok(
+    p1A.bottlenecks.some((bn) => bn.includes('72h/24h')),
+    `Expected park hours:0 to be excluded from idlePenalty (72h total), got: ${JSON.stringify(p1A.bottlenecks)}`
+  );
+
+  // 2) Pass 2 malformed rationale leak, >3 spliced routes, duplicate route IDs,
+  //    hours:0 preservation, un-unlocked Q1 clamping, and cross-company buildingType overwrite rejection
+  const p2Corrupted = JSON.stringify({
+    companies: [
+      {
+        companyId: 'verdant',
+        thought: 'Patched A2 while keeping idled plots at 0h',
+        routes: [
+          {
+            id: 'A2',
+            from: 'A',
+            label: 'Un-unlocked Q1 Attempt',
+            rationale: 'Upgrade apples without R&D',
+            changes: [
+              // Same buildingType (farm) with un-unlocked quality: 1 -> clamped to Q0
+              { plotIndex: 0, buildingType: 'farm', level: 5, targetItemId: 'apples', stageRole: 'output', quality: 1 },
+              // Cross-company spliced plot overwrite (mine overwriting park on plot 1) -> rejected!
+              { plotIndex: 1, buildingType: 'mine', level: 6, targetItemId: 'iron_ore', stageRole: 'input', quality: 0, hours: 24 },
+            ],
+          },
+          {
+            id: 'B2',
+            from: 'B',
+            label: 'Keep B2',
+            rationale: 'Alternative water route',
+            changes: [{ plotIndex: 0, buildingType: 'reservoir', level: 4, targetItemId: 'water', stageRole: 'input', quality: 0, hours: 24 }],
+          },
+          {
+            id: 'C2',
+            from: 'C',
+            label: 'Corrupted Tail',
+            rationale: 'Sustainable long-term yield.}],thought:"ironclad"',
+            changes: [{ plotIndex: 0, buildingType: 'farm', level: 6, targetItemId: 'apples', stageRole: 'output', quality: 0, hours: 24 }],
+          },
+          // Duplicate route ID and extra spliced routes beyond 3 -> dropped with warnings
+          { id: 'A2', from: 'A', label: 'Ironclad Ore Maximize', rationale: 'Spliced' },
+          { id: 'D2', from: 'A', label: 'Ironclad Steel Factory', rationale: 'Spliced' },
+        ],
+      },
+    ],
+  });
+  const p2Parsed = parseBatchCandidateRoutes(p2Corrupted, [verdant, ironclad], ['A2', 'B2', 'C2']);
+  const vRoutes = p2Parsed.byCompanyId.get('verdant')!;
+  assert.equal(vRoutes.length, 3, 'Verdant must be capped at 3 deduplicated routes');
+  assert.equal(vRoutes.find((r) => r.id === 'C2')!.rationale, 'Sustainable long-term yield.');
+  assert.ok(p2Parsed.warnings.some((w) => w.includes('malformed JSON fragment')));
+  assert.ok(p2Parsed.warnings.some((w) => w.includes('duplicate route ID "A2"')));
+  assert.ok(p2Parsed.warnings.some((w) => w.includes('extra route "D2"')));
+
+  const p2Sim = simulateBatchRoutes(s, [verdant], p2Parsed.byCompanyId, {
+    pass1BestByCompanyId: new Map([['verdant', p1Sim.simulations[0].routes.find((r) => r.isBest)!]]),
+    pass1RoutesByCompanyId: new Map([['verdant', p1Sim.simulations[0].routes]]),
+    thoughtsByCompanyId: p2Parsed.thoughtsByCompanyId,
+  });
+  const a2 = p2Sim.simulations[0].routes.find((r) => r.id === 'A2')!;
+  const a2Farm = a2.buildings.find((b) => b.buildingType === 'farm')!;
+  const a2Grocery = a2.buildings.find((b) => b.buildingType === 'grocery')!;
+  const a2LaunchPad = a2.buildings.find((b) => b.buildingType === 'launch_pad')!;
+  assert.equal(a2Farm.quality, 0, 'Un-unlocked Q1 must be clamped back to Q0');
+  assert.equal(a2Grocery.activeHours, 0, 'Pass 1 idled grocery (hours: 0) must stay 0h in Pass 2');
+  assert.equal(a2LaunchPad.activeHours, 0, 'Pass 1 idled launch_pad (hours: 0) must stay 0h in Pass 2');
+  assert.ok(!a2.buildings.some((b) => b.buildingType === 'mine'), 'Cross-company mine patch must not overwrite park');
+  assert.ok(p2Sim.warnings.some((w) => w.includes('above unlocked Q0')));
+  assert.ok(p2Sim.warnings.some((w) => w.includes('Rejected patch on plot 1')));
+});
+
+test('19. Pass 2 profit-regression guard prevents big profit drops vs Pass 1 BEST while allowing small dips', () => {
+  const s = createInitialState();
+  const [co] = makeBatchCompanies(s, 1);
+  // Give the company a high-profit Pass 1 plan on power_plant Lv 10
+  co.plots = [
+    { index: 0, buildingType: 'power_plant', level: 10, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 },
+  ];
+  const p1Parsed = new Map([
+    [
+      co.id,
+      [
+        {
+          id: 'A',
+          label: 'Power Lv10',
+          rationale: 'Strong baseline',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 10, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+        {
+          id: 'B',
+          label: 'Power Lv9',
+          rationale: 'Alt',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 9, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+        {
+          id: 'C',
+          label: 'Power Lv8',
+          rationale: 'Alt',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 8, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+      ],
+    ],
+  ]);
+  const p1Sim = simulateBatchRoutes(s, [co], p1Parsed);
+  const p1Best = p1Sim.simulations[0].routes.find((r) => r.isBest)!;
+  assert.ok(p1Best.estNetProfit24h > 0, `Expected positive P1 best, got ${p1Best.estNetProfit24h}`);
+
+  // Case A: ALL Pass 2 routes drop hugely (Lv 10 -> Lv 1) -> must keep Pass 1 best as *_KEEP with warning
+  const p2BigDropParsed = new Map([
+    [
+      co.id,
+      [
+        {
+          id: 'A2',
+          label: 'Tiny Power 1',
+          rationale: 'Way worse',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 1, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+        {
+          id: 'B2',
+          label: 'Tiny Power 2',
+          rationale: 'Still way worse',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 2, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+        {
+          id: 'C2',
+          label: 'Tiny Power 3',
+          rationale: 'Still worse',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 3, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+      ],
+    ],
+  ]);
+  const p2BigDropSim = simulateBatchRoutes(s, [co], p2BigDropParsed, {
+    pass1BestByCompanyId: new Map([[co.id, p1Best]]),
+    pass1RoutesByCompanyId: new Map([[co.id, p1Sim.simulations[0].routes]]),
+  });
+  const keptBest = p2BigDropSim.simulations[0].routes.find((r) => r.isBest)!;
+  assert.ok(keptBest.id.endsWith('_KEEP'), `Expected *_KEEP fallback on huge profit drop, got ${keptBest.id}`);
+  assert.equal(keptBest.estNetProfit24h, p1Best.estNetProfit24h);
+  assert.ok(
+    p2BigDropSim.warnings.some((w) => w.includes('below Pass 1 best') || w.includes('preserved Pass 1 best')),
+    `Expected profit-regression warning, got: ${JSON.stringify(p2BigDropSim.warnings)}`
+  );
+
+  // Case B: One Pass 2 route stays within small dip (same Lv 10) while another drops hugely -> picks the non-regressing sibling
+  const p2MixedParsed = new Map([
+    [
+      co.id,
+      [
+        {
+          id: 'A2',
+          label: 'Keep Lv10',
+          rationale: 'Equal profit',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 10, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+        {
+          id: 'B2',
+          label: 'Drop Lv1',
+          rationale: 'Bad',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 1, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+        {
+          id: 'C2',
+          label: 'Drop Lv2',
+          rationale: 'Bad',
+          buildings: [{ plotIndex: 0, buildingType: 'power_plant', level: 2, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 }],
+        },
+      ],
+    ],
+  ]);
+  const p2MixedSim = simulateBatchRoutes(s, [co], p2MixedParsed, {
+    pass1BestByCompanyId: new Map([[co.id, p1Best]]),
+    pass1RoutesByCompanyId: new Map([[co.id, p1Sim.simulations[0].routes]]),
+  });
+  const mixedBest = p2MixedSim.simulations[0].routes.find((r) => r.isBest)!;
+  assert.equal(mixedBest.id, 'A2', 'Expected A2 (non-regressing) to win without needing _KEEP');
 });

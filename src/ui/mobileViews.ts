@@ -15,6 +15,7 @@ import {
   sanitizeItemQuality,
 } from '../data/catalog';
 import {
+  AUCTIONS_LOCKED,
   getAccountingOverheadBreakdown,
   getBondsPurchasedTotal,
   getBondsSoldTotal,
@@ -37,6 +38,13 @@ import {
   hasEnoughCash,
   isInventoryLocked,
 } from '../sim/engine';
+import {
+  getCombinedOrderBookWithPlayer,
+  getLiveExchangeState,
+  hasLiveExchangeState,
+  isTradeableOnExchange,
+  syncAllBooksToGameMarket,
+} from '../sim/liveExchange';
 import type { B2BContract, BuildingAuction, GameState, HqSubTab, ResourceCategory, ResourceId, TransactionEntry } from '../types';
 import { DEFAULT_AI_BATCH_SIZE, type AiCompanyState, type AiDecisionLogEntry } from '../ai/types';
 import { renderAiLoadingCardHtml, renderBatchRunTracesHtml, type AiLabState } from './aiLab';
@@ -448,6 +456,10 @@ export function computeMobileMarketAction(
   const spotPrice = getSpotPrice(s, itemId, quality);
   const owned = Math.floor(getLotQty(s, itemId, quality));
   const feeRate = getMarketFeeRate(s);
+  if (isTradeableOnExchange(itemId) && !hasLiveExchangeState(s)) {
+    getLiveExchangeState(s);
+    syncAllBooksToGameMarket(s, true);
+  }
   const book = getQualityOrderBook(s, itemId, quality);
 
   // Order book sweep calculation matching Screenshot 225004:
@@ -536,6 +548,12 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
 
   const supportsQ = itemSupportsQuality(item.id);
   const q = sanitizeItemQuality(item.id, s.selectedMarketQuality);
+  const isLiveTradable = isTradeableOnExchange(item.id);
+  if (isLiveTradable && !hasLiveExchangeState(s)) {
+    getLiveExchangeState(s);
+    syncAllBooksToGameMarket(s, true);
+  }
+  const liveSnap = isLiveTradable ? getCombinedOrderBookWithPlayer(s, item.id, q) : null;
   const book = getQualityOrderBook(s, item.id, q);
   const side = draft.mobileMarketSide === 'sell' ? 'sell' : 'buy';
 
@@ -567,12 +585,18 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
 
   const calc = computeMobileMarketAction(s, item.id, q, draft.mobileMarketQty, side);
 
+  const hasReserveAsk = side === 'buy' && rawOrders.some((ord) => Boolean(ord.isReserve));
+  const waitingDemandTotal = liveSnap ? liveSnap.waitingDemand.reduce((acc, d) => acc + Math.max(0, d.qtyRemaining), 0) : 0;
+
   const rowsHtml =
     rawOrders.length === 0
-      ? `<div class="mob-empty-state">Wow! Such empty</div>`
+      ? `<div class="mob-empty-state">${side === 'sell' && waitingDemandTotal > 0 ? `${Math.round(waitingDemandTotal).toLocaleString('en-US')}u waiting demand on Exchange` : 'Wow! Such empty'}</div>`
       : rawOrders
           .map((ord, idx) => {
-            const sellerName = ord.seller ?? (side === 'buy' ? `Trader #${idx + 1}` : `Buyer #${idx + 1}`);
+            const isReserve = Boolean(ord.isReserve);
+            const sellerName = isReserve
+              ? 'Central Reserve'
+              : ord.seller ?? (side === 'buy' ? `Trader #${idx + 1}` : `Buyer #${idx + 1}`);
             const rowQ = ord.quality ?? q;
             const rankFromBottom = rawOrders.length - 1 - idx;
             const isFilled = calc.qty > 0 && rankFromBottom < calc.filledCount;
@@ -589,6 +613,7 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
                 <div class="mob-mkt-seller">
                   ${companyAvatarSvg(sellerName)}
                   <span class="mob-mkt-sname">${esc(sellerName)}</span>
+                  ${isReserve ? `<span class="tag warn" style="font-size:9px;margin-left:4px;">Reserve</span>` : ''}
                 </div>
                 <div class="mob-mkt-right">
                   ${supportsQ ? qualityBadgeHtml(rowQ) : ''}
@@ -615,6 +640,8 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
           <button class="mob-mkt-nav-arr" data-action="mob-mkt-open-item" data-item="${nextItem.id}" aria-label="Next item">»</button>
         </div>
       </div>
+
+      ${hasReserveAsk ? `<div class="mob-warn-banner" style="margin:4px 8px 0;padding:5px 8px;font-size:11px;">Low Supply · Central Reserve liquidity active at a scarcity premium. Real producers match first.</div>` : ''}
 
       <div class="mob-mkt-book-wrap">
         <img class="mob-mkt-watermark" src="${getItemArtworkUrl(item.id)}" alt="" aria-hidden="true" />
@@ -1136,6 +1163,28 @@ function renderMobileAuctionCardHtml(auc: BuildingAuction, s: GameState, draft: 
 }
 
 function renderMobileExchangeAuctionsHtml(s: GameState, draft: UiDraft): string {
+  if (AUCTIONS_LOCKED) {
+    return `
+      <div class="mob-sheet-scroll mob-exch-page" data-scroll-id="mob-mkt-auctions">
+        <div class="mob-exch-hdr">
+          <div class="mob-exch-hdr-left">
+            ${uiIconImg('ex_gavel', 15, 'mob-ui-ico-sm')}
+            <span>Building auctions</span>
+          </div>
+          <span class="tag blue">Coming Soon</span>
+        </div>
+        <div class="sub-card" style="align-items:center;text-align:center;padding:28px 18px;gap:8px;max-width:440px;margin:20px auto;">
+          <div style="font-size:28px;" aria-hidden="true">🔨</div>
+          <div style="font-size:16px;font-weight:700;">Auctions — Coming Soon</div>
+          <div class="tiny muted" style="line-height:1.5;">
+            Sealed-bid building auctions and listing are paused while the live Exchange rolls out.
+          </div>
+          <button class="btn btn-xs btn-primary" data-action="mob-mkt-subtab" data-sub="resources" style="margin-top:6px;">Back to Live Exchange</button>
+        </div>
+      </div>
+    `;
+  }
+
   const tab = draft.mobAuctionTab || 'all';
   const filterType = draft.mobAuctionFilterType || 'all';
   const all = s.auctions ?? [];

@@ -1638,14 +1638,15 @@ const BATCH_PASS1_SYSTEM_PROMPT = [
   '- ROBOTS & UPGRADE LOCK RULE: `install_robots` gives ~3% wage discount on mature plots, BUT robotized buildings CANNOT be upgraded directly — you MUST plan `remove_robots` first (50% Q0 refund) before `upgrade_building` on that plot!',
   '- R&D QUALITY UNLOCKS: Evaluate buying research units (`plant_research`, `energy_research`, `mining_research`, `electronics_research`, `automotive_research`, `fashion_research`, `aerospace_research`, `chemistry_research`) + `apply_research` when higher quality unlocks strong margins.',
   'AMENITY/SERVICE RULE: Do NOT assign a `targetItemId` (e.g. "power") to non-production amenity/service buildings (`park`, `lake`, `temple`, `bank`, `academy`). Omit/use "" for their item slot.',
+  'IDLE & HARD PROFIT RULE: If any building has no profitable recipe under live market prices, set its `activeHours: 0` (idle) instead of bleeding cash 24h/day. Plots intentionally set to `activeHours: 0` (including `launch_pad`, `sales_offices`, or unprofitable stores/labs) stay idle without item substitution. NEVER submit a winning plan with negative total Net/24h (< $0), and do NOT sacrifice major profit (>20% lower Net/24h) solely for higher self-sufficiency.',
   'FORMULAS: wage/hr=baseWageL1*lv*(1+ao/100)*(robots?0.97:1); inputQ>=targetQ-1; Exch buy 0%/0tr, sell 4%/1tr; B2B 0%/0.5tr; max 4h/block. Never invent items, prices, recipes, or plot indices.',
   'TUPLE SCHEMA (EXACTLY 7 elements — do NOT include a robots flag and do NOT put daily output in q!):',
   '[plotIdx, buildingType, level, targetItemId, stageRole, qualityInt0to12, activeHours0to24]',
-  'Concrete example: [0,"farm",5,"apples","o",0,24]  (stageRole legend: "i"=input, "m"=mid, "o"=output, "r"=retail, "d"=research).',
+  'Concrete example: [0,"farm",5,"apples","o",0,24]  (stageRole legend: "i"=input, "m"=mid, "o"=output, "r"=retail, "d"=research; `launch_pad` is always "d").',
   'OUTPUT: ONE MINIFIED SINGLE-LINE STRICT RFC-8259 JSON OBJECT (NO prose, NO trailing commas, NO comments):',
   '{"c":[{"id":"<exact id>","th":"<1 concise sentence covering strat + growth/upgrades/robots/R&D>","r":[["A","<3-5 words>","<4-8 words>",[[0,"farm",5,"apples","o",0,24],[1,"reservoir",2,"water","i",0,24]],"<short>",0],["B",...],["C",...]]}]}',
   'FULL-CAMPUS REQUIREMENT: Each route MUST assign ALL owned non-empty plots (and may include planned new builds on emptyPlots when cash allows). Do NOT emit a 1-building stub when the company owns multiple plots — list one 7-element tuple per active plot.',
-  'Include ALL companies in the batch with 3 GENUINELY DISTINCT routes each: A=Immediate Profit/Specialization/B2B, B=Balanced Growth/Upgrades/Constructs (respecting remove_robots before upgrading robotized plots), C=Long-Term Compounding (vertical supply, R&D quality push, or install_robots on mature plots). NEVER emit 3 identical routes. Keep strings ultra-short (3-6 words) so ALL companies fit without truncation.',
+  'Include ALL companies in the batch with 3 GENUINELY DISTINCT routes each: A=Immediate Profit/Specialization/B2B, B=Balanced Growth/Upgrades/Constructs (respecting remove_robots before upgrading robotized plots), C=Long-Term Compounding (vertical supply, R&D quality push, or install_robots on mature plots). Route C MUST differ from Route A by changing at least 1 building\'s targetItemId, level, activeHours, or adding/removing a plot! NEVER duplicate A into C or emit 3 identical routes. Keep strings ultra-short (3-6 words) so ALL companies fit without truncation.',
 ].join('\n');
 
 const BATCH_PASS2_SYSTEM_PROMPT = [
@@ -1659,15 +1660,19 @@ const BATCH_PASS2_SYSTEM_PROMPT = [
   '- Exploit profitable cross-company `b2bMatches` with `send_contract`.',
   'GROWTH & ROBOTS RULES:',
   '- Actively plan `construct_building` on `emptyPlots` (`exp`), `upgrade_building` (`upg`), `install_robots` (~3% wage discount on mature plots), and R&D quality unlocks (`market_buy` research units like `plant_research`, `energy_research`, `mining_research`, `electronics_research`, `automotive_research`, `fashion_research`, `aerospace_research`, `chemistry_research` + `apply_research`).',
+  '- QUALITY UNLOCK RULE: NEVER set `quality` above the company\'s unlocked `planMeta.qU` value for that item without actually planning/emitting `apply_research` first! Setting un-unlocked Q1+ is clamped back to unlocked Q in simulation.',
   '- UPGRADE LOCK: Robotized buildings CANNOT be upgraded directly! Always emit `remove_robots` (50% Q0 refund) BEFORE `upgrade_building` on the same plot, and only emit `install_robots` AFTER upgrades.',
   '- Do NOT assign `targetItemId` (e.g. "power") to amenity/service buildings (`park`, `lake`, `temple`, `bank`, `academy`).',
+  '- IDLE & HARD PROFIT RULE: If any building has no profitable recipe under live market prices, set its `hours: 0` (idle) instead of bleeding cash 24h/day; Pass 1 plots with `hours: 0` stay idle unless explicitly changed. NEVER submit a winning plan with negative total Net/24h (< $0), NEVER drop more than 5% (or $2,500/24h) below Pass 1 BEST `prof24` (a small dip is allowed only for strategic gains), and do NOT sacrifice major profit solely for higher self-sufficiency.',
   'ROUTE SUBMISSION (`submit_batch_routes` — required for ALL companies in `ALLOWED_COMPANIES`):',
+  '- EXACT SHAPE (use `companyId`, NOT `id`!): {"companies":[{"companyId":"<exact id>","thought":"<1-2 sentences>","routes":[{"id":"A2","from":"A","label":"<short>","rationale":"<1 sentence>","changes":[{"plotIndex":0,"buildingType":"farm","level":6,"targetItemId":"seeds","stageRole":"output","quality":0,"hours":24}],"plannedUpgrades":["..."]},{"id":"B2",...},{"id":"C2",...}]}]}',
+  '- Keep `rationale`, `label`, and `thought` plain text with NO raw braces (`{}`), brackets (`[]`), or unescaped double quotes (`"`) inside strings so JSON never splices across companies.',
   '- Submit 3 GENUINELY DISTINCT improved routes (`A2`, `B2`, `C2`) and a concise `thought` per company:',
   '  * `A2`: Immediate profit / specialization / B2B trade.',
   '  * `B2`: Balanced growth / upgrades / new builds (respecting `remove_robots` before upgrading robotized plots).',
   '  * `C2`: Long-term compounding via vertical supply, R&D quality push, or `install_robots` on mature plots.',
-  '- Use exact field name `from` (NOT `type`!) when patching from a Pass 1 route ("A", "B", or "C"). NEVER emit bare `{id, label, rationale, from}` stubs or 3 identical routes! Always provide either full `buildings` OR `from` + non-empty `changes`/`remove`. Use `plannedUpgrades` to note concrete capex/robot/R&D steps.',
-  '- Use `stageRole` from `input|mid|output|retail|research` and integer `quality` 0..12 (NOT daily output).',
+  '- Use exact field name `from` (NOT `type`!) when patching from a Pass 1 route ("A", "B", or "C"). NEVER emit bare `{id, label, rationale, from}` stubs or duplicate routes! Always provide either full `buildings` OR `from` + non-empty `changes`/`remove`. Use `plannedUpgrades` to note concrete capex/robot/R&D steps.',
+  '- Use `stageRole` from `input|mid|output|retail|research` (`launch_pad` is always `research`) and integer `quality` 0..12 within `planMeta.qU` (NOT daily output).',
   'OPERATIONAL TOOL CALLS (required `companyId` on every call — emit in the SAME turn alongside `submit_batch_routes`, executed in this exact dependency order):',
   '1) `remove_robots` (before `upgrade_building` on any robotized plot)',
   '2) `upgrade_building` & `construct_building`',
@@ -1920,6 +1925,14 @@ export async function runBatchedStrategicReview(
       const argCompanies = sc.arguments?.companies;
       if (Array.isArray(argCompanies)) {
         mergedCompanies.push(...argCompanies);
+      } else if (argCompanies && typeof argCompanies === 'object') {
+        for (const [cid, val] of Object.entries(argCompanies as Record<string, unknown>)) {
+          if (val && typeof val === 'object' && !Array.isArray(val)) {
+            mergedCompanies.push({ companyId: cid, ...(val as Record<string, unknown>) });
+          } else if (Array.isArray(val)) {
+            mergedCompanies.push({ companyId: cid, routes: val });
+          }
+        }
       }
     }
     submittedRoutesJson =
@@ -1944,17 +1957,85 @@ export async function runBatchedStrategicReview(
 
     if (submitRouteCalls.length > 0) {
       const aiPlanned = p2Sim.simulations.filter((sim) => sim.planSource !== 'fallback').length;
+      const topKeys = Object.keys(submitRouteCalls[0].arguments ?? {});
+      if (aiPlanned === 0) {
+        // Surface raw emitted arguments cleanly in AI Lab traces when schema parsing yielded 0 planned companies
+        submittedRoutesJson = JSON.stringify(submitRouteCalls[0].arguments ?? {}, null, 2);
+        p2Warnings.push(
+          `submit_batch_routes schema parse yielded 0/${batch.length} planned companies (arg keys: ${topKeys.join(', ') || 'none'}).`
+        );
+      }
       pass2ToolTraces.push({
         companyId: 'BATCH',
         name: SUBMIT_BATCH_ROUTES_TOOL_NAME,
-        args: { companiesCount: p2Parsed.byCompanyId.size },
+        args: { companiesCount: p2Parsed.byCompanyId.size, topKeys },
         ok: aiPlanned > 0,
-        resultSummary: `Captured structured A2/B2/C2 routes for ${aiPlanned}/${batch.length} companies (simulated pre-mutation).`,
+        resultSummary:
+          aiPlanned > 0
+            ? `Captured structured A2/B2/C2 routes for ${aiPlanned}/${batch.length} companies (simulated pre-mutation).`
+            : `Schema parse error: 0/${batch.length} companies parsed from submit_batch_routes (keys: ${topKeys.join(', ') || 'none'}).`,
       });
       if (operationalCalls.length === 0) {
-        p2Warnings.push(
-          'Pass 2 called submit_batch_routes but emitted 0 operational tool calls in the same turn.'
-        );
+        if (aiPlanned > 0) {
+          // Deterministic fallback commit: persist each AI-planned company's winning route into its strategic plan
+          let fallbackCommitted = 0;
+          for (const sim of p2Sim.simulations) {
+            if (sim.planSource === 'fallback') continue;
+            const best = sim.routes.find((r) => r.isBest) ?? sim.routes[0];
+            if (!best) continue;
+            const planSteps = [
+              ...(best.plannedUpgrades ?? []),
+              ...(best.plannedActions ? [best.plannedActions] : []),
+              `Execute ${best.id} (${best.label}) — est net $${best.estNetProfit24h.toLocaleString()}/24h`,
+            ].slice(0, 6);
+            const fallbackArgs = {
+              companyId: sim.companyId,
+              currentGoal: `[${best.id}] ${best.label}`.slice(0, 120),
+              horizonHours: 24,
+              phase: 'optimization',
+              optionsConsidered: sim.routes
+                .map((r) => `${r.id}: ${r.label} (net $${r.estNetProfit24h}, score ${r.balanceScore})`)
+                .join(' | ')
+                .slice(0, 300),
+              reasoningSummary: (sim.companyThought || best.rationale || best.label).slice(0, 240),
+              planSteps,
+            };
+            const tr = executeBatchedAiTool(
+              workState,
+              allowedCompanyIds,
+              sim.companyId,
+              'update_long_term_plan',
+              fallbackArgs,
+              undefined,
+              undefined
+            );
+            if (tr.ok) fallbackCommitted++;
+            pass2ToolTraces.push({
+              companyId: sim.companyId,
+              name: 'update_long_term_plan',
+              args: fallbackArgs,
+              ok: tr.ok,
+              resultSummary: `[Deterministic Fallback] ${tr.ok ? (tr.summary ?? 'Plan updated') : (tr.reason ?? 'Failed')}`,
+            });
+            const matchedCo = companyMap.get(sim.companyId);
+            if (matchedCo) {
+              appendAiDecisionLog(workState, matchedCo, {
+                brain: brain2,
+                event: 'DAILY_STRATEGIC_REVIEW',
+                action: 'update_long_term_plan',
+                rationale: `[Batch 2-Pass Fallback] Committed ${best.id} (${best.label})`.slice(0, 180),
+                ok: tr.ok,
+              });
+            }
+          }
+          p2Warnings.push(
+            `Pass 2 called submit_batch_routes but emitted 0 operational tool calls in the same turn; applied deterministic fallback update_long_term_plan commit for ${fallbackCommitted}/${aiPlanned} company(ies).`
+          );
+        } else {
+          p2Warnings.push(
+            'Pass 2 called submit_batch_routes but emitted 0 operational tool calls in the same turn.'
+          );
+        }
       }
     }
   }

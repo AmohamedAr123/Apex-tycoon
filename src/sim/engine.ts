@@ -100,7 +100,12 @@ import type {
   AiTriggerEvent,
 } from '../ai/types';
 import {
+  MARKET_MAX_TICK_MOVE_PCT,
+  MARKET_PRICE_CEIL_MULT,
+  MARKET_PRICE_FLOOR_MULT,
   compareAskPriceTime,
+  fillLiveBookForPlayerBuy,
+  getPhaseAdjustedRefPrice,
   hasLiveExchangeState,
   isTradeableOnExchange,
   recordPlayerExchangeImpact,
@@ -2863,101 +2868,131 @@ export function marketBuy(
   const supportsQ = itemSupportsQuality(itemId);
   const maxQ = supportsQ ? 12 : 0;
 
-  // Gather eligible asks across reqQ..maxQ (pure ask-book execution: lowest price first, oldest first on ties)
-  const candidates: Array<{ book: QualityOrderBook; q: number; ask: OrderBookLevel }> = [];
-  for (let q = reqQ; q <= maxQ; q++) {
-    const qb = q === reqQ ? reqBook : entry?.ordersByQuality?.[q];
-    if (!qb || qb.asks.length === 0) continue;
-    for (const ask of qb.asks) {
-      if (ask.qty <= 0) continue;
-      candidates.push({ book: qb, q, ask });
-    }
-  }
-  candidates.sort((a, b) => compareBookAsksOldestFirst(a.ask, b.ask));
-
   let rem = count;
   let filledQty = 0;
   let totalCost = 0;
+  let reserveFilledQty = 0;
   const filledByQ = new Map<number, { qty: number; cost: number }>();
 
-  if (candidates.length > 0) {
-    for (const cand of candidates) {
-      if (rem <= 0) break;
-      const askPrice = Math.max(0.01, cand.ask.price);
-      if (s.cash < askPrice) break;
-      const maxAfford = Math.floor(s.cash / askPrice);
-      const take = Math.min(cand.ask.qty, rem, maxAfford);
-      if (take <= 0) break;
-      const sliceCost = round2(take * askPrice);
-      deductCash(s, sliceCost);
-      addInventory(s, itemId, cand.q, take, askPrice);
-      cand.ask.qty -= take;
-      rem -= take;
-      filledQty += take;
-      totalCost = round2(totalCost + sliceCost);
-      const prev = filledByQ.get(cand.q) ?? { qty: 0, cost: 0 };
-      filledByQ.set(cand.q, { qty: prev.qty + take, cost: round2(prev.cost + sliceCost) });
-    }
-  } else {
-    // Fallback if book had zero asks at purchase time: buy at current spot price
-    const unitPrice = getSpotPrice(s, itemId, reqQ);
-    const estCost = round2(unitPrice * count);
-    if (!hasEnoughCash(s, estCost)) {
+  const useLiveBook = hasLiveExchangeState(s) && isTradeableOnExchange(itemId);
+  if (useLiveBook) {
+    const liveFill = fillLiveBookForPlayerBuy(s, itemId, reqQ, count);
+    if (liveFill.filledQty <= 0) {
+      const minAskPrice = liveFill.minAskPrice || getSpotPrice(s, itemId, reqQ);
       cb?.onSfx?.('error');
-      cb?.onToast?.(`Need $${estCost.toLocaleString()} for market purchase.`, 'bad');
+      cb?.onToast?.(
+        liveFill.remaining > 0 && s.cash < minAskPrice
+          ? `Need at least $${minAskPrice.toFixed(2)} for 1 ${RESOURCES[itemId].name}.`
+          : `No open asks available for ${RESOURCES[itemId].name}${supportsQ ? ` Q${reqQ}+` : ''}.`,
+        'bad'
+      );
       return false;
     }
-    deductCash(s, estCost);
-    addInventory(s, itemId, reqQ, count, unitPrice);
-    filledQty = count;
-    totalCost = estCost;
-    filledByQ.set(reqQ, { qty: count, cost: estCost });
-  }
-
-  if (filledQty <= 0) {
-    const minAskPrice = candidates[0]?.ask.price ?? getSpotPrice(s, itemId, reqQ);
-    cb?.onSfx?.('error');
-    cb?.onToast?.(`Need at least $${minAskPrice.toFixed(2)} for 1 ${RESOURCES[itemId].name}.`, 'bad');
-    return false;
-  }
-
-  if (entry) {
-    entry.volume24h += filledQty;
+    deductCash(s, liveFill.totalCost);
+    for (const [q, slice] of liveFill.filledByQ.entries()) {
+      addInventory(s, itemId, q, slice.qty, slice.cost / Math.max(1, slice.qty));
+      filledByQ.set(q, slice);
+    }
+    filledQty = liveFill.filledQty;
+    totalCost = liveFill.totalCost;
+    rem = liveFill.remaining;
+    reserveFilledQty = liveFill.reserveFilledQty;
+    if (entry) {
+      entry.volume24h += filledQty;
+    }
+  } else {
+    // Gather eligible asks across reqQ..maxQ (pure ask-book execution: lowest price first, oldest first on ties)
+    const candidates: Array<{ book: QualityOrderBook; q: number; ask: OrderBookLevel }> = [];
     for (let q = reqQ; q <= maxQ; q++) {
-      const qb = q === reqQ ? reqBook : entry.ordersByQuality?.[q];
-      if (!qb) continue;
-      qb.asks = qb.asks.filter((a) => a.qty > 0);
-      qb.asks.sort(compareBookAsksOldestFirst);
-      if (q === 0) {
-        entry.asks = qb.asks.map((a) => ({ ...a }));
+      const qb = q === reqQ ? reqBook : entry?.ordersByQuality?.[q];
+      if (!qb || qb.asks.length === 0) continue;
+      for (const ask of qb.asks) {
+        if (ask.qty <= 0) continue;
+        candidates.push({ book: qb, q, ask });
       }
     }
-    if (entry.asks.length === 0) {
-      const fresh = buildOrderBook(
-        entry.price,
-        Math.max(12, Math.round(600 / Math.sqrt(Math.max(0.25, RESOURCES[itemId].basePrice))))
-      );
-      entry.asks = fresh.asks;
-    }
-    if (reqBook.asks.length === 0) {
-      const freshQ = buildOrderBook(
-        reqBook.lastPrice,
-        Math.max(8, Math.round(500 / Math.sqrt(Math.max(0.25, RESOURCES[itemId].basePrice)) / (1 + reqQ * 0.35)))
-      );
-      reqBook.asks = freshQ.asks.map((a) => ({ ...a, quality: reqQ }));
-      if (reqQ === 0) {
-        entry.asks = reqBook.asks.map((a) => ({ ...a }));
+    candidates.sort((a, b) => compareBookAsksOldestFirst(a.ask, b.ask));
+
+    if (candidates.length > 0) {
+      for (const cand of candidates) {
+        if (rem <= 0) break;
+        const askPrice = Math.max(0.01, cand.ask.price);
+        if (s.cash < askPrice) break;
+        const maxAfford = Math.floor(s.cash / askPrice);
+        const take = Math.min(cand.ask.qty, rem, maxAfford);
+        if (take <= 0) break;
+        const sliceCost = round2(take * askPrice);
+        deductCash(s, sliceCost);
+        addInventory(s, itemId, cand.q, take, askPrice);
+        cand.ask.qty -= take;
+        if (cand.ask.isReserve) reserveFilledQty += take;
+        rem -= take;
+        filledQty += take;
+        totalCost = round2(totalCost + sliceCost);
+        const prev = filledByQ.get(cand.q) ?? { qty: 0, cost: 0 };
+        filledByQ.set(cand.q, { qty: prev.qty + take, cost: round2(prev.cost + sliceCost) });
       }
-    }
-    // ECON-02: Value-scaled price impact instead of raw unit count
-    const liquidityUsd = Math.max(25000, RESOURCES[itemId].basePrice * 18000);
-    const impact = Math.min(0.03, totalCost / liquidityUsd);
-    if (reqQ === 0) {
-      entry.price = round2(Math.min(RESOURCES[itemId].basePrice * 1.65, entry.price * (1 + impact)));
-      reqBook.lastPrice = entry.price;
     } else {
-      const baseQ = getSpotPrice(s, itemId, 0) * (1 + Math.log1p(reqQ * 0.45) * 0.22 + reqQ * 0.03);
-      reqBook.lastPrice = round2(Math.min(baseQ * 1.45, reqBook.lastPrice * (1 + impact * 1.25)));
+      // Fallback if book had zero asks at purchase time: buy at current spot price
+      const unitPrice = getSpotPrice(s, itemId, reqQ);
+      const estCost = round2(unitPrice * count);
+      if (!hasEnoughCash(s, estCost)) {
+        cb?.onSfx?.('error');
+        cb?.onToast?.(`Need $${estCost.toLocaleString()} for market purchase.`, 'bad');
+        return false;
+      }
+      deductCash(s, estCost);
+      addInventory(s, itemId, reqQ, count, unitPrice);
+      filledQty = count;
+      totalCost = estCost;
+      filledByQ.set(reqQ, { qty: count, cost: estCost });
+    }
+
+    if (filledQty <= 0) {
+      const minAskPrice = candidates[0]?.ask.price ?? getSpotPrice(s, itemId, reqQ);
+      cb?.onSfx?.('error');
+      cb?.onToast?.(`Need at least $${minAskPrice.toFixed(2)} for 1 ${RESOURCES[itemId].name}.`, 'bad');
+      return false;
+    }
+
+    if (entry) {
+      entry.volume24h += filledQty;
+      for (let q = reqQ; q <= maxQ; q++) {
+        const qb = q === reqQ ? reqBook : entry.ordersByQuality?.[q];
+        if (!qb) continue;
+        qb.asks = qb.asks.filter((a) => a.qty > 0);
+        qb.asks.sort(compareBookAsksOldestFirst);
+        if (q === 0) {
+          entry.asks = qb.asks.map((a) => ({ ...a }));
+        }
+      }
+      if (entry.asks.length === 0) {
+        const fresh = buildOrderBook(
+          entry.price,
+          Math.max(12, Math.round(600 / Math.sqrt(Math.max(0.25, RESOURCES[itemId].basePrice))))
+        );
+        entry.asks = fresh.asks;
+      }
+      if (reqBook.asks.length === 0) {
+        const freshQ = buildOrderBook(
+          reqBook.lastPrice,
+          Math.max(8, Math.round(500 / Math.sqrt(Math.max(0.25, RESOURCES[itemId].basePrice)) / (1 + reqQ * 0.35)))
+        );
+        reqBook.asks = freshQ.asks.map((a) => ({ ...a, quality: reqQ }));
+        if (reqQ === 0) {
+          entry.asks = reqBook.asks.map((a) => ({ ...a }));
+        }
+      }
+      // ECON-02: Value-scaled price impact clamped to shared stability band
+      const liquidityUsd = Math.max(25000, RESOURCES[itemId].basePrice * 18000);
+      const impact = Math.min(MARKET_MAX_TICK_MOVE_PCT, totalCost / liquidityUsd);
+      if (reqQ === 0) {
+        entry.price = round2(Math.min(RESOURCES[itemId].basePrice * MARKET_PRICE_CEIL_MULT, entry.price * (1 + impact)));
+        reqBook.lastPrice = entry.price;
+      } else {
+        const baseQ = getSpotPrice(s, itemId, 0) * (1 + Math.log1p(reqQ * 0.45) * 0.22 + reqQ * 0.03);
+        reqBook.lastPrice = round2(Math.min(baseQ * MARKET_PRICE_CEIL_MULT, reqBook.lastPrice * (1 + impact * 1.25)));
+      }
     }
   }
 
@@ -2976,10 +3011,11 @@ export function marketBuy(
     reason: `Player bought ${filledQty} ${RESOURCES[itemId].name}${qLabel} @ avg $${avgPrice.toFixed(2)}${rem > 0 ? ` (${rem} unfilled)` : ''}`,
   });
   cb?.onSfx?.('cash');
+  const reserveNote = reserveFilledQty > 0 ? ` · ${reserveFilledQty.toLocaleString()} from Central Reserve` : '';
   cb?.onToast?.(
     rem > 0
-      ? `Bought ${filledQty}/${count} ${RESOURCES[itemId].name}${qLabel} for $${totalCost.toLocaleString()} (${rem} unfilled — low cash or asks depleted).`
-      : `Bought ${filledQty} ${RESOURCES[itemId].name}${qLabel} for $${totalCost.toLocaleString()} (0% buyer fee).`,
+      ? `Bought ${filledQty}/${count} ${RESOURCES[itemId].name}${qLabel} for $${totalCost.toLocaleString()}${reserveNote} (${rem} unfilled — low cash or asks depleted).`
+      : `Bought ${filledQty} ${RESOURCES[itemId].name}${qLabel} for $${totalCost.toLocaleString()}${reserveNote} (0% buyer fee).`,
     'good'
   );
   checkOnboarding(s, 'tradedSpot', cb);
@@ -3146,15 +3182,15 @@ export function marketSell(
     if (entry) {
       entry.volume24h += filledQty;
       const liquidityUsd = Math.max(25000, RESOURCES[itemId].basePrice * 18000);
-      const impact = Math.min(0.03, filledGross / liquidityUsd);
+      const impact = Math.min(MARKET_MAX_TICK_MOVE_PCT, filledGross / liquidityUsd);
       if (quality === 0) {
         entry.price = round2(
-          Math.max(RESOURCES[itemId].basePrice * 0.55, entry.price * (1 - impact))
+          Math.max(RESOURCES[itemId].basePrice * MARKET_PRICE_FLOOR_MULT, entry.price * (1 - impact))
         );
         qBook.lastPrice = entry.price;
       } else {
         const baseQ = getSpotPrice(s, itemId, 0) * (1 + Math.log1p(quality * 0.45) * 0.22 + quality * 0.03);
-        qBook.lastPrice = round2(Math.max(baseQ * 0.6, qBook.lastPrice * (1 - impact * 1.25)));
+        qBook.lastPrice = round2(Math.max(baseQ * MARKET_PRICE_FLOOR_MULT, qBook.lastPrice * (1 - impact * 1.25)));
       }
     }
 
@@ -4219,9 +4255,13 @@ function tickMarketHour(s: GameState): void {
     const entry = s.market[r.id];
     if (!entry) continue;
     entry.prevPrice = entry.price;
-    const reversion = (r.basePrice - entry.price) * 0.08;
-    const shock = (Math.random() * 2 - 1) * r.volatility * r.basePrice * 0.35;
-    const next = Math.max(r.basePrice * 0.6, Math.min(r.basePrice * 1.55, entry.price + reversion + shock));
+    const refPrice = getPhaseAdjustedRefPrice(s, r.basePrice);
+    const reversion = (refPrice - entry.price) * 0.08;
+    const shock = (Math.random() * 2 - 1) * r.volatility * refPrice * 0.35;
+    const next = Math.max(
+      r.basePrice * MARKET_PRICE_FLOOR_MULT,
+      Math.min(r.basePrice * MARKET_PRICE_CEIL_MULT, entry.price + reversion + shock)
+    );
     entry.price = round2(next);
     entry.history.push(entry.price);
     if (entry.history.length > 168) entry.history.shift();
@@ -5588,6 +5628,9 @@ function awardAuctionPlot(s: GameState, auc: BuildingAuction, pricePaid: number,
   );
   return true;
 }
+
+/** UI feature gate for Building Auctions while Live Exchange stabilizes. Engine auction functions remain intact for save/load & invariants. */
+export const AUCTIONS_LOCKED = true;
 
 export function placeAuctionBid(s: GameState, auctionId: string, bidUsd: number, cb?: SimCallbacks): boolean {
   if (s.playerLevel < AUCTION_UNLOCK_LEVEL && !s.devMode) {

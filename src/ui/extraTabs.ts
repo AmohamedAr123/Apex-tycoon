@@ -8,6 +8,7 @@ import {
   PRESET_TRADE_TAGS,
 } from '../data/libraryGuides';
 import {
+  AUCTIONS_LOCKED,
   getAchievementProgress,
   getBuildingVisualTier,
   getCompanyValue,
@@ -598,9 +599,19 @@ export function renderAuctionsTab(s: GameState): string {
       </div>
       <div class="panel-body" data-scroll-id="auctions-body" style="overflow-y:auto;max-height:calc(100vh - 150px);">
         <div class="wiki-section" style="margin-top:0;">
-          <div class="wiki-section-title">Daily Building Auctions (${s.auctions.length})</div>
+          <div class="wiki-section-title">Daily Building Auctions ${AUCTIONS_LOCKED ? `<span class="tag blue" style="margin-left:6px;">Coming Soon</span>` : `(${s.auctions.length})`}</div>
           ${
-            s.auctions.length === 0
+            AUCTIONS_LOCKED
+              ? `<div class="sub-card" style="align-items:center;text-align:center;padding:28px 20px;gap:8px;max-width:560px;margin:10px auto;">
+                  <div style="font-size:28px;" aria-hidden="true">🔨</div>
+                  <div style="font-size:17px;font-weight:700;">Building Auctions — Coming Soon</div>
+                  <div class="tiny muted" style="max-width:440px;line-height:1.5;">
+                    Sealed-bid building auctions and listing are paused while the live Exchange rolls out.
+                    Your existing buildings and government procurement orders remain fully active below.
+                  </div>
+                  <button class="btn btn-xs btn-primary" data-action="select-tab" data-tab="market" style="margin-top:6px;">Open Live Exchange</button>
+                </div>`
+              : s.auctions.length === 0
               ? `<div class="tiny muted">All auctions ended. New lots list every day at 00:00 UTC.</div>`
               : `<div class="wiki-grid-2">
                   ${s.auctions

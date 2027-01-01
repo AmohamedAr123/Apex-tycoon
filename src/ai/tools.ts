@@ -1989,7 +1989,7 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
   type: 'function',
   name: SUBMIT_BATCH_ROUTES_TOOL_NAME,
   description:
-    'Submit 3 DISTINCT, improved candidate routes (A2, B2, C2) and per-company thoughts for ALL companies in ALLOWED_COMPANIES. Call this in the SAME turn alongside ALL operational tool calls (remove_robots, upgrade_building, construct_building, market_buy, apply_research, install_robots, send_contract, start_production/set_daily_queue, update_long_term_plan). Do NOT submit bare {id, label, rationale, from} stubs — always provide either full `buildings` OR `from` + concrete `changes`/`remove`.',
+    'Submit 3 DISTINCT, improved candidate routes (A2, B2, C2) and per-company thoughts for ALL companies in ALLOWED_COMPANIES using `companyId` (NOT `id`). Call this in the SAME turn alongside ALL operational tool calls (remove_robots, upgrade_building, construct_building, market_buy, apply_research, install_robots, send_contract, start_production/set_daily_queue, update_long_term_plan). Do NOT submit bare {id, label, rationale, from} stubs — always provide either full `buildings` OR `from` + concrete `changes`/`remove`.',
   parameters: {
     type: 'object',
     properties: {
@@ -1999,7 +1999,7 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
         items: {
           type: 'object',
           properties: {
-            id: { type: 'string', description: 'Exact companyId from ALLOWED_COMPANIES.' },
+            companyId: { type: 'string', description: 'Exact companyId from ALLOWED_COMPANIES (e.g. "verdant").' },
             thought: { type: 'string', description: '1-2 concise sentences on profit, growth, upgrades/robots/R&D, and strategy changes vs Pass 1 BEST.' },
             routes: {
               type: 'array',
@@ -2025,7 +2025,7 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
                           type: 'string',
                           enum: ['input', 'mid', 'output', 'retail', 'research'],
                         },
-                        quality: { type: 'integer', description: 'Integer 0..12 (NOT daily output).' },
+                        quality: { type: 'integer', description: 'Integer 0..12 within company unlocked qU (NOT daily output).' },
                         hours: { type: 'number', description: 'Active hours 0..24.' },
                       },
                       required: ['buildingType', 'level'],
@@ -2033,7 +2033,7 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
                   },
                   changes: {
                     type: 'array',
-                    description: 'Concrete plot replacements or new additions applied on top of `from` route. Do NOT emit empty stubs with no `buildings` and no `changes`! Example: [{"plotIndex":0,"buildingType":"farm","level":6,"targetItemId":"seeds","stageRole":"output","quality":1,"hours":24}]',
+                    description: 'Concrete plot replacements or new additions applied on top of `from` route. Do NOT emit empty stubs with no `buildings` and no `changes`! Example: [{"plotIndex":0,"buildingType":"farm","level":6,"targetItemId":"seeds","stageRole":"output","quality":0,"hours":24}]',
                     items: {
                       type: 'object',
                       properties: {
@@ -2068,7 +2068,7 @@ const SUBMIT_BATCH_ROUTES_TOOL_DECLARATION = {
               },
             },
           },
-          required: ['id', 'thought', 'routes'],
+          required: ['companyId', 'thought', 'routes'],
         },
       },
     },

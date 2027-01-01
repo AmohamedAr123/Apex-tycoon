@@ -15,6 +15,24 @@ export const LIVE_EXCHANGE_LOG_MAX = 400;
 export const LIVE_PRICE_TICK_LOG_MAX = 200;
 export const LIVE_COMPANY_EVENT_LOG_MAX = 200;
 
+// Shared market stability & Dynamic Reserve Liquidity guardrails (also imported by engine.ts)
+export const MARKET_PRICE_FLOOR_MULT = 0.45;
+export const MARKET_PRICE_CEIL_MULT = 2.20;
+export const MARKET_MAX_TICK_MOVE_PCT = 0.07; // max ±7% move per clearing tick
+export const MARKET_MEAN_REV_HIGH_RATIO = 1.35;
+export const MARKET_MEAN_REV_LOW_RATIO = 0.70;
+export const MARKET_MEAN_REV_DAILY_PULL_MIN = 0.02; // 2% per simulated day when drifting past threshold
+export const MARKET_MEAN_REV_DAILY_PULL_MAX = 0.05; // 5% per simulated day at extreme drift
+
+export const MARKET_RESERVE_OWNER_ID = 'RESERVE';
+export const MARKET_RESERVE_OWNER_NAME = 'Central Reserve Liquidity';
+export const MARKET_RESERVE_TRIGGER_RATIO = 0.15;
+export const MARKET_RESERVE_WITHDRAW_RATIO = 0.40;
+export const MARKET_RESERVE_MIN_PREMIUM = 0.25; // +25% scarcity premium over reference/base
+export const MARKET_RESERVE_MAX_PREMIUM = 0.45; // +45% scarcity premium at 0 supply
+export const MARKET_RESERVE_MIN_COVER_PCT = 0.20; // cover 20%..35% of shortfall per clearing window
+export const MARKET_RESERVE_MAX_COVER_PCT = 0.35;
+
 export type LiveExchangeEventType =
   | 'produce'
   | 'consume'
@@ -29,7 +47,9 @@ export type LiveExchangeEventType =
   | 'fee_refunded'
   | 'learn_adjust'
   | 'price_tick'
-  | 'player_impact';
+  | 'player_impact'
+  | 'reserve_inject'
+  | 'reserve_withdraw';
 
 export type LiveWaitingDemandReason =
   | 'no_asks'
@@ -108,6 +128,7 @@ export interface LiveExchangeOrder {
   feeRefundableAtSimHour: number;
   expiresAtSimHour: number;
   isOverpricedTest?: boolean;
+  isReserve?: boolean;
 }
 
 export interface LivePendingDemandEntry {
@@ -366,6 +387,12 @@ export function refreshWaitingDemandReasons(
 export function qualityMultiplier(quality: number): number {
   const q = Math.max(0, Math.min(12, Math.floor(quality)));
   return q === 0 ? 1 : 1 + Math.log1p(q * 0.45) * 0.22 + q * 0.03;
+}
+
+export function getPhaseAdjustedRefPrice(s: GameState, basePrice: number): number {
+  const phase = s.economyPhase;
+  const mult = phase === 'recession' ? 0.92 : phase === 'boom' ? 1.10 : 1.0;
+  return r2(Math.max(0.01, basePrice * mult));
 }
 
 export function bookKey(itemId: ResourceId, quality: number): string {
@@ -958,10 +985,15 @@ function syncBookToGameMarket(s: GameState, book: LiveQualityBook, syncOrders = 
     const toLevel = (o: LiveExchangeOrder): OrderBookLevel => ({
       price: o.unitPrice,
       qty: Math.max(1, Math.round(o.qty)),
-      seller: o.ownerId === 'PLAYER' ? s.companyName : `${o.ownerName} (#${o.ownerId})`,
+      seller: o.isReserve
+        ? MARKET_RESERVE_OWNER_NAME
+        : o.ownerId === 'PLAYER'
+          ? s.companyName
+          : `${o.ownerName} (#${o.ownerId})`,
       quality: o.quality,
       createdTotalHours: o.createdSimHour,
       seq: o.createdSeq ?? orderSeqNum(o.id),
+      ...(o.isReserve ? { isReserve: true } : {}),
     });
     mappedBids = [];
     mappedAsks = sortedAsks.map(toLevel);
@@ -988,6 +1020,236 @@ function syncBookToGameMarket(s: GameState, book: LiveQualityBook, syncOrders = 
   } else if (existingQBook) {
     existingQBook.lastPrice = book.spot;
   }
+}
+
+export function syncAllBooksToGameMarket(s: GameState, syncOrders = true): void {
+  const lex = getLiveExchangeState(s);
+  for (const book of Object.values(lex.books)) {
+    syncBookToGameMarket(s, book, syncOrders);
+  }
+}
+
+export function manageReserveLiquidityForBook(
+  lex: LiveExchangeState,
+  s: GameState,
+  book: LiveQualityBook
+): { injected: number; withdrawn: number } {
+  if (!isTradeableOnExchange(book.itemId)) return { injected: 0, withdrawn: 0 };
+
+  const realSupply = book.asks.reduce((sum, a) => (!a.isReserve && a.qty > 0 ? sum + a.qty : sum), 0);
+  const waitingQty = book.waitingDemand.reduce((sum, d) => sum + Math.max(0, d.qty), 0);
+  const effectiveDemand = Math.max(waitingQty, book.rollingDemand24h, book.hourDemand);
+  const ratio = effectiveDemand > 0 ? realSupply / Math.max(1, effectiveDemand) : 1;
+
+  const existingReserveIdx = book.asks.findIndex((a) => a.isReserve);
+
+  // Auto-withdraw once organic supply recovers (>= 40% of demand) or no demand exists
+  if (effectiveDemand <= 0 || ratio >= MARKET_RESERVE_WITHDRAW_RATIO) {
+    if (existingReserveIdx >= 0) {
+      let removedQty = 0;
+      for (let i = book.asks.length - 1; i >= 0; i--) {
+        if (book.asks[i].isReserve) {
+          removedQty += book.asks[i].qty;
+          book.asks.splice(i, 1);
+        }
+      }
+      if (removedQty > 0) {
+        pushLiveLog(lex, {
+          type: 'reserve_withdraw',
+          simHour: lex.simHour,
+          companyId: MARKET_RESERVE_OWNER_ID,
+          companyName: MARKET_RESERVE_OWNER_NAME,
+          itemId: book.itemId,
+          quality: book.quality,
+          qty: removedQty,
+          price: book.spot,
+          feeUsd: 0,
+          deltaUsd: 0,
+          reason: `Withdrew ${Math.round(removedQty).toLocaleString()} Reserve ${RESOURCES[book.itemId]?.name ?? book.itemId}${itemSupportsQuality(book.itemId) ? ` Q${book.quality}` : ''} — real supply recovered (${Math.round(ratio * 100)}% of demand).`,
+        });
+        syncBookToGameMarket(s, book, true);
+        return { injected: 0, withdrawn: removedQty };
+      }
+    }
+    return { injected: 0, withdrawn: 0 };
+  }
+
+  // Trigger temporary Reserve Ask lot when supply is critically low (0 or < 15% of demand)
+  if (realSupply === 0 || ratio < MARKET_RESERVE_TRIGGER_RATIO) {
+    const severity = clamp(1 - ratio / MARKET_RESERVE_TRIGGER_RATIO, 0, 1);
+    const coverPct =
+      MARKET_RESERVE_MIN_COVER_PCT + severity * (MARKET_RESERVE_MAX_COVER_PCT - MARKET_RESERVE_MIN_COVER_PCT);
+    const shortfall = Math.max(1, effectiveDemand - realSupply);
+    const targetQty = Math.max(1, Math.round(shortfall * coverPct));
+    const premium =
+      MARKET_RESERVE_MIN_PREMIUM + severity * (MARKET_RESERVE_MAX_PREMIUM - MARKET_RESERVE_MIN_PREMIUM);
+    const floor = book.basePrice * MARKET_PRICE_FLOOR_MULT;
+    const ceil = book.basePrice * MARKET_PRICE_CEIL_MULT;
+    const reservePrice = r2(clamp(book.basePrice * (1 + premium), floor, ceil));
+
+    if (existingReserveIdx >= 0) {
+      const existing = book.asks[existingReserveIdx];
+      const qtyDeltaPct = Math.abs(targetQty - existing.qty) / Math.max(1, existing.qty);
+      const priceDeltaPct = Math.abs(reservePrice - existing.unitPrice) / Math.max(0.01, existing.unitPrice);
+      if (qtyDeltaPct < 0.10 && priceDeltaPct < 0.02) {
+        return { injected: 0, withdrawn: 0 };
+      }
+      existing.qty = targetQty;
+      existing.unitPrice = reservePrice;
+      existing.createdSimHour = lex.simHour;
+      existing.expiresAtSimHour = lex.simHour + 24;
+    } else {
+      const seq = lex.nextOrderSeq++;
+      book.asks.push({
+        id: `RES-${seq}`,
+        side: 'ask',
+        ownerId: MARKET_RESERVE_OWNER_ID,
+        ownerName: MARKET_RESERVE_OWNER_NAME,
+        itemId: book.itemId,
+        quality: book.quality,
+        qty: targetQty,
+        unitPrice: reservePrice,
+        feePaid: 0,
+        createdSimHour: lex.simHour,
+        createdSeq: seq,
+        feeRefundableAtSimHour: lex.simHour + 9999,
+        expiresAtSimHour: lex.simHour + 24,
+        isReserve: true,
+      });
+    }
+    book.asks.sort(sortAsksPriority);
+
+    pushLiveLog(lex, {
+      type: 'reserve_inject',
+      simHour: lex.simHour,
+      companyId: MARKET_RESERVE_OWNER_ID,
+      companyName: MARKET_RESERVE_OWNER_NAME,
+      itemId: book.itemId,
+      quality: book.quality,
+      qty: targetQty,
+      price: reservePrice,
+      feeUsd: 0,
+      deltaUsd: 0,
+      reason: `Reserve injected ${targetQty.toLocaleString()} ${RESOURCES[book.itemId]?.name ?? book.itemId}${itemSupportsQuality(book.itemId) ? ` Q${book.quality}` : ''} @ $${reservePrice.toFixed(2)} (+${Math.round(premium * 100)}% scarcity premium; real supply ${Math.round(realSupply).toLocaleString()} / demand ${Math.round(effectiveDemand).toLocaleString()}).`,
+    });
+    syncBookToGameMarket(s, book, true);
+    return { injected: targetQty, withdrawn: 0 };
+  }
+
+  return { injected: 0, withdrawn: 0 };
+}
+
+export function runReserveLiquidityPass(s: GameState): { injectedLots: number; withdrawnLots: number } {
+  const lex = getLiveExchangeState(s);
+  let injectedLots = 0;
+  let withdrawnLots = 0;
+  for (const book of Object.values(lex.books)) {
+    const res = manageReserveLiquidityForBook(lex, s, book);
+    if (res.injected > 0) injectedLots += 1;
+    if (res.withdrawn > 0) withdrawnLots += 1;
+  }
+  return { injectedLots, withdrawnLots };
+}
+
+export function fillLiveBookForPlayerBuy(
+  s: GameState,
+  itemId: ResourceId,
+  minQuality: number,
+  qty: number
+): {
+  filledQty: number;
+  totalCost: number;
+  filledByQ: Map<number, { qty: number; cost: number }>;
+  remaining: number;
+  minAskPrice: number;
+  reserveFilledQty: number;
+} {
+  const lex = getLiveExchangeState(s);
+  const reqQ = sanitizeItemQuality(itemId, minQuality);
+  const supportsQ = itemSupportsQuality(itemId);
+  const maxQ = supportsQ ? 12 : 0;
+  const reqBook = getOrCreateBook(lex, s, itemId, reqQ);
+
+  // Ensure Reserve liquidity can step in if real supply is critically low before player buy executes
+  manageReserveLiquidityForBook(lex, s, reqBook);
+
+  const candidates: Array<{ book: LiveQualityBook; q: number; ask: LiveExchangeOrder }> = [];
+  for (let q = reqQ; q <= maxQ; q++) {
+    const qb = lex.books[bookKey(itemId, q)];
+    if (!qb || qb.asks.length === 0) continue;
+    for (const ask of qb.asks) {
+      if (ask.qty <= 0 || ask.ownerId === 'PLAYER') continue;
+      candidates.push({ book: qb, q, ask });
+    }
+  }
+  // Strict price-time priority guarantees real sellers below Reserve price ALWAYS fill FIRST
+  candidates.sort((a, b) => sortAsksPriority(a.ask, b.ask));
+
+  let rem = Math.max(1, Math.floor(qty));
+  let filledQty = 0;
+  let totalCost = 0;
+  let reserveFilledQty = 0;
+  const filledByQ = new Map<number, { qty: number; cost: number }>();
+  const touchedBooks = new Set<LiveQualityBook>();
+
+  for (const cand of candidates) {
+    if (rem <= 0) break;
+    const askPrice = Math.max(0.01, cand.ask.unitPrice);
+    if (s.cash - totalCost < askPrice) break;
+    const maxAfford = Math.floor((s.cash - totalCost) / askPrice);
+    const take = Math.min(cand.ask.qty, rem, maxAfford);
+    if (take <= 0) break;
+
+    const sliceCost = r2(take * askPrice);
+    cand.ask.qty = Math.round(cand.ask.qty - take);
+    if (cand.ask.qty <= 0) {
+      const idx = cand.book.asks.indexOf(cand.ask);
+      if (idx >= 0) cand.book.asks.splice(idx, 1);
+    }
+
+    if (cand.ask.isReserve) {
+      reserveFilledQty += take;
+    } else {
+      const seller = lex.companyMap[cand.ask.ownerId];
+      if (seller) {
+        seller.cash = r2(seller.cash + sliceCost);
+        const sMem = getOrCreateMemory(seller, cand.ask.itemId, cand.ask.quality);
+        sMem.fillsCount += 1;
+        sMem.lastFillSimHour = lex.simHour;
+        sMem.lastNote = `Sold ${take}u to Player @ $${askPrice.toFixed(2)}`;
+        pushCompanyOnlyLog(lex, seller, {
+          type: 'fill',
+          simHour: lex.simHour,
+          companyId: seller.id,
+          companyName: seller.name,
+          itemId: cand.ask.itemId,
+          quality: cand.ask.quality,
+          qty: take,
+          price: askPrice,
+          feeUsd: 0,
+          deltaUsd: sliceCost,
+          reason: `Sold ${take} ${RESOURCES[cand.ask.itemId]?.name ?? cand.ask.itemId}${supportsQ ? ` Q${cand.ask.quality}` : ''} ask to PLAYER @ $${askPrice.toFixed(2)}`,
+        });
+      }
+    }
+
+    cand.book.hourVol += take;
+    cand.book.hourNotional = r2(cand.book.hourNotional + sliceCost);
+    cand.book.hourDemand += take;
+    touchedBooks.add(cand.book);
+
+    rem -= take;
+    filledQty += take;
+    totalCost = r2(totalCost + sliceCost);
+    const prev = filledByQ.get(cand.q) ?? { qty: 0, cost: 0 };
+    filledByQ.set(cand.q, { qty: prev.qty + take, cost: r2(prev.cost + sliceCost) });
+  }
+
+  for (const b of touchedBooks) {
+    syncBookToGameMarket(s, b, true);
+  }
+  const minAskPrice = candidates[0]?.ask.unitPrice ?? reqBook.spot;
+  return { filledQty, totalCost, filledByQ, remaining: rem, minAskPrice, reserveFilledQty };
 }
 
 function executeFillOnAsk(
@@ -1375,8 +1637,8 @@ export function runCompanyTrySellSurplus(
     const mem = getOrCreateMemory(co, cand.itemId, cand.quality);
     const pctOffset =
       typeof forcePct === 'number' ? forcePct : co.personality.pricingBias + mem.priceAdjustmentBias;
-    const minClamp = candBook.basePrice * 0.5;
-    const maxClamp = candBook.basePrice * 2.2;
+    const minClamp = candBook.basePrice * MARKET_PRICE_FLOOR_MULT;
+    const maxClamp = candBook.basePrice * MARKET_PRICE_CEIL_MULT;
     const candPrice = r2(clamp(candBook.spot * (1 + pctOffset), minClamp, maxClamp));
 
     // Crashed-market sanity: skip auto-posting new asks when spot <= 55% base and >=24h depth is already sitting
@@ -1758,7 +2020,7 @@ export function runCompanyCancelStaleOrders(
     // Check Asks
     for (let i = book.asks.length - 1; i >= 0; i--) {
       const ord = book.asks[i];
-      if (ord.ownerId !== companyId) continue;
+      if (ord.ownerId !== companyId || ord.isReserve) continue;
       const age = Math.max(0, lex.simHour - ord.createdSimHour);
       const isExpired = lex.simHour >= ord.expiresAtSimHour;
       const isStale = age >= co.personality.patienceHours || isExpired;
@@ -2056,21 +2318,28 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
     book.lastHourPressure = r4(pressure);
 
     const vol = RESOURCES[book.itemId]?.volatility ?? 0.04;
-    const revForce = (book.basePrice - book.spot) / Math.max(0.01, book.basePrice);
-    const ratio = book.spot / Math.max(0.01, book.basePrice);
-    let revWeight = 0.04;
-    if (ratio > 1.35) {
-      revWeight = 0.04 + clamp((ratio - 1.35) / (2.0 - 1.35), 0, 1) * 0.06;
-    } else if (ratio < 0.75) {
-      revWeight = 0.04 + clamp((0.75 - ratio) / (0.75 - 0.55), 0, 1) * 0.06;
+    const phaseRef = getPhaseAdjustedRefPrice(s, book.basePrice);
+    const ratio = book.spot / Math.max(0.01, phaseRef);
+    // Soft mean-reversion (2%–5% per simulated day) ONLY when price drifts outside 0.70x..1.35x reference
+    let dailyPull = 0;
+    if (ratio > MARKET_MEAN_REV_HIGH_RATIO) {
+      const dist = clamp((ratio - MARKET_MEAN_REV_HIGH_RATIO) / (MARKET_PRICE_CEIL_MULT - MARKET_MEAN_REV_HIGH_RATIO), 0, 1);
+      dailyPull = MARKET_MEAN_REV_DAILY_PULL_MIN + dist * (MARKET_MEAN_REV_DAILY_PULL_MAX - MARKET_MEAN_REV_DAILY_PULL_MIN);
+    } else if (ratio < MARKET_MEAN_REV_LOW_RATIO) {
+      const dist = clamp((MARKET_MEAN_REV_LOW_RATIO - ratio) / (MARKET_MEAN_REV_LOW_RATIO - MARKET_PRICE_FLOOR_MULT), 0, 1);
+      dailyPull = MARKET_MEAN_REV_DAILY_PULL_MIN + dist * (MARKET_MEAN_REV_DAILY_PULL_MAX - MARKET_MEAN_REV_DAILY_PULL_MIN);
     }
-    const sensitivity = clamp(0.015 + vol * 0.35, 0.015, 0.055);
-    const revPct = revForce * revWeight;
-    const pctMove = clamp(pressure * sensitivity + revPct, -0.05, 0.05);
+    const hourlyRevWeight = dailyPull / 24;
+    const revForce = (phaseRef - book.spot) / Math.max(0.01, phaseRef);
+    const sensitivity = clamp(0.018 + vol * 0.45, 0.018, MARKET_MAX_TICK_MOVE_PCT);
+    const revPct = revForce * hourlyRevWeight;
+    const pctMove = clamp(pressure * sensitivity + revPct, -MARKET_MAX_TICK_MOVE_PCT, MARKET_MAX_TICK_MOVE_PCT);
 
     book.prevSpot = book.spot;
     const rawNext = book.spot * (1 + pctMove);
-    const nextSpot = r2(clamp(rawNext, book.basePrice * 0.45, book.basePrice * 2.4));
+    const nextSpot = r2(
+      clamp(rawNext, book.basePrice * MARKET_PRICE_FLOOR_MULT, book.basePrice * MARKET_PRICE_CEIL_MULT)
+    );
     book.spot = nextSpot;
 
     staged.push({
@@ -2109,10 +2378,10 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
             const targetHigher = mid * 1.01;
             const pulledLower = lower.spot + (targetLower - lower.spot) * 0.3;
             const pulledHigher = higher.spot + (targetHigher - higher.spot) * 0.3;
-            const lowerFloor = Math.max(lower.basePrice * 0.45, lower.prevSpot * 0.95);
-            const lowerCeil = Math.min(lower.basePrice * 2.4, lower.prevSpot * 1.05);
-            const higherFloor = Math.max(higher.basePrice * 0.45, higher.prevSpot * 0.95);
-            const higherCeil = Math.min(higher.basePrice * 2.4, higher.prevSpot * 1.05);
+            const lowerFloor = Math.max(lower.basePrice * MARKET_PRICE_FLOOR_MULT, lower.prevSpot * (1 - MARKET_MAX_TICK_MOVE_PCT));
+            const lowerCeil = Math.min(lower.basePrice * MARKET_PRICE_CEIL_MULT, lower.prevSpot * (1 + MARKET_MAX_TICK_MOVE_PCT));
+            const higherFloor = Math.max(higher.basePrice * MARKET_PRICE_FLOOR_MULT, higher.prevSpot * (1 - MARKET_MAX_TICK_MOVE_PCT));
+            const higherCeil = Math.min(higher.basePrice * MARKET_PRICE_CEIL_MULT, higher.prevSpot * (1 + MARKET_MAX_TICK_MOVE_PCT));
             lower.spot = r2(clamp(pulledLower, lowerFloor, lowerCeil));
             higher.spot = r2(clamp(pulledHigher, higherFloor, higherCeil));
           }
@@ -2347,6 +2616,11 @@ function fillBookAsksWithSink(
       book.asks.splice(i, 1);
       continue;
     }
+    if (ask.isReserve) {
+      // NPC sinks must never drain temporary Central Reserve Liquidity lots
+      i += 1;
+      continue;
+    }
     if (ask.unitPrice > maxUnitPrice) {
       break; // sorted lowest-price first, so remaining asks are also above cap
     }
@@ -2519,7 +2793,10 @@ export function tickLiveExchangeHour(s: GameState, options?: { allBatches?: bool
   // 5. Periodic system sinks (transport shipments, infrastructure construction, R&D patents, end-market revenue exit)
   runSystemMarketSinksTick(s);
 
-  // 6. Refresh waitingDemand blockedReason labels across all books after batch fills, posts, and sinks
+  // 5b. Dynamic Reserve Liquidity (inject temporary scarcity-priced lots on <15% supply, auto-withdraw >=40%)
+  runReserveLiquidityPass(s);
+
+  // 6. Refresh waitingDemand blockedReason labels across all books after batch fills, posts, sinks, and reserve
   refreshWaitingDemandReasons(lex);
 
   // 7. Keep unified shared order books synced to s.market across all items before price discovery

@@ -62,7 +62,13 @@ import {
   renderExchangeLabTab,
   type ExchangeLabUiState,
 } from './exchangeLab';
-import { getLiveExchangeState, hasLiveExchangeState } from '../sim/liveExchange';
+import {
+  getCombinedOrderBookWithPlayer,
+  getLiveExchangeState,
+  hasLiveExchangeState,
+  isTradeableOnExchange,
+  syncAllBooksToGameMarket,
+} from '../sim/liveExchange';
 import {
   createDefaultSimulatorState,
   renderSimulatorTab,
@@ -92,6 +98,7 @@ import {
 } from './mobileViews';
 import { buildingIconSvg, resourceIconSvg, sparklineSvg, uiIconImg } from '../icons';
 import {
+  AUCTIONS_LOCKED,
   computeEvaScore,
   estimateContractAcceptance,
   estimateRetailUnitsPerHour,
@@ -951,7 +958,7 @@ export function renderDrawer(el: HTMLElement, s: GameState, draft: UiDraft, mute
       <button class="simco-drawer-item ${s.selectedTab === 'hq' && s.selectedHqSubTab === 'achievements' ? 'active' : ''}" data-action="drawer-hq" data-sub="achievements"><span>Achievements</span><span>›</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'library' ? 'active' : ''}" data-action="drawer-nav" data-tab="library"><span>Library</span><span>›</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'encyclopedia' ? 'active' : ''}" data-action="drawer-nav" data-tab="encyclopedia"><span>Encyclopedia</span><span>›</span></button>
-      <button class="simco-drawer-item ${s.selectedTab === 'auctions' ? 'active' : ''}" data-action="drawer-nav" data-tab="auctions"><span>Auctions &amp; Gov</span><span>›</span></button>
+      <button class="simco-drawer-item ${s.selectedTab === 'auctions' ? 'active' : ''}" data-action="drawer-nav" data-tab="auctions"><span>Auctions &amp; Gov</span>${AUCTIONS_LOCKED ? `<span class="q-badge" style="background:var(--primary-blue);color:#fff;">Soon</span>` : `<span>›</span>`}</button>
       <button class="simco-drawer-item ${s.selectedTab === 'profile' ? 'active' : ''}" data-action="drawer-nav" data-tab="profile"><span>Company Profile</span><span>›</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'simulator' ? 'active' : ''}" data-action="drawer-nav" data-tab="simulator"><span>Simulator</span><span class="q-badge">7</span></button>
       <button class="simco-drawer-item ${s.selectedTab === 'settings' ? 'active' : ''}" data-action="drawer-nav" data-tab="settings"><span>Settings</span><span>›</span></button>
@@ -1000,7 +1007,7 @@ export function renderNavbar(el: HTMLElement, s: GameState): void {
     { id: 'executives', label: 'Execs', badge: `${execCount}/4`, cls: 'blue' },
     { id: 'encyclopedia', label: 'Wiki' },
     { id: 'library', label: 'Library' },
-    { id: 'auctions', label: 'Auctions', badge: openAuc > 0 ? `${openAuc}` : undefined, cls: 'amber' },
+    { id: 'auctions', label: 'Auctions', badge: AUCTIONS_LOCKED ? 'Soon' : openAuc > 0 ? `${openAuc}` : undefined, cls: AUCTIONS_LOCKED ? 'blue' : 'amber' },
     { id: 'profile', label: 'Profile' },
     { id: 'chat', label: 'Chat' },
     { id: 'simulator', label: 'Sim' },
@@ -1830,7 +1837,7 @@ function renderPlotInspector(s: GameState, plotIndex: number, draft: UiDraft): s
               <button class="simco-more-row" ${plot.inAuction ? 'disabled' : ''} data-action="open-move-modal" data-plot="${plotIndex}"><span>⇄</span><span>Move / Swap Building</span></button>
               <button class="simco-more-row" data-action="open-rename-modal" data-plot="${plotIndex}"><span>✎</span><span>Rename</span></button>
               <button class="simco-more-row" ${upgradeDisabled || plot.inAuction ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plotIndex}" title="${plot.inAuction ? 'Locked while listed for auction' : upgradeTitle}"><span>↑</span><span>Upgrade to Level ${plot.level + 1}${upgradeBlockedByRobots ? ' (Remove robots first)' : ''}</span></button>
-              <button class="simco-more-row" ${isBusy || plot.inAuction || (plot.productionQueue?.length ?? 0) > 0 ? 'disabled' : ''} data-action="open-auction-list-modal" data-plot="${plotIndex}"><span>🔨</span><span>${plot.inAuction ? 'Listed in Auction' : 'List for Auction'}</span></button>
+              <button class="simco-more-row" ${AUCTIONS_LOCKED || isBusy || plot.inAuction || (plot.productionQueue?.length ?? 0) > 0 ? 'disabled' : ''} title="${AUCTIONS_LOCKED ? 'Auctions coming soon' : ''}" data-action="open-auction-list-modal" data-plot="${plotIndex}"><span>🔨</span><span>${AUCTIONS_LOCKED ? 'List for Auction (Soon)' : plot.inAuction ? 'Listed in Auction' : 'List for Auction'}</span></button>
               <button class="simco-more-row" data-action="enc-open-building" data-building="${def.type}"><span>?</span><span>Open Encyclopedia</span></button>
               <button class="simco-more-row danger" ${upgradeDisabled || plot.inAuction ? 'disabled' : ''} data-action="demolish" data-plot="${plotIndex}" title="${plot.inAuction ? 'Locked while listed for auction' : upgradeBlockedByRobots ? 'Remove robots before scrapping' : 'Scrap Building'}"><span>🗑</span><span>Scrap Building</span></button>
             </div>`
@@ -2137,6 +2144,12 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
   const selEntry = s.market[selId];
   const selSupportsQ = itemSupportsQuality(selId);
   const selQ = sanitizeItemQuality(selId, s.selectedMarketQuality);
+  const isLiveTradable = isTradeableOnExchange(selId);
+  if (!hasLiveExchangeState(s)) {
+    getLiveExchangeState(s);
+    syncAllBooksToGameMarket(s, true);
+  }
+  const liveSnap = isLiveTradable ? getCombinedOrderBookWithPlayer(s, selId, selQ) : null;
   const unitPrice = getSpotPrice(s, selId, selQ);
   const feeRate = getMarketFeeRate(s);
   const ownedQ = getLotQty(s, selId, selQ);
@@ -2199,30 +2212,51 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
       (a.createdTotalHours ?? 0) - (b.createdTotalHours ?? 0) ||
       (a.seq ?? 0) - (b.seq ?? 0)
   );
+  const hasReserveAsk = sortedAsks.some((a) => Boolean(a.isReserve));
+  const waitingDemandList = liveSnap?.waitingDemand ?? [];
+  const waitingDemandTotal = waitingDemandList.reduce((acc, d) => acc + Math.max(0, d.qtyRemaining), 0);
 
-  const bidsHtml = sortedBids
-    .map(
-      (b, idx) =>
-        `<div class="market-order">
-          ${selSupportsQ ? `<span class="q-badge q${selQ}">${qualityStars(selQ)}</span>` : ''}
-          <span class="mono">${b.qty}</span>
-          ${renderSellerCell(b.seller, `Buyer #${idx + 1}`)}
-          <span class="mono pos"><strong>${fmtMoney(b.price)}</strong></span>
-        </div>`
-    )
-    .join('');
+  const bidsHtml =
+    sortedBids.length > 0
+      ? sortedBids
+          .map(
+            (b, idx) =>
+              `<div class="market-order">
+                ${selSupportsQ ? `<span class="q-badge q${selQ}">${qualityStars(selQ)}</span>` : ''}
+                <span class="mono">${b.qty}</span>
+                ${renderSellerCell(b.seller, `Buyer #${idx + 1}`)}
+                <span class="mono pos"><strong>${fmtMoney(b.price)}</strong></span>
+              </div>`
+          )
+          .join('')
+      : waitingDemandList.length > 0
+        ? `<div class="tiny muted" style="padding:8px 10px;line-height:1.45;">
+            <strong class="pos">${Math.round(waitingDemandTotal).toLocaleString()}u</strong> live waiting demand across ${waitingDemandList.length} buyer${waitingDemandList.length === 1 ? '' : 's'}.
+            ${waitingDemandList
+              .slice(0, 6)
+              .map((d) => `<div style="display:flex;justify-content:space-between;margin-top:3px;"><span>${esc(d.companyName)}</span><span class="mono">${Math.round(d.qtyRemaining).toLocaleString()}u</span></div>`)
+              .join('')}
+          </div>`
+        : `<div class="tiny muted" style="padding:10px;text-align:center;">No open bids.</div>`;
 
-  const asksHtml = sortedAsks
-    .map(
-      (a, idx) =>
-        `<div class="market-order">
-          ${selSupportsQ ? `<span class="q-badge q${selQ}">${qualityStars(selQ)}</span>` : ''}
-          <span class="mono">${a.qty}</span>
-          ${renderSellerCell(a.seller, `Seller #${idx + 1}`)}
-          <span class="mono neg"><strong>${fmtMoney(a.price)}</strong></span>
-        </div>`
-    )
-    .join('');
+  const asksHtml =
+    sortedAsks.length > 0
+      ? sortedAsks
+          .map(
+            (a, idx) =>
+              `<div class="market-order"${a.isReserve ? ' style="background:var(--soft-warn-bg);"' : ''}>
+                ${selSupportsQ ? `<span class="q-badge q${selQ}">${qualityStars(selQ)}</span>` : ''}
+                <span class="mono">${a.qty}</span>
+                ${
+                  a.isReserve
+                    ? `<span><span class="tag warn" style="font-size:9px;margin-right:4px;">Reserve</span><span class="tiny muted">Low Supply</span></span>`
+                    : renderSellerCell(a.seller, `Seller #${idx + 1}`)
+                }
+                <span class="mono neg"><strong>${fmtMoney(a.price)}</strong></span>
+              </div>`
+          )
+          .join('')
+      : `<div class="tiny muted" style="padding:10px;text-align:center;">No open asks.</div>`;
 
   const retailPreview = selDef.retailEligible
     ? (() => {
@@ -2292,7 +2326,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
       <section class="panel">
         <div class="panel-header">
           <div>
-            <div class="panel-title">Exchange / Market</div>
+            <div class="panel-title">Live Exchange / Market</div>
             <div class="panel-sub">${items.length} of ${RESOURCE_LIST.length} commodities</div>
           </div>
           <div style="display:flex;gap:4px;">
@@ -2341,9 +2375,11 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
           ${sparklineSvg(selEntry.history, pctChange >= 0)}
         </div>
 
+        ${hasReserveAsk ? `<div class="sub-card" style="margin-bottom:8px;padding:7px 10px;background:var(--soft-warn-bg);border-color:var(--simco-amber);"><div class="tiny"><strong>Low Supply · Central Reserve Active</strong> — Temporary reserve liquidity is covering part of the shortfall at a scarcity premium. Real producers listed below the reserve price always match first, or use 0%-fee B2B contracts.</div></div>` : ''}
+
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
           <div class="sub-card" style="padding:0;overflow:hidden;">
-            <div style="padding:6px 8px;font-size:11px;font-weight:700;background:var(--table-head-bg);color:var(--simco-green);border-bottom:1px solid var(--border);">ORDER BOOK BIDS (${sortedBids.length})</div>
+            <div style="padding:6px 8px;font-size:11px;font-weight:700;background:var(--table-head-bg);color:var(--simco-green);border-bottom:1px solid var(--border);">${sortedBids.length > 0 ? `ORDER BOOK BIDS (${sortedBids.length})` : `WAITING DEMAND (${Math.round(waitingDemandTotal).toLocaleString()}u)`}</div>
             <div class="scroll-list" data-scroll-id="mkt-bids" style="max-height:240px;">${bidsHtml}</div>
           </div>
           <div class="sub-card" style="padding:0;overflow:hidden;">

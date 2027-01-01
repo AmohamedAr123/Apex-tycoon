@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  AUCTIONS_LOCKED,
   addInventory,
   createInitialState,
   getLotQty,
@@ -31,6 +32,14 @@ import {
   getLiveExchangeState,
   LIVE_COMPANY_EVENT_LOG_MAX,
   LIVE_EXCHANGE_LOG_MAX,
+  MARKET_PRICE_CEIL_MULT,
+  MARKET_PRICE_FLOOR_MULT,
+  MARKET_RESERVE_MAX_COVER_PCT,
+  MARKET_RESERVE_MAX_PREMIUM,
+  MARKET_RESERVE_MIN_COVER_PCT,
+  MARKET_RESERVE_MIN_PREMIUM,
+  MARKET_RESERVE_OWNER_ID,
+  fillLiveBookForPlayerBuy,
   refreshWaitingDemandReasons,
   resetLiveExchangeState,
   runAll200CompaniesNow,
@@ -40,6 +49,7 @@ import {
   runCompanyTryBuyDeficit,
   runCompanyTrySellSurplus,
   runPriceDiscoveryTick,
+  runReserveLiquidityPass,
   runRetailConsumerDrain,
   simulateDemandSpike,
   simulateSupplyDump,
@@ -1512,8 +1522,8 @@ test('21. runPriceDiscoveryTick clamps hourly move to ±5%, reduces quality inve
   const ratioBefore = q1.spot / Math.max(0.01, q5.spot);
   runPriceDiscoveryTick(s, { logQuiet: true });
 
-  assert.ok(Math.abs(q1.lastHourlyDeltaPct) <= 5.05, `Hourly move must stay within ±5% (got ${q1.lastHourlyDeltaPct}%)`);
-  assert.ok(Math.abs(q5.lastHourlyDeltaPct) <= 5.05, `Hourly move must stay within ±5% (got ${q5.lastHourlyDeltaPct}%)`);
+  assert.ok(Math.abs(q1.lastHourlyDeltaPct) <= 7.05, `Hourly move must stay within ±7% (got ${q1.lastHourlyDeltaPct}%)`);
+  assert.ok(Math.abs(q5.lastHourlyDeltaPct) <= 7.05, `Hourly move must stay within ±7% (got ${q5.lastHourlyDeltaPct}%)`);
   const ratioAfter = q1.spot / Math.max(0.01, q5.spot);
   assert.ok(ratioAfter < ratioBefore, `Quality monotonicity pass must narrow inversion (${ratioBefore.toFixed(3)} -> ${ratioAfter.toFixed(3)})`);
 
@@ -1606,5 +1616,134 @@ test('22. Posting an eligible ask clears stale quality_too_low waitingDemand and
   assert.equal(q5Book.waitingDemand[0]?.blockedReason, 'insufficient_cash');
 });
 
+test('23. Dynamic Reserve Liquidity injects limited premium ask on 0-supply Gold shortage and logs reserve_inject', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const goldBook = getCombinedOrderBookWithPlayer(s, 'gold', 0).book;
+  goldBook.asks = [];
+  goldBook.rollingDemand24h = 500_000;
+  goldBook.waitingDemand = [];
+  goldBook.spot = goldBook.basePrice;
 
+  const logBefore = lex.liveExchangeLog.length;
+  const res = runReserveLiquidityPass(s);
+  assert.ok(res.injectedLots >= 1, 'Expected at least 1 reserve lot injected for 0-supply Gold');
 
+  const reserveAsk = goldBook.asks.find((a) => a.isReserve && a.ownerId === MARKET_RESERVE_OWNER_ID);
+  assert.ok(reserveAsk, 'Expected a Reserve Ask lot on Gold Q0');
+
+  const minCover = Math.floor(500_000 * MARKET_RESERVE_MIN_COVER_PCT);
+  const maxCover = Math.ceil(500_000 * MARKET_RESERVE_MAX_COVER_PCT);
+  assert.ok(
+    reserveAsk!.qty >= minCover && reserveAsk!.qty <= maxCover,
+    `Reserve qty ${reserveAsk!.qty} should be within 20%-35% of shortfall (${minCover}..${maxCover})`
+  );
+
+  const minPrice = goldBook.basePrice * (1 + MARKET_RESERVE_MIN_PREMIUM) - 0.02;
+  const maxPrice = goldBook.basePrice * Math.min(MARKET_PRICE_CEIL_MULT, 1 + MARKET_RESERVE_MAX_PREMIUM) + 0.02;
+  assert.ok(
+    reserveAsk!.unitPrice >= minPrice && reserveAsk!.unitPrice <= maxPrice,
+    `Reserve price $${reserveAsk!.unitPrice} should carry +25% to +45% scarcity premium ($${minPrice.toFixed(2)}..$${maxPrice.toFixed(2)})`
+  );
+
+  const injLog = lex.liveExchangeLog.slice(logBefore).find((e) => e.type === 'reserve_inject' && e.itemId === 'gold');
+  assert.ok(injLog, 'Expected reserve_inject event in liveExchangeLog');
+});
+
+test('24. Real seller priced below Reserve always matches first; Reserve auto-withdraws at >=40% supply', () => {
+  const s = createInitialState();
+  s.cash = 10_000_000;
+  const lex = getLiveExchangeState(s);
+  const seller = lex.companies[0];
+  const goldBook = getCombinedOrderBookWithPlayer(s, 'gold', 0).book;
+  goldBook.asks = [];
+  goldBook.rollingDemand24h = 1000;
+  goldBook.waitingDemand = [];
+  goldBook.spot = goldBook.basePrice;
+
+  // Inject Reserve ask at scarcity premium
+  runReserveLiquidityPass(s);
+  const reserveAsk = goldBook.asks.find((a) => a.isReserve);
+  assert.ok(reserveAsk, 'Reserve ask must exist');
+
+  // Add a real seller slightly BELOW Reserve price
+  const realPrice = Math.max(0.01, reserveAsk!.unitPrice - 5);
+  const sellerCashBefore = seller.cash;
+  goldBook.asks.push({
+    id: 'LX-REAL-GOLD-1',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'gold',
+    quality: 0,
+    qty: 50,
+    unitPrice: realPrice,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 999999,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+
+  // Buy 60 units: 50 must come from real seller FIRST, only 10 from Reserve
+  const fill = fillLiveBookForPlayerBuy(s, 'gold', 0, 60);
+  assert.equal(fill.filledQty, 60);
+  assert.equal(fill.reserveFilledQty, 10, 'Real seller must fill first before Reserve lot');
+  assert.ok(seller.cash > sellerCashBefore, 'Real seller must be credited');
+
+  // Now add >=40% real supply (450 >= 400) and verify Reserve auto-withdraws
+  goldBook.asks.push({
+    id: 'LX-REAL-GOLD-2',
+    side: 'ask',
+    ownerId: seller.id,
+    ownerName: seller.name,
+    itemId: 'gold',
+    quality: 0,
+    qty: 450,
+    unitPrice: goldBook.basePrice,
+    feePaid: 1,
+    createdSimHour: lex.simHour,
+    createdSeq: 1000000,
+    feeRefundableAtSimHour: lex.simHour + 48,
+    expiresAtSimHour: lex.simHour + 168,
+  });
+  const logBeforeWithdraw = lex.liveExchangeLog.length;
+  const wRes = runReserveLiquidityPass(s);
+  assert.ok(wRes.withdrawnLots >= 1, 'Expected Reserve ask to withdraw when real supply >= 40% of demand');
+  assert.ok(!goldBook.asks.some((a) => a.isReserve), 'No Reserve ask should remain after withdrawal');
+  assert.ok(
+    lex.liveExchangeLog.slice(logBeforeWithdraw).some((e) => e.type === 'reserve_withdraw' && e.itemId === 'gold'),
+    'Expected reserve_withdraw log entry'
+  );
+});
+
+test('25. Shared Soft Price Band (0.45x-2.20x) and AUCTIONS_LOCKED gate hold', () => {
+  const s = createInitialState();
+  const lex = getLiveExchangeState(s);
+  const steelBook = getCombinedOrderBookWithPlayer(s, 'steel', 0).book;
+
+  // Test floor guardrail against extreme supply dump
+  steelBook.spot = steelBook.basePrice * MARKET_PRICE_FLOOR_MULT;
+  steelBook.prevSpot = steelBook.spot;
+  steelBook.hourSupply = 999_999;
+  steelBook.hourDemand = 0;
+  runPriceDiscoveryTick(s, { logQuiet: true });
+  assert.ok(
+    steelBook.spot >= steelBook.basePrice * MARKET_PRICE_FLOOR_MULT - 0.01,
+    `Spot $${steelBook.spot} must never collapse below floor $${(steelBook.basePrice * MARKET_PRICE_FLOOR_MULT).toFixed(2)}`
+  );
+
+  // Test ceiling guardrail against extreme demand spike
+  steelBook.spot = steelBook.basePrice * MARKET_PRICE_CEIL_MULT;
+  steelBook.prevSpot = steelBook.spot;
+  steelBook.hourSupply = 0;
+  steelBook.hourDemand = 999_999;
+  runPriceDiscoveryTick(s, { logQuiet: true });
+  assert.ok(
+    steelBook.spot <= steelBook.basePrice * MARKET_PRICE_CEIL_MULT + 0.01,
+    `Spot $${steelBook.spot} must never spike above ceiling $${(steelBook.basePrice * MARKET_PRICE_CEIL_MULT).toFixed(2)}`
+  );
+
+  assert.equal(AUCTIONS_LOCKED, true, 'Auctions must be locked as Coming Soon');
+  assert.ok(lex, 'Live exchange state must remain valid');
+});

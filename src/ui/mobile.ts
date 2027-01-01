@@ -8,6 +8,7 @@ import {
   itemSupportsQuality,
 } from '../data/catalog';
 import {
+  AUCTIONS_LOCKED,
   getBuildingVisualTier,
   getConstructionBreakdown,
   getEffectiveAoPct,
@@ -699,7 +700,7 @@ export function renderMobileDrawerHtml(s: GameState): string {
       ${row('hq_statements', 'Contracts', 'data-action="drawer-nav" data-tab="contracts"', s.selectedTab === 'contracts')}
       ${row('hq_charts', 'Headquarters', 'data-action="drawer-hq" data-sub="overview"', s.selectedTab === 'hq' && s.selectedHqSubTab !== 'achievements')}
       ${row('hq_executives', 'Executives', 'data-action="drawer-nav" data-tab="executives"', s.selectedTab === 'executives')}
-      ${row('ex_gavel', 'Auctions & Gov', 'data-action="drawer-nav" data-tab="auctions"', s.selectedTab === 'auctions')}
+      ${row('ex_gavel', 'Auctions & Gov', 'data-action="drawer-nav" data-tab="auctions"', s.selectedTab === 'auctions', AUCTIONS_LOCKED ? 'Soon' : undefined)}
       ${row('enc_collectors', 'Companies (400)', 'data-action="open-roster-200"', false, '400')}
       ${row('wh_summary_bars', 'Simulator', 'data-action="drawer-nav" data-tab="simulator"', s.selectedTab === 'simulator')}
       ${row('wh_research_flask', 'AI Testing Lab', 'data-action="drawer-nav" data-tab="ai_lab"', s.selectedTab === 'ai_lab')}
@@ -999,7 +1000,7 @@ export function renderMobileBuildingInspectorHtml(s: GameState, plotIndex: numbe
         <button class="mob-more-btn" ${upgradeDisabled || plot.inAuction ? 'disabled' : ''} data-action="open-upgrade-modal" data-plot="${plot.index}">${icoUp}<span>UPGRADE</span></button>
         <button class="mob-more-btn" disabled title="Downgrade coming soon">${icoDown}<span>DOWNGRADE</span></button>
         <button class="mob-more-btn" ${plot.inAuction ? 'disabled' : ''} data-action="open-move-modal" data-plot="${plot.index}">${icoMove}<span>REPOSITION</span></button>
-        <button class="mob-more-btn" ${isBusy || plot.inAuction ? 'disabled' : ''} data-action="open-auction-list-modal" data-plot="${plot.index}">${icoAuction}<span>SEND TO AUCTION</span></button>
+        <button class="mob-more-btn" ${AUCTIONS_LOCKED || isBusy || plot.inAuction ? 'disabled' : ''} title="${AUCTIONS_LOCKED ? 'Auctions coming soon' : ''}" data-action="open-auction-list-modal" data-plot="${plot.index}">${icoAuction}<span>${AUCTIONS_LOCKED ? 'SEND TO AUCTION (SOON)' : 'SEND TO AUCTION'}</span></button>
         <button class="mob-more-btn" ${scrapDisabled ? 'disabled' : ''} data-action="demolish" data-plot="${plot.index}">${icoScrap}<span>SCRAP</span></button>
         <div class="mob-scrap-note">You can scrap buildings from level 5.</div>
       </div>

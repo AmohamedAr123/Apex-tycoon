@@ -65,6 +65,8 @@ export const EXCHANGE_EVENT_TYPES: LiveExchangeEventType[] = [
   'learn_adjust',
   'price_tick',
   'player_impact',
+  'reserve_inject',
+  'reserve_withdraw',
 ];
 
 const QUALITY_COLORS: string[] = [
@@ -470,10 +472,10 @@ function renderMultiQualitySvgHtml(
 
 function renderEventBadge(type: LiveExchangeEventType): string {
   let cls = '';
-  if (type === 'fill' || type === 'fee_refunded' || type === 'produce' || type === 'sink_fill') cls = 'good';
+  if (type === 'fill' || type === 'fee_refunded' || type === 'produce' || type === 'sink_fill' || type === 'reserve_withdraw') cls = 'good';
   else if (type === 'fee_lost' || type === 'cancel_stale') cls = 'bad';
   else if (type === 'post_ask' || type === 'post_bid' || type === 'waiting_demand' || type === 'player_impact') cls = 'blue';
-  else if (type === 'learn_adjust' || type === 'price_tick' || type === 'retail_drain') cls = 'warn';
+  else if (type === 'learn_adjust' || type === 'price_tick' || type === 'retail_drain' || type === 'reserve_inject') cls = 'warn';
   return `<span class="tag ${cls}" style="font-family:var(--font-mono);font-size:10px;">${type}</span>`;
 }
 
@@ -502,19 +504,28 @@ function buildBookOrderRowsHtml(
     const age = Math.max(0, simHour - o.createdSimHour);
     const expiresIn = Math.max(0, o.expiresAtSimHour - simHour);
     const isPlayer = o.ownerId === 'PLAYER';
+    const isReserve = Boolean(o.isReserve);
     const pctVsSpot = ((o.unitPrice - spot) / safeSpot) * 100;
     const seqLabel = formatOrderSeq(o.id, o.createdSeq);
     const refundState =
       side === 'ask'
-        ? simHour >= o.feeRefundableAtSimHour
-          ? '<span class="tag good" style="font-size:9px;">≥48h refund</span>'
-          : `<span class="tag warn" style="font-size:9px;">${Math.max(0, o.feeRefundableAtSimHour - simHour)}h to refund</span>`
+        ? isReserve
+          ? '<span class="tag warn" style="font-size:9px;">Low Supply</span>'
+          : simHour >= o.feeRefundableAtSimHour
+            ? '<span class="tag good" style="font-size:9px;">≥48h refund</span>'
+            : `<span class="tag warn" style="font-size:9px;">${Math.max(0, o.feeRefundableAtSimHour - simHour)}h to refund</span>`
         : '<span class="tiny muted">—</span>';
 
     chunks.push(`
-      <tr style="${o.isOverpricedTest ? 'background:var(--soft-warn-bg);' : isPlayer ? 'background:var(--soft-info-bg);' : ''}">
+      <tr style="${isReserve ? 'background:var(--soft-warn-bg);' : o.isOverpricedTest ? 'background:var(--soft-warn-bg);' : isPlayer ? 'background:var(--soft-info-bg);' : ''}">
         <td>
-          ${isPlayer ? `<span class="tag blue">PLAYER</span>` : `<button class="btn btn-xs" data-action="exlab-inspect-company" data-cid="${o.ownerId}" title="Inspect #${o.ownerId}">#${o.ownerId}</button>`}
+          ${
+            isPlayer
+              ? `<span class="tag blue">PLAYER</span>`
+              : isReserve
+                ? `<span class="tag warn">RESERVE</span>`
+                : `<button class="btn btn-xs" data-action="exlab-inspect-company" data-cid="${o.ownerId}" title="Inspect #${o.ownerId}">#${o.ownerId}</button>`
+          }
           <span class="tiny">${esc(o.ownerName)}</span>
         </td>
         <td class="mono tiny muted" title="Order ${esc(o.id)} created at h${o.createdSimHour}">${seqLabel} · h${o.createdSimHour}</td>

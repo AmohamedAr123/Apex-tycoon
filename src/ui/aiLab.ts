@@ -2325,10 +2325,20 @@ function renderRouteProductionLineFlowHtml(buildings: readonly RosterBuilding[])
 
 function renderSimulatedRouteCardHtml(
   route: AiSimulatedRouteTrace,
-  compact: boolean
+  compact: boolean,
+  options?: { isLive?: boolean; headingOverride?: string }
 ): string {
-  const bestBorder = route.isBest ? 'var(--good-border, #2e9e5b)' : 'var(--border)';
-  const bestBg = route.isBest ? 'var(--soft-success-bg)' : 'var(--panel-bg)';
+  const isLive = Boolean(options?.isLive);
+  const bestBorder = isLive
+    ? 'var(--info-border, #3b82f6)'
+    : route.isBest
+    ? 'var(--good-border, #2e9e5b)'
+    : 'var(--border)';
+  const bestBg = isLive
+    ? 'var(--soft-info-bg, rgba(59,130,246,0.06))'
+    : route.isBest
+    ? 'var(--soft-success-bg)'
+    : 'var(--panel-bg)';
   const flowRows = route.itemFlows
     .map((f) => {
       const supportsQ = itemSupportsQuality(f.itemId);
@@ -2393,27 +2403,30 @@ function renderSimulatedRouteCardHtml(
           .join('')
       : `<span class="rb-none">Self-supplied (no external buys)</span>`;
 
+  const headingTxt = options?.headingOverride ?? route.label;
+
   return `<div style="border:1px solid ${bestBorder};border-radius:6px;background:${bestBg};padding:${compact ? '7px 8px' : '9px 10px'};display:flex;flex-direction:column;gap:6px;min-width:0;">
     <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:5px;">
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-size:${compact ? '11.5px' : '12.5px'};">
-        <span class="mono" style="font-weight:800;padding:1px 6px;border-radius:4px;background:var(--well-bg);border:1px solid var(--border);">${esc(route.id)}</span>
-        <strong>${esc(route.label)}</strong>
-        ${route.isBest ? `<span class="tag good" style="font-size:9.5px;padding:0 5px;">BEST</span>` : ''}
+        <span class="mono" style="font-weight:800;padding:1px 6px;border-radius:4px;background:var(--well-bg);border:1px solid var(--border);">${esc(isLive ? 'LIVE' : route.id)}</span>
+        <strong>${esc(headingTxt)}</strong>
+        ${isLive ? `<span class="tag info" style="font-size:9.5px;padding:0 5px;">CURRENT</span>` : route.isBest ? `<span class="tag good" style="font-size:9.5px;padding:0 5px;">BEST</span>` : ''}
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:4px;font-size:10.5px;">
         <span class="tag info" style="font-size:10px;">Score ${route.balanceScore}</span>
         ${route.profitScore !== undefined ? `<span class="tag" style="font-size:10px;">ProfS ${route.profitScore}</span>` : ''}
         ${route.selfSufficiencyPct !== undefined ? `<span class="tag" style="font-size:10px;">Self ${Math.round(route.selfSufficiencyPct)}%</span>` : ''}
-        <span class="tag ${route.estNetProfit24h >= 0 ? 'good' : 'bad'}" style="font-size:10px;">Net ${fmtSignedUsd(route.estNetProfit24h)}/24h</span>
+        <span class="tag ${route.estNetProfit24h >= 0 ? 'good' : 'bad'}" style="font-size:10px;" title="Net = Rev − Cost+Wage">Net ${fmtSignedUsd(route.estNetProfit24h)}/24h</span>
       </div>
     </div>
     <div class="tiny muted" style="display:flex;flex-wrap:wrap;gap:10px;">
-      <span>Rev: <strong class="mono">$${route.estRevenue24h.toLocaleString()}</strong></span>
-      <span>Cost+Wage: <strong class="mono">$${route.estInputCost24h.toLocaleString()}</strong></span>
+      <span title="Rev = surplus sales (after 4% fee) + retail revenue">Rev: <strong class="mono">$${route.estRevenue24h.toLocaleString()}</strong></span>
+      <span title="Cost+Wage = building wages + deficit input buys + retail COGS">Cost+Wage: <strong class="mono">$${route.estInputCost24h.toLocaleString()}</strong></span>
       <span>Buildings: <strong class="mono">${route.buildings.length}</strong></span>
     </div>
     ${route.rationale ? `<div style="font-size:11.5px;color:var(--text-1);word-break:break-word;">${esc(route.rationale)}</div>` : ''}
     ${route.plannedActions ? `<div class="tiny" style="word-break:break-word;"><strong>Actions:</strong> ${esc(route.plannedActions)}</div>` : ''}
+    ${route.plannedUpgrades && route.plannedUpgrades.length > 0 ? `<div class="tiny" style="word-break:break-word;"><strong>Upgrades:</strong> ${route.plannedUpgrades.map((u) => esc(u)).join(' · ')}</div>` : ''}
     ${renderRouteProductionLineFlowHtml(route.buildings)}
     <div style="display:flex;flex-direction:column;gap:3px;">
       <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;"><span class="tiny muted" style="font-weight:700;">SELL:</span> ${sellTagsHtml}</div>
@@ -2534,7 +2547,35 @@ function renderRouteSimulationsHtml(
           ? `<span class="tag info" style="font-size:9px;padding:0 4px;" title="${esc(sim.strategy.description)}">${esc(sim.strategy.label)} ${Math.round(sim.strategy.profitWeight * 100)}/${Math.round(sim.strategy.independenceWeight * 100)}</span>`
           : '';
         const thoughtText = sim.companyThought?.trim() || bestRoute?.rationale?.trim() || '';
-        return `<details ${idx < 2 ? 'open' : ''} style="border:1px solid var(--border);border-radius:6px;background:var(--card-bg);overflow:hidden;">
+        const live = sim.baselineRoute;
+        const dLive = sim.deltaVsLive;
+        const otherRoutes = live ? sim.routes.filter((r) => !r.isBest) : sim.routes;
+        const comparisonStripHtml =
+          live && bestRoute && dLive
+            ? `<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding:6px 9px;background:var(--well-bg);border:1px solid var(--border);border-radius:5px;font-size:11px;">
+                <span style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;">
+                  <strong>Before vs After:</strong>
+                  <span class="mono" title="Net = Rev − Cost+Wage">Live Net <strong>${fmtSignedUsd(live.estNetProfit24h)}/24h</strong></span>
+                  <span class="muted">→</span>
+                  <span class="mono" title="Net = Rev − Cost+Wage">New ${esc(bestRoute.id)} Net <strong>${fmtSignedUsd(bestRoute.estNetProfit24h)}/24h</strong></span>
+                  <span class="tag ${dLive.profit24hDelta >= 0 ? 'good' : 'bad'}" style="font-size:9.5px;padding:0 5px;">Δ ${fmtSignedUsd(dLive.profit24hDelta)}/24h</span>
+                </span>
+                <span class="tiny muted mono" style="display:flex;flex-wrap:wrap;gap:8px;">
+                  <span title="Rev = surplus sales (after 4% fee) + retail revenue">Rev $${live.estRevenue24h.toLocaleString()} → $${bestRoute.estRevenue24h.toLocaleString()}</span>
+                  <span title="Cost+Wage = building wages + deficit input buys + retail COGS">Cost+Wage $${live.estInputCost24h.toLocaleString()} → $${bestRoute.estInputCost24h.toLocaleString()}</span>
+                  <span>Self ${Math.round(live.selfSufficiencyPct ?? 0)}% → ${Math.round(bestRoute.selfSufficiencyPct ?? 0)}%</span>
+                  <span>Score ${live.balanceScore} → ${bestRoute.balanceScore}</span>
+                </span>
+              </div>`
+            : '';
+        const liveVsBestHtml =
+          live && bestRoute
+            ? `<div style="display:grid;grid-template-columns:${compact ? 'minmax(0, 1fr)' : 'repeat(auto-fit, minmax(300px, 1fr))'};gap:8px;align-items:start;">
+                ${renderSimulatedRouteCardHtml(live, compact, { isLive: true, headingOverride: 'Current Production Line' })}
+                ${renderSimulatedRouteCardHtml(bestRoute, compact, { headingOverride: `${bestRoute.label} (New BEST)` })}
+              </div>`
+            : '';
+        return `<details ${idx < 2 ? 'open' : ''} style="border:1px solid var(--border);border-radius:6px;background:var(--card-bg);">
           <summary style="padding:${compact ? '6px 8px' : '8px 10px'};cursor:pointer;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;background:var(--well-bg);font-size:${compact ? '11.5px' : '12.5px'};">
             <span style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;"><strong>${esc(sim.companyName)}</strong> <span class="mono muted">(${esc(sim.companyId)})</span> ${srcTag} ${stratTag} · ${sim.routes.length} routes · Best <span class="tag good" style="font-size:9.5px;padding:0 5px;">${esc(sim.bestRouteId)}</span></span>
             <span style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
@@ -2550,7 +2591,10 @@ function renderRouteSimulationsHtml(
                   </div>`
                 : ''
             }
-            ${sim.routes.map((r) => renderSimulatedRouteCardHtml(r, compact)).join('')}
+            ${comparisonStripHtml}
+            ${liveVsBestHtml}
+            ${otherRoutes.length > 0 ? `<div class="tiny muted" style="font-weight:700;text-transform:uppercase;margin-top:2px;">${live ? 'Other Candidate Routes' : 'Candidate Routes'}</div>` : ''}
+            ${otherRoutes.map((r) => renderSimulatedRouteCardHtml(r, compact)).join('')}
           </div>
         </details>`;
       })

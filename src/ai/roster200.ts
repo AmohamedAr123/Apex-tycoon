@@ -35,6 +35,7 @@ export interface RosterBuilding {
   stageRole?: RosterStageRole;
   quality?: number; // 0..12 target production/retail quality
   dailyOutput?: number; // theoretical 24h output units at 100% base speed
+  activeHours?: number; // 0..24 active hours for simulation preservation
 }
 
 export interface ItemFlowBalance {

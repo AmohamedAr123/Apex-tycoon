@@ -242,6 +242,7 @@ export interface OrderBookLevel {
   quality?: number;
   createdTotalHours?: number;
   seq?: number;
+  isReserve?: boolean;
 }
 
 export interface QualityOrderBook {

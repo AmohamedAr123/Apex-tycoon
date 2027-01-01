@@ -2530,6 +2530,25 @@ export function buildCatalogData(): {
     }
   }
 
+  // Economic equilibrium repair pass: ensure no recipe has inverted input costs (> 1.10x output basePrice).
+  // Preserves golden_bars (6880), reinforced_concrete (166.66), and aerospace_research (162, fixed via launch yield below).
+  const PRESERVED_BASE_PRICE_IDS = new Set(['golden_bars', 'reinforced_concrete', 'aerospace_research']);
+  for (let pass = 0; pass < 10; pass++) {
+    for (const it of parsedItems) {
+      if (PRESERVED_BASE_PRICE_IDS.has(it.id) || it.inputs.length === 0) continue;
+      let inputSum = 0;
+      for (const inp of it.inputs) {
+        inputSum += (priceMap.get(inp.itemId) ?? 5) * inp.qty;
+      }
+      const cur = priceMap.get(it.id) ?? 0;
+      if (inputSum > cur * 1.10) {
+        const transportCost = it.transportPerUnit * 0.37;
+        const target = Math.max(cur, inputSum * 1.18 + transportCost);
+        priceMap.set(it.id, Math.round(target * 100) / 100);
+      }
+    }
+  }
+
   // Determine which items are retail-eligible from sales/seasonal buildings
   const retailItems = new Set<ResourceId>();
   for (const b of RAW_BUILDINGS) {
@@ -2574,18 +2593,40 @@ export function buildCatalogData(): {
   for (const it of parsedItems) {
     const bSpec = buildingSpecMap.get(it.buildingId);
     const wageHr = bSpec?.wagePerHr ?? 250;
-    // Choose a clean playable batch duration (2–6h) scaled to item throughput
-    const hoursPerBatch =
-      it.l1UnitsPerHour < 1 ? 6 : it.l1UnitsPerHour < 10 ? 4 : it.l1UnitsPerHour < 60 ? 3 : 2;
-    const outputQty =
-      it.l1UnitsPerHour * hoursPerBatch >= 10
-        ? Math.round(it.l1UnitsPerHour * hoursPerBatch)
-        : Math.max(1, Math.round(it.l1UnitsPerHour * hoursPerBatch * 10) / 10);
-    // Scale inputs proportionally to outputQty so 1 batch consumes outputQty * recipeInputs
-    const batchInputs: RecipeInput[] = it.inputs.map((inp) => ({
-      itemId: inp.itemId,
-      qty: Math.max(0.001, Math.round(inp.qty * outputQty * 1000) / 1000),
-    }));
+    const isLaunchResearch = it.id === 'aerospace_research';
+    let hoursPerBatch: number;
+    let outputQty: number;
+    let batchInputs: RecipeInput[];
+    let l1Uph: number;
+    if (isLaunchResearch) {
+      // Sim Companies parity: 1 Launch Pad batch consumes Sub-orbital rocket x1 + BFR x1 and yields
+      // enough Aerospace research units (~$144 input cost/unit vs $162 base price) to be economically viable.
+      const launchInputCost = it.inputs.reduce(
+        (sum, inp) => sum + (priceMap.get(inp.itemId) ?? 0) * inp.qty,
+        0
+      );
+      hoursPerBatch = 24;
+      outputQty = Math.max(100, Math.ceil(launchInputCost / 145 / 100) * 100);
+      batchInputs = it.inputs.map((inp) => ({
+        itemId: inp.itemId,
+        qty: inp.qty,
+      }));
+      l1Uph = Math.round((outputQty / hoursPerBatch) * 100) / 100;
+    } else {
+      // Choose a clean playable batch duration (2–6h) scaled to item throughput
+      hoursPerBatch =
+        it.l1UnitsPerHour < 1 ? 6 : it.l1UnitsPerHour < 10 ? 4 : it.l1UnitsPerHour < 60 ? 3 : 2;
+      outputQty =
+        it.l1UnitsPerHour * hoursPerBatch >= 10
+          ? Math.round(it.l1UnitsPerHour * hoursPerBatch)
+          : Math.max(1, Math.round(it.l1UnitsPerHour * hoursPerBatch * 10) / 10);
+      // Scale inputs proportionally to outputQty so 1 batch consumes outputQty * recipeInputs
+      batchInputs = it.inputs.map((inp) => ({
+        itemId: inp.itemId,
+        qty: Math.max(0.001, Math.round(inp.qty * outputQty * 1000) / 1000),
+      }));
+      l1Uph = it.l1UnitsPerHour;
+    }
     const recipe: ProductionRecipe = {
       id: `make_${it.id}`,
       outputId: it.id,
@@ -2593,7 +2634,7 @@ export function buildCatalogData(): {
       inputs: batchInputs,
       hoursPerBatch,
       wageCostPerBatch: Math.max(40, Math.round(wageHr * hoursPerBatch)),
-      l1UnitsPerHour: it.l1UnitsPerHour,
+      l1UnitsPerHour: l1Uph,
     };
     const arr = recipesByBuilding.get(it.buildingId) ?? [];
     arr.push(recipe);
