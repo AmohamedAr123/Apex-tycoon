@@ -13,6 +13,10 @@ import {
   type AiServerStatus,
 } from './clients';
 import {
+  parseBatchCandidateRoutes,
+  simulateBatchRoutes,
+} from './routeSimulator';
+import {
   buildBatchedPlanningSnapshot,
   buildCompactAiSnapshot,
   buildCompactAiSnapshotForGemma4,
@@ -25,18 +29,22 @@ import {
   getBatchedToolsForCommit,
   getToolsForIntent,
 } from './tools';
-import type {
-  AiBatchPassTrace,
-  AiBatchRunTrace,
-  AiBatchToolCallTrace,
-  AiCompanyState,
-  AiDecisionLogEntry,
-  AiPlannerModel,
-  AiThinkingLevel,
-  AiTokenBreakdownMeta,
-  AiTriggerEvent,
-  PendingAiTrigger,
+import {
+  DEFAULT_AI_BATCH_SIZE,
+  type AiBatchPassTrace,
+  type AiBatchRunTrace,
+  type AiBatchToolCallTrace,
+  type AiCompanyState,
+  type AiDecisionLogEntry,
+  type AiPlannerModel,
+  type AiSimulatedRouteTrace,
+  type AiThinkingLevel,
+  type AiTokenBreakdownMeta,
+  type AiTriggerEvent,
+  type PendingAiTrigger,
 } from './types';
+
+export { DEFAULT_AI_BATCH_SIZE };
 
 const FAST_DEBOUNCE_MS = 75_000;
 const FAST_TRIAGE_COOLDOWN_MS = 300_000;
@@ -1571,6 +1579,7 @@ export class AiRivalController {
   public async runBatchedReview(
     companies?: AiCompanyState[],
     options?: {
+      batchSize?: number;
       plannerModel?: AiPlannerModel;
       fallbackModel?: AiPlannerModel;
       thinkingLevel?: AiThinkingLevel;
@@ -1593,41 +1602,67 @@ export class AiRivalController {
 }
 
 const BATCH_PASS1_SYSTEM_PROMPT = [
-  'ROLE: Multi-Company Supply-Chain Strategist (Pass 1 — Audit & Draft ONLY, NO tools).',
-  'INPUT: shared{d,h,sea,phase{id,spd,retailMult,nextInHrs},ev,px,mkt[item,q,openAsk,waitDem,vol24h],rules} + up to 10 isolated companies[id,...].',
-  'TASK: For EVERY company id in `companies`, audit strictly from DATA:',
-  '1) Inventory, cash reserve, 24h BOM deficits (makeC vs buyC), pending contracts (ctr), and live Exchange depth (mkt).',
-  '2) Upgrade / Robot / Empty-Plot Expansion paybackH & rem24h window.',
-  '3) Draft concise best route (A: self-make inputs, B: buy inputs max profit/hr, C: upgrade/expand + queue rem24h in 1-4h blocks).',
-  'FORMAT: Output structured plain text sections keyed explicitly by `[companyId]` for all companies in the batch.',
+  'ROLE: Multi-Company Supply-Chain Strategist (Pass 1 of 2 — Full Audit & 3 Candidate Routes JSON ONLY, NO tools).',
+  'INPUT: shared{d,h,sea,phase{id,spd,retailMult,nextInHrs},ev,px,mkt[item,q,openAsk,waitDem,vol24h],rules} + isolated companies[id,...].',
+  'AUDIT RULES: Check bom, upg (paybackH,idle,robots), exp (emptyPlots,rem24h,paybackH), inv, cash, ctr, and live mkt depth. Never invent items, prices, recipes, or plot indices.',
+  'FORMULAS: wage/hr=baseWageL1*lv*(1+ao/100)*(robots?0.97:1); inputQ>=targetQ-1; Exch buy 0%/0tr, sell 4%/1tr; B2B 0%/0.5tr; max 4h/production block.',
+  'OUTPUT ONE STRICT RFC-8259 JSON OBJECT ONLY (double-quoted keys, NO trailing commas, NO comments, NO markdown prose):',
+  '{"companies":[{"companyId":"<exact id>","thought":"<1-2 concise sentences analyzing bottlenecks & ROI>","routes":[{"id":"A","label":"<short>","rationale":"<1 short sentence>","buildings":[{"plotIndex":0,"buildingType":"<id>","level":1,"targetItemId":"<id>","stageRole":"input|mid|output|retail|research","quality":0,"hours":24}],"plannedActions":"<short>","cashImpactEst":0},{"id":"B",...},{"id":"C",...}]}]}',
+  'REQUIREMENTS: Emit ALL companies in the batch with 3 distinct routes each (A: Vertical Self-Supply, B: Buy-Input Profit/hr, C: Upgrade & Expand). Include ALL active plots in buildings[]. Keep text super concise so every company fits cleanly without truncation.',
 ].join('\n');
 
 const BATCH_PASS2_SYSTEM_PROMPT = [
-  'ROLE: Portfolio Risk & Ecosystem Coordinator (Pass 2 — Critique, Conflict & B2B Match Check ONLY, NO tools).',
-  'TASK: Review all Pass 1 company drafts together against `shared.mkt`, `shared.phase`, and `shared.rules`:',
-  '1) Detect cross-company conflicts: simultaneous dumps into thin mkt books, duplicate asks pushing crashes, or cash over-commitments.',
-  '2) Identify win-win peer B2B opportunities where one batch company needs an input another batch company is making/holding.',
-  '3) Verify queue block hours <= 4h, post-build/upgrade rem24h math, and cash buffer safety.',
-  'FORMAT: Concise revised Commit Directive keyed by `[companyId]` specifying exact target tool actions & parameters.',
+  'ROLE: Portfolio Optimizer & Commit Engine (Pass 2 of 2 — Full Review, 3 Improved Routes A2/B2/C2 + Real Tool Commits).',
+  'INPUT: shared + full companies snapshot + Pass 1 deterministic simulations (itemFlows, coveragePct, bottlenecks, buyingTags/sellingTags, bestRouteId per company, and cross-company b2bMatches).',
+  'TASK FOR EVERY COMPANY IN BATCH:',
+  '1) Improve upon Pass 1 BEST using exact simulation numbers: fix deficits, push internal coverage toward 85%-145%, avoid thin-book market conflicts, and exploit batch b2bMatches.',
+  '2) Emit ONE STRICT RFC-8259 JSON OBJECT in text (double-quoted keys, NO trailing commas, NO comments, compact single-line per building) with per-company "thought" and 3 improved routes ("A2","B2","C2"):',
+  '{"companies":[{"companyId":"<id>","thought":"<1-2 sentences on what changed vs Pass 1 BEST & why>","routes":[{"id":"A2","label":"<short>","rationale":"<short>","buildings":[{"plotIndex":0,"buildingType":"<id>","level":1,"targetItemId":"<id>","stageRole":"input|mid|output|retail|research","quality":0,"hours":24}],"plannedActions":"<short>","cashImpactEst":0},{"id":"B2",...},{"id":"C2",...}]}]}',
+  '3) IMMEDIATELY commit the winning route via declared tools. EVERY tool call MUST include exact `companyId` matching allowed batch IDs. Call operational tools (accept_contract/decline_contract/send_contract/market_sell/construct_building/upgrade_building/install_robots/set_daily_queue) BEFORE update_long_term_plan. Max 4h per production block; respect cash buffers.',
 ].join('\n');
 
-const BATCH_PASS3_SYSTEM_PROMPT = [
-  'ROLE: Portfolio Execution Engine (Pass 3 — Commit Actions ONLY).',
-  'RULES: Use ONLY the declared tools. EVERY tool call MUST include exact `companyId` matching a company in this batch.',
-  'Order per company: operational tools (accept_contract/decline_contract/send_contract/market_sell/construct_building/upgrade_building/install_robots/set_daily_queue) BEFORE update_long_term_plan.',
-  'Do NOT invent items, prices, or plot indices. Respect max 4h per production block and cash reserves.',
-].join('\n');
+function buildCompactSimDigestForPass2(
+  sims: readonly import('./types').AiCompanyRouteSimTrace[]
+): Array<Record<string, unknown>> {
+  return sims.map((sim) => ({
+    companyId: sim.companyId,
+    bestRouteId: sim.bestRouteId,
+    routes: sim.routes.map((r) => ({
+      id: r.id,
+      lbl: r.label,
+      isBest: r.isBest ? 1 : 0,
+      score: r.balanceScore,
+      rev24: r.estRevenue24h,
+      cost24: r.estInputCost24h,
+      prof24: r.estNetProfit24h,
+      buy: r.buyingTags,
+      sell: r.sellingTags,
+      bn: r.bottlenecks.slice(0, 6),
+      flows: r.itemFlows.map((f) => [
+        f.itemId,
+        f.producedPerDay,
+        f.consumedPerDay,
+        f.netPerDay,
+        f.coveragePct,
+        f.quality,
+        f.status,
+      ]),
+    })),
+  }));
+}
 
 /**
- * Runs a 3-pass batched strategic review for up to 10 AI companies (max 3 API calls total):
- * Pass 1: Audit & Draft (no tools)
- * Pass 2: Critique, Conflict & B2B Check (no tools)
- * Pass 3: Commit Actions (scoped batched tool execution with explicit `companyId`)
+ * Runs a 2-pass full-request batched strategic review with deterministic route simulation in between
+ * (2 API requests total for a configurable batch, default DEFAULT_AI_BATCH_SIZE = 10):
+ * - Pass 1: Full batch audit & 3 candidate routes per company (A, B, C) — NO mutating tools
+ * - Local Sim (0 API calls): computeCompanyItemFlows + deriveCompanyTags + B2B match detection
+ * - Pass 2: Full batch review, 3 improved routes (A2, B2, C2) + real scoped tool commits
  */
 export async function runBatchedStrategicReview(
   s: GameState,
   companies: AiCompanyState[],
   options?: {
+    batchSize?: number;
     plannerModel?: AiPlannerModel;
     fallbackModel?: AiPlannerModel;
     thinkingLevel?: AiThinkingLevel;
@@ -1636,19 +1671,22 @@ export async function runBatchedStrategicReview(
     onToast?: (text: string, tone: 'info' | 'good' | 'warn' | 'bad') => void;
     onAiEvent?: (companyId: string, event: AiTriggerEvent, context?: PendingAiTrigger['context']) => void;
     onApiCall?: () => void;
+    plannerCaller?: typeof callPlannerBrain;
   }
 ): Promise<AiBatchRunTrace> {
   const tStart = performance.now();
   const now = Date.now();
   const isDryRun = Boolean(options?.dryRun);
   const workState = isDryRun ? (JSON.parse(JSON.stringify(s)) as GameState) : s;
-  const inputBatch = companies.filter(Boolean).slice(0, 10);
+  const batchSize = Math.max(1, Math.floor(options?.batchSize ?? DEFAULT_AI_BATCH_SIZE));
+  const inputBatch = companies.filter(Boolean).slice(0, batchSize);
   const batch = isDryRun
     ? inputBatch.map((c) => workState.aiCompanies?.[c.id] ?? c)
     : inputBatch;
   const companyIds = batch.map((c) => c.id);
   const companyNames = batch.map((c) => c.name);
   const allowedCompanyIds = new Set<string>(companyIds);
+  const invokePlanner = options?.plannerCaller ?? callPlannerBrain;
 
   const plannerModel: AiPlannerModel =
     options?.plannerModel ?? s.aiSettings?.plannerModel ?? 'gemini-3.5-flash-lite';
@@ -1675,15 +1713,15 @@ export async function runBatchedStrategicReview(
     };
   }
 
-  const batchSnap = buildBatchedPlanningSnapshot(workState, batch);
+  const batchSnap = buildBatchedPlanningSnapshot(workState, batch, batchSize);
   const sharedJson = JSON.stringify(batchSnap.shared);
   const companiesJson1 = JSON.stringify(batchSnap.companies);
-  const pass1Header = `BATCH(${batch.length} companies): ${companyIds.join(', ')}`;
+  const pass1Header = `BATCH(${batch.length} companies, 3 routes each A/B/C): ${companyIds.join(', ')}`;
   const pass1Prompt = `${pass1Header}\nDATA:${JSON.stringify(batchSnap)}`;
 
-  // Pass 1: Audit & Draft (NO tools)
+  // Pass 1: Full Batch Audit & 3 Candidate Routes per Company (NO tools)
   const p1Start = performance.now();
-  const res1 = await callPlannerBrain({
+  const res1 = await invokePlanner({
     input: pass1Prompt,
     system_instruction: BATCH_PASS1_SYSTEM_PROMPT,
     thinking_level: thinkingLevel,
@@ -1694,36 +1732,27 @@ export async function runBatchedStrategicReview(
   const p1Dur = Math.round(performance.now() - p1Start);
   if (res1.ok) options?.onApiCall?.();
 
-  const pass1Ok = res1.ok && Boolean(res1.text?.trim());
-  const pass1Error = !res1.ok
-    ? res1.error ?? 'Pass 1 API call failed'
-    : !res1.text?.trim()
-    ? 'Pass 1 returned empty draft text'
-    : undefined;
-
-  const pass1Trace: AiBatchPassTrace = {
-    pass: 1,
-    label: 'Pass 1 — Audit & Draft (No Tools)',
-    promptSections: {
-      header: BATCH_PASS1_SYSTEM_PROMPT,
-      sharedTokens: estTok(sharedJson),
-      companiesTokens: estTok(companiesJson1),
-      totalEstTokens: estTok(BATCH_PASS1_SYSTEM_PROMPT) + estTok(pass1Prompt),
-      rawHeader: `${BATCH_PASS1_SYSTEM_PROMPT}\n\n${pass1Header}`,
-      sharedJson,
-      companiesJson: companiesJson1,
-    },
-    rawOutput: res1.text ?? '',
-    parsedSummary: res1.text ? res1.text.trim().slice(0, 260) : undefined,
-    reasoningNotes: res1.thoughts,
-    durationMs: p1Dur,
-    modelUsed: res1.modelUsed ?? (preferFallback ? fallbackModel : plannerModel),
-    ok: pass1Ok,
-    error: pass1Error,
-  };
-  passes.push(pass1Trace);
-
-  if (!pass1Trace.ok) {
+  if (!res1.ok) {
+    const pass1Error = res1.error ?? 'Pass 1 API call failed';
+    passes.push({
+      pass: 1,
+      label: 'Pass 1 — Full Audit & 3 Simulated Routes (No Tools)',
+      promptSections: {
+        header: BATCH_PASS1_SYSTEM_PROMPT,
+        sharedTokens: estTok(sharedJson),
+        companiesTokens: estTok(companiesJson1),
+        totalEstTokens: estTok(BATCH_PASS1_SYSTEM_PROMPT) + estTok(pass1Prompt),
+        rawHeader: `${BATCH_PASS1_SYSTEM_PROMPT}\n\n${pass1Header}`,
+        sharedJson,
+        companiesJson: companiesJson1,
+      },
+      rawOutput: res1.text ?? '',
+      reasoningNotes: res1.thoughts,
+      durationMs: p1Dur,
+      modelUsed: res1.modelUsed ?? (preferFallback ? fallbackModel : plannerModel),
+      ok: false,
+      error: pass1Error,
+    });
     for (const co of batch) {
       advanceStrategicReviewWindow(co, now, 4);
     }
@@ -1740,22 +1769,61 @@ export async function runBatchedStrategicReview(
     };
   }
 
-  // Pass 2: Critique, Conflict & B2B Check (NO tools)
-  const compactRosterSummary = batch.map((co) => ({
-    id: co.id,
-    name: co.name,
-    cash: Math.round(co.cash),
-    ctr: workState.contracts.filter((c) => c.partnerId === co.id && c.status.startsWith('pending')).length,
-    emptyPlots: co.plots.filter((p) => !p.buildingType).length,
-    idlePlots: co.plots.filter((p) => p.buildingType && !p.construction && !p.production && !p.retail).map((p) => p.index),
-  }));
-  const pass2CompaniesPayload = JSON.stringify({ roster: compactRosterSummary, pass1Drafts: res1.text ?? '' });
-  const pass2Prompt = `SHARED:${sharedJson}\nROSTER:${JSON.stringify(compactRosterSummary)}\nPASS1_DRAFTS:\n${res1.text ?? ''}`;
+  // Deterministic Production-Line Simulation Step (0 API calls)
+  const p1Parsed = parseBatchCandidateRoutes(res1.text ?? '', batch, ['A', 'B', 'C']);
+  const p1Sim = simulateBatchRoutes(workState, batch, p1Parsed.byCompanyId, {
+    thoughtsByCompanyId: p1Parsed.thoughtsByCompanyId,
+    fallbackRouteId: 'A',
+  });
+  const p1Warnings = [...p1Parsed.warnings, ...p1Sim.warnings];
+  const p1BestByCompanyId = new Map<string, AiSimulatedRouteTrace>();
+  for (const sim of p1Sim.simulations) {
+    const best = sim.routes.find((r) => r.isBest) ?? sim.routes[0];
+    if (best) p1BestByCompanyId.set(sim.companyId, best);
+  }
+
+  const pass1Trace: AiBatchPassTrace = {
+    pass: 1,
+    label: 'Pass 1 — Full Audit & 3 Simulated Routes (No Tools)',
+    promptSections: {
+      header: BATCH_PASS1_SYSTEM_PROMPT,
+      sharedTokens: estTok(sharedJson),
+      companiesTokens: estTok(companiesJson1),
+      totalEstTokens: estTok(BATCH_PASS1_SYSTEM_PROMPT) + estTok(pass1Prompt),
+      rawHeader: `${BATCH_PASS1_SYSTEM_PROMPT}\n\n${pass1Header}`,
+      sharedJson,
+      companiesJson: companiesJson1,
+    },
+    rawOutput: res1.text ?? '',
+    parsedSummary: `${p1Sim.simulations.length} companies simulated (${p1Sim.simulations.reduce((n, s) => n + s.routes.length, 0)} routes) · ${p1Sim.b2bMatches.length} B2B match(es)`,
+    reasoningNotes: res1.thoughts,
+    routeSimulations: p1Sim.simulations,
+    b2bMatches: p1Sim.b2bMatches,
+    ...(p1Warnings.length > 0 ? { parseWarnings: p1Warnings } : {}),
+    durationMs: p1Dur,
+    modelUsed: res1.modelUsed ?? (preferFallback ? fallbackModel : plannerModel),
+    ok: true,
+  };
+  passes.push(pass1Trace);
+
+  // Pass 2: Full Batch Review, 3 Improved Routes (A2/B2/C2) & Real Tool Commits
+  const commitTools = getBatchedToolsForCommit();
+  const p1Digest = buildCompactSimDigestForPass2(p1Sim.simulations);
+  const pass2CompaniesPayloadObj = {
+    companies: batchSnap.companies,
+    pass1Simulations: p1Digest,
+    b2bMatches: p1Sim.b2bMatches,
+    flowCols: 'item,prod24,cons24,net24,covPct,q,status',
+  };
+  const pass2CompaniesJson = JSON.stringify(pass2CompaniesPayloadObj);
+  const pass2Header = `ALLOWED_COMPANIES:${JSON.stringify(companyIds)}\nTASK: Emit A2/B2/C2 improved routes JSON + commit winning route via tools (companyId required on every call).`;
+  const pass2Prompt = `${pass2Header}\nSHARED:${sharedJson}\nPAYLOAD:${pass2CompaniesJson}`;
 
   const p2Start = performance.now();
-  const res2 = await callPlannerBrain({
+  const res2 = await invokePlanner({
     input: pass2Prompt,
     system_instruction: BATCH_PASS2_SYSTEM_PROMPT,
+    tools: commitTools,
     thinking_level: thinkingLevel,
     planner_model: plannerModel,
     fallback_model: fallbackModel,
@@ -1764,63 +1832,13 @@ export async function runBatchedStrategicReview(
   const p2Dur = Math.round(performance.now() - p2Start);
   if (res2.ok) options?.onApiCall?.();
 
-  const pass2Ok = res2.ok && Boolean(res2.text?.trim());
-  const pass2Error = !res2.ok
-    ? res2.error ?? 'Pass 2 API call failed'
-    : !res2.text?.trim()
-    ? 'Pass 2 returned empty critique'
-    : undefined;
-
-  const pass2Trace: AiBatchPassTrace = {
-    pass: 2,
-    label: 'Pass 2 — Critique, Conflict & B2B Check (No Tools)',
-    promptSections: {
-      header: BATCH_PASS2_SYSTEM_PROMPT,
-      sharedTokens: estTok(sharedJson),
-      companiesTokens: estTok(pass2CompaniesPayload),
-      totalEstTokens: estTok(BATCH_PASS2_SYSTEM_PROMPT) + estTok(pass2Prompt),
-      rawHeader: `${BATCH_PASS2_SYSTEM_PROMPT}\n\nPASS2 CRITIQUE`,
-      sharedJson,
-      companiesJson: pass2CompaniesPayload,
-    },
-    rawOutput: res2.text ?? '',
-    parsedSummary: res2.text ? res2.text.trim().slice(0, 260) : undefined,
-    reasoningNotes: res2.thoughts,
-    durationMs: p2Dur,
-    modelUsed: res2.modelUsed ?? (preferFallback ? fallbackModel : plannerModel),
-    ok: pass2Ok,
-    error: pass2Error,
-  };
-  passes.push(pass2Trace);
-
-  // Pass 3: Commit Actions (WITH batched tools requiring companyId)
-  const commitTools = getBatchedToolsForCommit();
-  const pass2SummaryForCommit = pass2Trace.ok && res2.text?.trim() ? res2.text.trim() : (res1.text ?? '');
-  const rosterIndex = batch.map((c) => ({ id: c.id, name: c.name, cash: Math.round(c.cash) }));
-  const pass3CompaniesPayload = JSON.stringify({ roster: rosterIndex, directive: pass2SummaryForCommit });
-  const pass3Prompt = `ALLOWED_COMPANIES:${JSON.stringify(companyIds)}\nROSTER_INDEX:${JSON.stringify(
-    rosterIndex
-  )}\nREFINED_DIRECTIVE:\n${pass2SummaryForCommit}`;
-
-  const p3Start = performance.now();
-  const res3 = await callPlannerBrain({
-    input: pass3Prompt,
-    system_instruction: BATCH_PASS3_SYSTEM_PROMPT,
-    tools: commitTools,
-    thinking_level: thinkingLevel,
-    planner_model: plannerModel,
-    fallback_model: fallbackModel,
-    preferFallback,
-  });
-  const p3Dur = Math.round(performance.now() - p3Start);
-  if (res3.ok) options?.onApiCall?.();
-
-  const pass3ToolTraces: AiBatchToolCallTrace[] = [];
-  const brain3 = modelToBrainLabel(res3.modelUsed ?? (preferFallback ? fallbackModel : plannerModel));
+  const pass2ToolTraces: AiBatchToolCallTrace[] = [];
+  const brain2 = modelToBrainLabel(res2.modelUsed ?? (preferFallback ? fallbackModel : plannerModel));
   const companyMap = new Map(batch.map((c) => [c.id, c]));
+  const maxBatchToolCalls = Math.max(80, batch.length * 10);
 
-  if (res3.ok && res3.toolCalls.length > 0) {
-    const orderedCalls = sortToolCallsForSingleTurnPivot(res3.toolCalls.slice(0, 80));
+  if (res2.ok && res2.toolCalls.length > 0) {
+    const orderedCalls = sortToolCallsForSingleTurnPivot(res2.toolCalls.slice(0, maxBatchToolCalls));
     for (const tc of orderedCalls) {
       const rawCid = tc.arguments?.companyId;
       const cid: string | number =
@@ -1835,7 +1853,7 @@ export async function runBatchedStrategicReview(
         isDryRun ? undefined : options?.onAiEvent
       );
       const matchedCo = companyMap.get(String(cid).trim());
-      pass3ToolTraces.push({
+      pass2ToolTraces.push({
         companyId: String(cid).trim() || '(missing)',
         name: tc.name,
         args: tc.arguments ?? {},
@@ -1844,28 +1862,45 @@ export async function runBatchedStrategicReview(
       });
       if (matchedCo) {
         appendAiDecisionLog(workState, matchedCo, {
-          brain: brain3,
+          brain: brain2,
           event: 'DAILY_STRATEGIC_REVIEW',
           action: tc.name,
-          rationale: `[Batch 3-Pass] ${tr.summary ?? tr.reason ?? (tr.ok ? 'ok' : 'failed')}`.slice(0, 180),
+          rationale: `[Batch 2-Pass] ${tr.summary ?? tr.reason ?? (tr.ok ? 'ok' : 'failed')}`.slice(0, 180),
           ok: tr.ok,
         });
       }
     }
   }
 
+  // Deterministic simulation of Pass 2 improved routes (A2/B2/C2) + deltas vs Pass 1 BEST
+  let p2Sim: ReturnType<typeof simulateBatchRoutes> | undefined;
+  let p2Warnings: string[] = [];
+  if (res2.ok) {
+    const p2Parsed = parseBatchCandidateRoutes(res2.text ?? '', batch, ['A2', 'B2', 'C2']);
+    p2Sim = simulateBatchRoutes(workState, batch, p2Parsed.byCompanyId, {
+      pass1BestByCompanyId: p1BestByCompanyId,
+      thoughtsByCompanyId: p2Parsed.thoughtsByCompanyId,
+      fallbackRouteId: 'A2',
+    });
+    p2Warnings = [...p2Parsed.warnings, ...p2Sim.warnings];
+  }
+
   // Always advance strategic review windows for all companies in the batch regardless of update_long_term_plan
   for (const co of batch) {
     advanceStrategicReviewWindow(co, now, 4);
-    const coCalls = pass3ToolTraces.filter((t) => String(t.companyId) === co.id);
-    if (coCalls.length > 0 || pass2SummaryForCommit) {
+    const coCalls = pass2ToolTraces.filter((t) => String(t.companyId) === co.id);
+    const coP2Best = p2Sim?.simulations.find((sim) => sim.companyId === co.id);
+    const bestSummary = coP2Best
+      ? `Best ${coP2Best.bestRouteId}: score ${coP2Best.routes.find((r) => r.isBest)?.balanceScore ?? 0}, net24 $${coP2Best.routes.find((r) => r.isBest)?.estNetProfit24h ?? 0}`
+      : '';
+    if (coCalls.length > 0 || bestSummary) {
       co.lastInsight = {
-        modelUsed: res3.modelUsed ?? res2.modelUsed ?? res1.modelUsed ?? plannerModel,
+        modelUsed: res2.modelUsed ?? res1.modelUsed ?? plannerModel,
         thinkingLevel,
         event: 'DAILY_STRATEGIC_REVIEW',
         timestampMs: Date.now(),
-        thoughts: [res1.thoughts, res2.thoughts, res3.thoughts].filter(Boolean).join('\n\n--- Next Pass ---\n\n') || undefined,
-        reasoningSummary: pass2SummaryForCommit.slice(0, 420),
+        thoughts: [res1.thoughts, res2.thoughts].filter(Boolean).join('\n\n--- Pass 2 ---\n\n') || undefined,
+        reasoningSummary: bestSummary || (res2.text ?? '').slice(0, 420),
         toolCalls: coCalls.map((t) => ({
           name: t.name,
           ok: t.ok,
@@ -1875,29 +1910,31 @@ export async function runBatchedStrategicReview(
     }
   }
 
-  const okCalls = pass3ToolTraces.filter((t) => t.ok).length;
-  const pass3Trace: AiBatchPassTrace = {
-    pass: 3,
-    label: 'Pass 3 — Commit Actions (Scoped Batch Tools)',
+  const okCalls = pass2ToolTraces.filter((t) => t.ok).length;
+  const pass2Trace: AiBatchPassTrace = {
+    pass: 2,
+    label: 'Pass 2 — Improved Routes (A2/B2/C2) & Scoped Commits',
     promptSections: {
-      header: BATCH_PASS3_SYSTEM_PROMPT,
+      header: BATCH_PASS2_SYSTEM_PROMPT,
       sharedTokens: estTok(sharedJson),
-      companiesTokens: estTok(pass3CompaniesPayload),
-      totalEstTokens: estTok(BATCH_PASS3_SYSTEM_PROMPT) + estTok(pass3Prompt) + estTok(commitTools),
-      rawHeader: `${BATCH_PASS3_SYSTEM_PROMPT}\n\nALLOWED_COMPANIES:${JSON.stringify(companyIds)}`,
+      companiesTokens: estTok(pass2CompaniesJson),
+      totalEstTokens: estTok(BATCH_PASS2_SYSTEM_PROMPT) + estTok(pass2Prompt) + estTok(commitTools),
+      rawHeader: `${BATCH_PASS2_SYSTEM_PROMPT}\n\n${pass2Header}`,
       sharedJson,
-      companiesJson: pass3CompaniesPayload,
+      companiesJson: pass2CompaniesJson,
     },
-    rawOutput: res3.text ?? '',
-    parsedSummary: `${okCalls}/${pass3ToolTraces.length} tool call(s) succeeded`,
-    reasoningNotes: res3.thoughts,
-    toolCalls: pass3ToolTraces,
-    durationMs: p3Dur,
-    modelUsed: res3.modelUsed ?? (preferFallback ? fallbackModel : plannerModel),
-    ok: res3.ok,
-    error: !res3.ok ? res3.error ?? 'Pass 3 API call failed' : undefined,
+    rawOutput: res2.text ?? '',
+    parsedSummary: `${okCalls}/${pass2ToolTraces.length} tool call(s) succeeded${p2Sim ? ` · ${p2Sim.b2bMatches.length} B2B match(es)` : ''}`,
+    reasoningNotes: res2.thoughts,
+    toolCalls: pass2ToolTraces,
+    ...(p2Sim ? { routeSimulations: p2Sim.simulations, b2bMatches: p2Sim.b2bMatches } : {}),
+    ...(p2Warnings.length > 0 ? { parseWarnings: p2Warnings } : {}),
+    durationMs: p2Dur,
+    modelUsed: res2.modelUsed ?? (preferFallback ? fallbackModel : plannerModel),
+    ok: res2.ok,
+    error: !res2.ok ? res2.error ?? 'Pass 2 API call failed' : undefined,
   };
-  passes.push(pass3Trace);
+  passes.push(pass2Trace);
 
   return {
     id: `BATCH-${now}-${Math.floor(Math.random() * 1000)}`,

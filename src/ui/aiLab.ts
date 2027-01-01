@@ -33,16 +33,22 @@ import {
   executeAiTool,
   getToolsForIntent,
 } from '../ai/tools';
-import type {
-  AiBatchRunTrace,
-  AiCompanyState,
-  AiPlannerModel,
-  AiThinkingLevel,
-  DecisionAnswer,
-  DecisionQuestion,
+import {
+  DEFAULT_AI_BATCH_SIZE,
+  type AiBatchB2BMatch,
+  type AiBatchRunTrace,
+  type AiCompanyRouteSimTrace,
+  type AiCompanyState,
+  type AiPlannerModel,
+  type AiSimulatedRouteTrace,
+  type AiThinkingLevel,
+  type DecisionAnswer,
+  type DecisionQuestion,
 } from '../ai/types';
-import { BUILDINGS, RESOURCES } from '../data/catalog';
-import { getSpotPrice } from '../sim/engine';
+import type { RosterBuilding, RosterStageRole } from '../ai/roster200';
+import { getBuildingArtworkUrl, getItemArtworkUrl } from '../config';
+import { BUILDINGS, RESOURCES, itemSupportsQuality } from '../data/catalog';
+import { getBuildingVisualTier, getSpotPrice } from '../sim/engine';
 import type { AiMessageEffect, AiMessageInsight, EconomyPhase, GameState } from '../types';
 
 export type AiLabMode = 'planner' | 'decision' | 'dm' | 'batch';
@@ -2032,31 +2038,34 @@ export async function runAiLabBatch10(
   s: GameState,
   lab: AiLabState,
   onProgress: () => void,
-  onToast?: (text: string, tone: 'info' | 'good' | 'warn' | 'bad') => void
+  onToast?: (text: string, tone: 'info' | 'good' | 'warn' | 'bad') => void,
+  batchSize: number = DEFAULT_AI_BATCH_SIZE
 ): Promise<AiBatchRunTrace | null> {
   if (lab.running) return null;
   lab.running = true;
   if (!lab.status) {
     await refreshAiLabStatus(lab);
   }
+  const targetBatchSize = Math.max(1, Math.floor(batchSize));
   const allCompanies = Object.values(s.aiCompanies ?? {});
   const enabledFirst = [
     ...allCompanies.filter((c) => c.enabled),
     ...allCompanies.filter((c) => !c.enabled),
-  ].slice(0, 10);
+  ].slice(0, targetBatchSize);
 
   if (enabledFirst.length === 0) {
     lab.running = false;
-    lab.statusMessage = 'No AI companies available for 10-company batched review.';
+    lab.statusMessage = `No AI companies available for ${targetBatchSize}-company batched review.`;
     onProgress();
     return null;
   }
 
-  lab.statusMessage = `Running 3-pass batched review for ${enabledFirst.length} companies (${lab.preferFallback ? lab.fallbackModel : lab.plannerModel})...`;
+  lab.statusMessage = `Running 2-pass simulated review for ${enabledFirst.length} companies (${lab.preferFallback ? lab.fallbackModel : lab.plannerModel})...`;
   onProgress();
 
   try {
     const trace = await runBatchedStrategicReview(s, enabledFirst, {
+      batchSize: targetBatchSize,
       plannerModel: lab.plannerModel,
       fallbackModel: lab.fallbackModel,
       thinkingLevel: lab.thinkingLevel,
@@ -2071,8 +2080,8 @@ export async function runAiLabBatch10(
     const batchOk = trace.passes.length > 0 && trace.passes.every((p) => p.ok);
     const firstErr = trace.passes.find((p) => p.error)?.error;
     lab.statusMessage = batchOk
-      ? `3-Pass Batch (${trace.companyIds.length} companies) finished in ${trace.totalDurationMs}ms — ${trace.rpdUsed} RPD used (saved ${trace.savedRpdVsSingle}).`
-      : `3-Pass Batch finished with error: ${firstErr ?? 'Unknown error'}`;
+      ? `2-Pass Batch (${trace.companyIds.length} companies) finished in ${trace.totalDurationMs}ms — ${trace.rpdUsed} RPD used (saved ${trace.savedRpdVsSingle}).`
+      : `2-Pass Batch finished with error: ${firstErr ?? 'Unknown error'}`;
     return trace;
   } catch (err) {
     lab.statusMessage = `Batch Error: ${err instanceof Error ? err.message : String(err)}`;
@@ -2081,6 +2090,327 @@ export async function runAiLabBatch10(
     lab.running = false;
     onProgress();
   }
+}
+
+function fmtSignedUsd(n: number): string {
+  const rounded = Math.round(n);
+  const abs = Math.abs(rounded).toLocaleString();
+  return rounded >= 0 ? `+$${abs}` : `-$${abs}`;
+}
+
+function statusPillStyle(status: string): string {
+  if (status === 'balanced') return 'background:var(--soft-success-bg);color:var(--soft-success-text);';
+  if (status === 'surplus') return 'background:var(--soft-info-bg);color:var(--primary-blue);';
+  if (status === 'deficit') return 'background:var(--soft-danger-bg);color:var(--soft-danger-text);';
+  return 'background:var(--soft-warning-bg, #fff8e6);color:var(--text-0);';
+}
+
+function renderB2BMatchesHtml(
+  matches: readonly AiBatchB2BMatch[],
+  companyNameMap: Map<string, string>,
+  heading: string,
+  compact: boolean
+): string {
+  if (matches.length === 0) return '';
+  return `<div style="padding:${compact ? '6px 8px' : '8px 10px'};border:1px solid var(--primary-blue);border-radius:6px;background:var(--soft-info-bg);display:flex;flex-direction:column;gap:5px;">
+    <div class="tiny" style="font-weight:700;text-transform:uppercase;color:var(--primary-blue);">${esc(heading)} (${matches.length})</div>
+    <div style="display:flex;flex-direction:column;gap:4px;">
+      ${matches
+        .map((m) => {
+          const sName = companyNameMap.get(String(m.sellerId)) ?? m.sellerId;
+          const bName = companyNameMap.get(String(m.buyerId)) ?? m.buyerId;
+          return `<div style="font-size:${compact ? '11px' : '12px'};padding:4px 7px;background:var(--card-bg);border:1px solid var(--border);border-radius:4px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;">
+            <span><strong>${esc(sName)}</strong> (${esc(m.sellerId)}) → <strong>${esc(bName)}</strong> (${esc(m.buyerId)})</span>
+            <span class="mono" style="font-weight:700;">${esc(m.itemId)} Q${m.quality} · ${Math.round(m.dailyQty).toLocaleString()}/24h</span>
+          </div>`;
+        })
+        .join('')}
+    </div>
+  </div>`;
+}
+
+function fmtCompactFlowQty(n: number): string {
+  const abs = Math.abs(Math.round(n));
+  if (abs >= 1_000_000) return `${(abs / 1_000_000).toFixed(1)}M`;
+  if (abs >= 10_000) return `${Math.round(abs / 1000)}k`;
+  if (abs >= 1_000) return `${(abs / 1000).toFixed(1)}k`;
+  return String(abs);
+}
+
+/**
+ * Mirrors the exact Companies-tab production line visualization (src/ui/rosterBrowser.ts):
+ * Raw & Utilities -> Processing -> Final Output -> Retail Network -> R&D Campus
+ */
+function renderRouteProductionLineFlowHtml(buildings: readonly RosterBuilding[]): string {
+  if (buildings.length === 0) {
+    return `<div class="tiny muted" style="padding:6px 8px;border:1px dashed var(--border);border-radius:5px;">No buildings in this route.</div>`;
+  }
+
+  const tierDefs: Array<{ role: RosterStageRole; label: string; cls: string }> = [
+    { role: 'input', label: 'Raw & Utilities', cls: 'upstream' },
+    { role: 'mid', label: 'Processing', cls: 'mid' },
+    { role: 'output', label: 'Final Output', cls: 'output' },
+    { role: 'retail', label: 'Retail Network', cls: 'retail' },
+    { role: 'research', label: 'R&D Campus', cls: 'research' },
+  ];
+
+  interface GroupedFlowNode {
+    buildingType: string;
+    targetItemId?: string;
+    count: number;
+    minLv: number;
+    maxLv: number;
+    quality: number;
+    dailyOutput: number;
+  }
+
+  const activeTiers = tierDefs
+    .map((td) => {
+      const tierBldgs = buildings.filter((b) => (b.stageRole ?? 'output') === td.role);
+      const map = new Map<string, GroupedFlowNode>();
+      for (const b of tierBldgs) {
+        const key = `${b.buildingType}:${b.targetItemId ?? ''}`;
+        const bQ = b.quality ?? 0;
+        const bOut = b.dailyOutput ?? 0;
+        const existing = map.get(key);
+        if (existing) {
+          existing.count++;
+          if (b.level < existing.minLv) existing.minLv = b.level;
+          if (b.level > existing.maxLv) existing.maxLv = b.level;
+          if (bQ > existing.quality) existing.quality = bQ;
+          existing.dailyOutput += bOut;
+        } else {
+          map.set(key, {
+            buildingType: b.buildingType,
+            targetItemId: b.targetItemId,
+            count: 1,
+            minLv: b.level,
+            maxLv: b.level,
+            quality: bQ,
+            dailyOutput: bOut,
+          });
+        }
+      }
+      return { ...td, totalCount: tierBldgs.length, nodes: [...map.values()] };
+    })
+    .filter((t) => t.nodes.length > 0);
+
+  const flowHtml = activeTiers
+    .map((tierGroup, tIdx) => {
+      const nodesHtml = tierGroup.nodes
+        .map((st) => {
+          const def = BUILDINGS[st.buildingType];
+          const bName = def?.shortName ?? def?.name ?? st.buildingType;
+          const itemDef = st.targetItemId ? RESOURCES[st.targetItemId] : undefined;
+          const visualTier = getBuildingVisualTier(st.maxLv);
+          const lvLabel = st.minLv === st.maxLv ? `Lv ${st.minLv}` : `Lv ${st.minLv}–${st.maxLv}`;
+          const isRetail = Boolean(def?.isRetail || def?.category === 'Sales');
+          const nodeSupportsQ = st.targetItemId ? itemSupportsQuality(st.targetItemId) : true;
+          const outLabel =
+            !isRetail && st.dailyOutput > 0
+              ? `${fmtCompactFlowQty(st.dailyOutput)}/d`
+              : isRetail
+              ? `Q${st.quality}+ retail`
+              : '';
+          return `
+            <div class="rp-flow-node">
+              ${st.count > 1 ? `<span class="rp-flow-count mono">×${st.count}</span>` : ''}
+              <img src="${getBuildingArtworkUrl(st.buildingType, visualTier)}" alt="${esc(bName)}" class="rp-flow-img" loading="lazy" />
+              <div class="rp-flow-name">${esc(bName)}</div>
+              <div class="rp-flow-lv mono">${lvLabel}${nodeSupportsQ ? ` · Q${st.quality}` : ''}</div>
+              ${outLabel ? `<div class="rp-flow-out mono">${outLabel}</div>` : ''}
+              ${
+                itemDef
+                  ? `<div class="rp-flow-item">
+                      <img src="${getItemArtworkUrl(itemDef.id)}" alt="${esc(itemDef.name)}" />
+                      <span>${esc(itemDef.name)}</span>
+                    </div>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('');
+      const arrow = tIdx < activeTiers.length - 1 ? `<span class="rp-flow-arrow">→</span>` : '';
+      return `
+        <div class="rp-flow-tier ${tierGroup.cls}">
+          <div class="rp-flow-tier-lbl">${esc(tierGroup.label)} <span class="mono">(${tierGroup.totalCount})</span></div>
+          <div class="rp-flow-tier-nodes">${nodesHtml}</div>
+        </div>
+        ${arrow}
+      `;
+    })
+    .join('');
+
+  return `<div class="rp-flow">${flowHtml}</div>`;
+}
+
+function renderSimulatedRouteCardHtml(
+  route: AiSimulatedRouteTrace,
+  compact: boolean
+): string {
+  const bestBorder = route.isBest ? 'var(--good-border, #2e9e5b)' : 'var(--border)';
+  const bestBg = route.isBest ? 'var(--soft-success-bg)' : 'var(--panel-bg)';
+  const flowRows = route.itemFlows
+    .map((f) => {
+      const supportsQ = itemSupportsQuality(f.itemId);
+      const qTxt = supportsQ ? (f.acceptsHigherQuality ? `Q${f.quality}+` : `Q${f.quality}`) : '—';
+      const statusBadge =
+        f.status === 'balanced'
+          ? `<span class="rp-bal-pill balanced">Balanced ${f.coveragePct ?? 100}%</span>`
+          : f.status === 'surplus'
+          ? `<span class="rp-bal-pill surplus">${f.consumedPerDay > 0 ? `Surplus ${f.coveragePct}%` : 'Output'}</span>`
+          : f.status === 'retail_buy'
+          ? `<span class="rp-bal-pill buy">Retail Buy</span>`
+          : f.producedPerDay > 0
+          ? `<span class="rp-bal-pill partial">Partial ${f.coveragePct}%</span>`
+          : `<span class="rp-bal-pill buy">Ext. Buy</span>`;
+      const netTxt =
+        f.status === 'retail_buy'
+          ? '—'
+          : f.netPerDay > 0
+          ? `+${fmtCompactFlowQty(f.netPerDay)}`
+          : f.netPerDay < 0
+          ? `-${fmtCompactFlowQty(Math.abs(f.netPerDay))}`
+          : '0';
+      const netCls = f.netPerDay > 0 ? 'pos' : f.netPerDay < 0 ? 'neg' : '';
+      return `<tr>
+        <td class="rp-bal-item">
+          <img src="${getItemArtworkUrl(f.itemId)}" alt="${esc(f.name)}" loading="lazy" />
+          <span>${esc(f.name)}</span>
+        </td>
+        <td class="mono rp-bal-q">${qTxt}</td>
+        <td class="mono rp-bal-num">${f.producedPerDay > 0 ? fmtCompactFlowQty(f.producedPerDay) : '—'}</td>
+        <td class="mono rp-bal-num">${f.consumedPerDay > 0 ? fmtCompactFlowQty(f.consumedPerDay) : '—'}</td>
+        <td class="mono rp-bal-num ${netCls}">${netTxt}</td>
+        <td>${statusBadge}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const sellTagsHtml =
+    route.sellingOffers.length > 0
+      ? route.sellingOffers
+          .map((o) => {
+            const supportsQ = itemSupportsQuality(o.itemId);
+            const qtyTxt = o.dailyQty > 0 ? ` <span class="rb-tag-qty mono">${fmtCompactFlowQty(o.dailyQty)}/d</span>` : '';
+            return `<span class="rb-tag sell" title="${esc(o.note)}">${supportsQ ? `<span class="rb-q sell mono">Q${o.quality}</span> ` : ''}${esc(o.name)}${qtyTxt}</span>`;
+          })
+          .join('')
+      : `<span class="rb-none">No surplus selling tags</span>`;
+
+  const buyTagsHtml =
+    route.buyingOffers.length > 0
+      ? route.buyingOffers
+          .map((o) => {
+            const supportsQ = itemSupportsQuality(o.itemId);
+            const qBadge = supportsQ ? (o.acceptsHigherQuality ? `Q${o.quality}+` : `Q${o.quality}`) : '';
+            const qtyTxt = o.dailyQty > 0 ? ` <span class="rb-tag-qty mono">${fmtCompactFlowQty(o.dailyQty)}/d</span>` : '';
+            const partTxt =
+              o.coveragePct !== null && o.coveragePct > 0
+                ? ` <span class="rb-tag-part mono">${o.coveragePct}% self</span>`
+                : '';
+            return `<span class="rb-tag buy" title="${esc(o.note)}">${qBadge ? `<span class="rb-q buy mono">${qBadge}</span> ` : ''}${esc(o.name)}${qtyTxt}${partTxt}</span>`;
+          })
+          .join('')
+      : `<span class="rb-none">Self-supplied (no external buys)</span>`;
+
+  return `<div style="border:1px solid ${bestBorder};border-radius:6px;background:${bestBg};padding:${compact ? '7px 8px' : '9px 10px'};display:flex;flex-direction:column;gap:6px;min-width:0;">
+    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:5px;">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-size:${compact ? '11.5px' : '12.5px'};">
+        <span class="mono" style="font-weight:800;padding:1px 6px;border-radius:4px;background:var(--well-bg);border:1px solid var(--border);">${esc(route.id)}</span>
+        <strong>${esc(route.label)}</strong>
+        ${route.isBest ? `<span class="tag good" style="font-size:9.5px;padding:0 5px;">BEST</span>` : ''}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:4px;font-size:10.5px;">
+        <span class="tag info" style="font-size:10px;">Score ${route.balanceScore}</span>
+        <span class="tag ${route.estNetProfit24h >= 0 ? 'good' : 'bad'}" style="font-size:10px;">Net ${fmtSignedUsd(route.estNetProfit24h)}/24h</span>
+      </div>
+    </div>
+    <div class="tiny muted" style="display:flex;flex-wrap:wrap;gap:10px;">
+      <span>Rev: <strong class="mono">$${route.estRevenue24h.toLocaleString()}</strong></span>
+      <span>Cost+Wage: <strong class="mono">$${route.estInputCost24h.toLocaleString()}</strong></span>
+      <span>Buildings: <strong class="mono">${route.buildings.length}</strong></span>
+    </div>
+    ${route.rationale ? `<div style="font-size:11.5px;color:var(--text-1);word-break:break-word;">${esc(route.rationale)}</div>` : ''}
+    ${route.plannedActions ? `<div class="tiny" style="word-break:break-word;"><strong>Actions:</strong> ${esc(route.plannedActions)}</div>` : ''}
+    ${renderRouteProductionLineFlowHtml(route.buildings)}
+    <div style="display:flex;flex-direction:column;gap:3px;">
+      <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;"><span class="tiny muted" style="font-weight:700;">SELL:</span> ${sellTagsHtml}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;"><span class="tiny muted" style="font-weight:700;">BUY:</span> ${buyTagsHtml}</div>
+    </div>
+    ${
+      route.bottlenecks.length > 0
+        ? `<div style="font-size:11px;color:var(--soft-danger-text);word-break:break-word;">
+            <strong>Bottlenecks:</strong> ${route.bottlenecks.map((b) => esc(b)).join(' · ')}
+          </div>`
+        : `<div class="tiny" style="color:var(--soft-success-text);">No major bottlenecks detected.</div>`
+    }
+    <details style="background:var(--card-bg);border:1px solid var(--border);border-radius:4px;overflow:hidden;">
+      <summary style="padding:4px 8px;cursor:pointer;font-size:11px;font-weight:700;">ItemFlowBalance (${route.itemFlows.length} items)</summary>
+      <div style="overflow-x:auto;max-width:100%;">
+        <table class="rp-bal-tbl" style="width:100%;border-collapse:collapse;font-size:11px;">
+          <thead>
+            <tr style="background:var(--well-bg);text-align:left;">
+              <th style="padding:4px 6px;border-bottom:1px solid var(--border);">Item</th>
+              <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:center;">Q</th>
+              <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:right;">Prod/d</th>
+              <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:right;">Cons/d</th>
+              <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:right;">Net/d</th>
+              <th style="padding:4px 6px;border-bottom:1px solid var(--border);text-align:center;">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${flowRows || `<tr><td colspan="6" class="tiny muted" style="padding:6px;text-align:center;">No item flows</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </div>`;
+}
+
+function renderRouteSimulationsHtml(
+  sims: readonly AiCompanyRouteSimTrace[],
+  passNum: number,
+  compact: boolean
+): string {
+  if (sims.length === 0) return '';
+  return `<div style="display:flex;flex-direction:column;gap:8px;">
+    <div class="tiny muted" style="font-weight:700;text-transform:uppercase;">Pass ${passNum} — Company Thoughts &amp; All 3 Production-Line Routes (${sims.length} companies)</div>
+    ${sims
+      .map((sim, idx) => {
+        const bestRoute = sim.routes.find((r) => r.isBest) ?? sim.routes[0];
+        const d = sim.deltaVsPass1Best;
+        const deltaHtml = d
+          ? `<span style="display:flex;flex-wrap:wrap;gap:4px;font-size:10px;">
+              <span class="tag ${d.profit24hDelta >= 0 ? 'good' : 'bad'}" style="font-size:9.5px;padding:0 5px;">ΔProf ${fmtSignedUsd(d.profit24hDelta)}</span>
+              <span class="tag ${d.balanceScoreDelta >= 0 ? 'good' : 'bad'}" style="font-size:9.5px;padding:0 5px;">ΔScore ${d.balanceScoreDelta >= 0 ? '+' : ''}${d.balanceScoreDelta.toFixed(1)}</span>
+              <span class="tag ${d.deficitsDelta <= 0 ? 'good' : 'bad'}" style="font-size:9.5px;padding:0 5px;">ΔDef ${d.deficitsDelta >= 0 ? '+' : ''}${d.deficitsDelta}</span>
+            </span>`
+          : '';
+        const thoughtText = sim.companyThought?.trim() || bestRoute?.rationale?.trim() || '';
+        return `<details ${idx < 2 ? 'open' : ''} style="border:1px solid var(--border);border-radius:6px;background:var(--card-bg);overflow:hidden;">
+          <summary style="padding:${compact ? '6px 8px' : '8px 10px'};cursor:pointer;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;background:var(--well-bg);font-size:${compact ? '11.5px' : '12.5px'};">
+            <span><strong>${esc(sim.companyName)}</strong> <span class="mono muted">(${esc(sim.companyId)})</span> · ${sim.routes.length} routes · Best <span class="tag good" style="font-size:9.5px;padding:0 5px;">${esc(sim.bestRouteId)}</span></span>
+            <span style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+              ${bestRoute ? `<span class="tiny mono">Score ${bestRoute.balanceScore} · ${fmtSignedUsd(bestRoute.estNetProfit24h)}/24h</span>` : ''}
+              ${deltaHtml}
+            </span>
+          </summary>
+          <div style="padding:${compact ? '6px' : '9px'};display:flex;flex-direction:column;gap:7px;">
+            ${
+              thoughtText
+                ? `<div style="padding:6px 9px;background:var(--soft-warning-bg, #fff8e6);border:1px solid var(--warning-border, #e0a800);border-radius:5px;font-size:11.5px;line-height:1.45;word-break:break-word;">
+                    <strong style="font-size:10.5px;text-transform:uppercase;letter-spacing:0.03em;">Company Thoughts:</strong> ${esc(thoughtText)}
+                  </div>`
+                : ''
+            }
+            ${sim.routes.map((r) => renderSimulatedRouteCardHtml(r, compact)).join('')}
+          </div>
+        </details>`;
+      })
+      .join('')}
+  </div>`;
 }
 
 export function renderBatchRunTracesHtml(
@@ -2093,16 +2423,17 @@ export function renderBatchRunTracesHtml(
   if (list.length === 0) {
     return `<div class="${compact ? 'mob-ailab-card' : 'panel'}" style="${compact ? '' : 'padding:14px;'}">
       <div class="${compact ? 'mob-ailab-sec-head' : 'panel-header'}" style="${compact ? '' : 'padding:0 0 8px 0;border:none;'}">
-        <div class="${compact ? 'mob-ailab-title' : 'panel-title'}">10-Company × 3-Pass Batch Traces (0)</div>
+        <div class="${compact ? 'mob-ailab-title' : 'panel-title'}">2-Pass Simulated Routes (Batch of ${DEFAULT_AI_BATCH_SIZE} / 400)</div>
       </div>
       <div class="tiny muted" style="padding:10px;border:1px dashed var(--border);border-radius:6px;text-align:center;">
-        No 3-pass batched runs recorded yet. Tap <strong>Run 10-Company 3-Pass Batch</strong> to inspect Pass 1 Drafts, Pass 2 Critique &amp; B2B Conflicts, and Pass 3 Scoped Tool Commits.
+        No batched runs recorded yet. Tap <strong>Run ${DEFAULT_AI_BATCH_SIZE}-Company 2-Pass Batch</strong> to inspect Pass 1 Candidate Routes (A/B/C), deterministic ItemFlowBalance &amp; B2B matches, Pass 2 Improved Routes (A2/B2/C2) deltas, and scoped tool commits.
       </div>
     </div>`;
   }
 
   const selected =
     (options?.selectedRunId ? list.find((t) => t.id === options.selectedRunId) : undefined) ?? list[0];
+  const isLegacy3Pass = selected.passes.some((p) => p.pass === 3);
   const selectedOk = selected.passes.length > 0 && selected.passes.every((p) => p.ok);
   const selectedTime = selected.startedAtMs ? new Date(selected.startedAtMs).toLocaleTimeString() : '—';
   const selectedErr = selected.passes.find((p) => p.error)?.error;
@@ -2120,38 +2451,93 @@ export function renderBatchRunTracesHtml(
             const btOk = bt.passes.length > 0 && bt.passes.every((p) => p.ok);
             const btTime = bt.startedAtMs ? new Date(bt.startedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
             return `<button type="button" class="btn btn-xs ${active ? 'btn-primary' : ''}" data-action="ailab-select-batch" data-batch-id="${esc(bt.id)}" style="${compact ? 'flex-shrink:0;' : ''}">
-              ${esc(btTime)} · ${bt.companyIds.length} co · ${bt.rpdUsed} RPD · ${btOk ? 'OK' : 'ERR'}
+              ${esc(btTime)} · ${bt.companyIds.length} co · ${bt.rpdUsed} req · ${btOk ? 'OK' : 'ERR'}
             </button>`;
           })
           .join('')}
       </div>`
     : '';
 
+  const p1B2B = selected.passes.find((p) => p.pass === 1)?.b2bMatches ?? [];
   const passesHtml = selected.passes
     .map((p) => {
       const toolCalls = Array.isArray(p.toolCalls) ? p.toolCalls : [];
+      // Group tool calls by companyId for clarity
+      const groupedTools = new Map<string, typeof toolCalls>();
+      for (const tc of toolCalls) {
+        const key = String(tc.companyId);
+        if (!groupedTools.has(key)) groupedTools.set(key, []);
+        groupedTools.get(key)!.push(tc);
+      }
       const toolCallsHtml =
         toolCalls.length > 0
-          ? `<div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
-              <div class="tiny muted" style="font-weight:700;text-transform:uppercase;">Pass ${p.pass} Tool Calls (${toolCalls.length})</div>
-              ${toolCalls
-                .map((tc) => {
-                  const cname = companyNameMap.get(String(tc.companyId));
-                  return `<div style="padding:6px 8px;border:1px solid var(--border);border-radius:5px;background:var(--well-bg);font-size:12px;">
-                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:2px;">
-                      <span class="tag ${tc.ok ? 'good' : 'bad'}" style="font-size:10px;padding:0 5px;">${tc.ok ? 'OK' : 'ERR'}</span>
-                      <strong class="mono">${esc(cname ? `${cname} (${tc.companyId})` : tc.companyId)}</strong>
-                      <span class="mono" style="color:var(--primary-blue);font-weight:700;">${esc(tc.name)}</span>
+          ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:4px;">
+              <div class="tiny muted" style="font-weight:700;text-transform:uppercase;">Pass ${p.pass} Committed Tool Calls (${toolCalls.length})</div>
+              ${Array.from(groupedTools.entries())
+                .map(([cid, calls]) => {
+                  const cname = companyNameMap.get(cid);
+                  const okCount = calls.filter((c) => c.ok).length;
+                  return `<details open style="border:1px solid var(--border);border-radius:5px;background:var(--well-bg);overflow:hidden;">
+                    <summary style="padding:5px 8px;cursor:pointer;font-size:11.5px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                      <span class="mono">${esc(cname ? `${cname} (${cid})` : cid)}</span>
+                      <span class="tag ${okCount === calls.length ? 'good' : 'warn'}" style="font-size:10px;">${okCount}/${calls.length} OK</span>
+                    </summary>
+                    <div style="padding:6px;display:flex;flex-direction:column;gap:4px;background:var(--card-bg);">
+                      ${calls
+                        .map(
+                          (tc) => `<div style="padding:5px 7px;border:1px solid var(--border);border-radius:4px;font-size:11.5px;">
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-bottom:2px;">
+                              <span class="tag ${tc.ok ? 'good' : 'bad'}" style="font-size:9.5px;padding:0 5px;">${tc.ok ? 'OK' : 'ERR'}</span>
+                              <span class="mono" style="color:var(--primary-blue);font-weight:700;">${esc(tc.name)}</span>
+                            </div>
+                            <div style="font-size:11px;color:var(--text-1);word-break:break-word;">${esc(tc.resultSummary)}</div>
+                            <details style="margin-top:3px;">
+                              <summary class="tiny muted" style="cursor:pointer;">Args</summary>
+                              <pre class="mono" style="margin:2px 0 0;padding:5px 7px;background:var(--input-bg);border:1px solid var(--border);border-radius:4px;font-size:10.5px;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto;">${esc(JSON.stringify(tc.args, null, 2))}</pre>
+                            </details>
+                          </div>`
+                        )
+                        .join('')}
                     </div>
-                    <div style="font-size:11.5px;color:var(--text-1);word-break:break-word;">${esc(tc.resultSummary)}</div>
-                  </div>`;
+                  </details>`;
                 })
                 .join('')}
             </div>`
           : '';
 
+      const warningsHtml =
+        p.parseWarnings && p.parseWarnings.length > 0
+          ? `<div style="padding:6px 9px;border-radius:5px;background:var(--soft-warning-bg, #fff8e6);border:1px solid var(--warning-border, #e0a800);font-size:11.5px;">
+              <strong>Parse Warnings (${p.parseWarnings.length}):</strong>
+              <ul style="margin:3px 0 0 16px;padding:0;">
+                ${p.parseWarnings.map((w) => `<li style="word-break:break-word;">${esc(w)}</li>`).join('')}
+              </ul>
+            </div>`
+          : '';
+
+      const routeSimsHtml =
+        p.routeSimulations && p.routeSimulations.length > 0
+          ? renderRouteSimulationsHtml(p.routeSimulations, p.pass, compact)
+          : '';
+
+      const b2bSectionHtml =
+        p.b2bMatches && p.b2bMatches.length > 0
+          ? renderB2BMatchesHtml(
+              p.b2bMatches,
+              companyNameMap,
+              `Pass ${p.pass} Detected Cross-Company B2B Matches`,
+              compact
+            )
+          : '';
+
       const preStyle = 'margin:0;padding:8px 10px;background:var(--input-bg);border:1px solid var(--border);border-radius:5px;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;overflow-x:auto;max-width:100%;max-height:280px;';
-      return `<details ${p.pass === 3 || !p.ok ? 'open' : ''} style="border:1px solid var(--border);border-radius:6px;background:var(--card-bg);overflow:hidden;">
+      const defaultOpen = p.pass === 2 || p.pass === 3 || !p.ok;
+      const betweenPassB2B =
+        p.pass === 2 && !isLegacy3Pass && p1B2B.length > 0
+          ? renderB2BMatchesHtml(p1B2B, companyNameMap, 'Cross-Company B2B Matches (Pass 1 → Pass 2)', compact)
+          : '';
+
+      return `${betweenPassB2B}<details ${defaultOpen ? 'open' : ''} style="border:1px solid var(--border);border-radius:6px;background:var(--card-bg);overflow:hidden;">
         <summary style="padding:9px 12px;cursor:pointer;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;background:var(--well-bg);font-size:12.5px;font-weight:700;">
           <span>${esc(p.label)}</span>
           <span style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
@@ -2162,6 +2548,8 @@ export function renderBatchRunTracesHtml(
         </summary>
         <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:0;">
           ${p.error ? `<div style="padding:6px 9px;border-radius:4px;background:var(--soft-danger-bg);color:var(--soft-danger-text);font-size:12px;"><strong>Error:</strong> ${esc(p.error)}</div>` : ''}
+          ${warningsHtml}
+          ${p.parsedSummary ? `<div class="tiny muted">${esc(p.parsedSummary)}</div>` : ''}
           <details style="border:1px solid var(--border);border-radius:5px;background:var(--panel-bg);overflow:hidden;">
             <summary style="padding:6px 10px;cursor:pointer;font-size:11.5px;font-weight:700;">Prompt Sections (shared ~${p.promptSections.sharedTokens.toLocaleString()} tok · companies ~${p.promptSections.companiesTokens.toLocaleString()} tok · total ~${p.promptSections.totalEstTokens.toLocaleString()} tok)</summary>
             <div style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;">
@@ -2173,22 +2561,22 @@ export function renderBatchRunTracesHtml(
               <pre class="mono" style="${preStyle}">${esc(p.promptSections.companiesJson)}</pre>
             </div>
           </details>
+          ${routeSimsHtml}
+          ${b2bSectionHtml}
           ${
             p.reasoningNotes
-              ? `<div style="padding:8px 10px;background:var(--soft-warning-bg, #fff8e6);border:1px solid var(--warning-border, #e0a800);border-radius:5px;">
-                  <div class="tiny" style="font-weight:700;text-transform:uppercase;margin-bottom:4px;">Model Thoughts</div>
-                  <pre style="margin:0;font-family:inherit;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-x:auto;max-width:100%;max-height:260px;">${esc(p.reasoningNotes)}</pre>
-                </div>`
+              ? `<details style="padding:0;background:var(--soft-warning-bg, #fff8e6);border:1px solid var(--warning-border, #e0a800);border-radius:5px;overflow:hidden;">
+                  <summary style="padding:6px 10px;cursor:pointer;font-size:11.5px;font-weight:700;text-transform:uppercase;">Model Thoughts</summary>
+                  <pre style="margin:0;padding:8px 10px;font-family:inherit;font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-x:auto;max-width:100%;max-height:260px;">${esc(p.reasoningNotes)}</pre>
+                </details>`
               : ''
           }
           ${
             p.rawOutput
-              ? `<div>
-                  <div class="tiny muted" style="font-weight:700;text-transform:uppercase;margin-bottom:3px;">Pass ${p.pass} Output</div>
-                  <pre style="${preStyle}font-family:inherit;font-size:12.5px;">${esc(p.rawOutput)}</pre>
-                </div>`
-              : p.parsedSummary
-              ? `<div class="tiny muted">${esc(p.parsedSummary)}</div>`
+              ? `<details style="border:1px solid var(--border);border-radius:5px;background:var(--panel-bg);overflow:hidden;">
+                  <summary style="padding:6px 10px;cursor:pointer;font-size:11.5px;font-weight:700;">Pass ${p.pass} Raw Output</summary>
+                  <pre style="${preStyle}font-family:inherit;font-size:12px;border:none;border-radius:0;">${esc(p.rawOutput)}</pre>
+                </details>`
               : ''
           }
           ${toolCallsHtml}
@@ -2197,11 +2585,15 @@ export function renderBatchRunTracesHtml(
     })
     .join('');
 
+  const modeTitle = isLegacy3Pass
+    ? `${selected.companyIds.length}-Company × 3-Pass Batch Trace (Legacy)`
+    : `2-Pass Simulated Routes (Batch of ${selected.companyIds.length} / 400)`;
+
   return `<div class="${compact ? 'mob-ailab-card' : 'panel'}" style="${compact ? '' : 'border:1px solid var(--primary-blue);'}">
     <div class="${compact ? 'mob-ailab-sec-head' : 'panel-header'}" style="flex-wrap:wrap;gap:6px;${compact ? '' : 'background:var(--soft-info-bg);'}">
       <div>
-        <div class="${compact ? 'mob-ailab-title' : 'panel-title'}">10-Company × 3-Pass Batch Trace (${list.length})</div>
-        <div class="tiny muted">${esc(selectedTime)} · h${selected.simHour.toFixed(1)} · ${selected.companyIds.length} companies · ${selected.totalDurationMs}ms</div>
+        <div class="${compact ? 'mob-ailab-title' : 'panel-title'}">${esc(modeTitle)} (${list.length})</div>
+        <div class="tiny muted">${esc(selectedTime)} · h${selected.simHour.toFixed(1)} · ${selected.companyIds.length} companies · ${selected.rpdUsed} req · saved ${selected.savedRpdVsSingle} RPD · ${selected.totalDurationMs}ms</div>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
         <span class="tag info" style="font-size:11px;">${selected.rpdUsed} RPD used · saved ${selected.savedRpdVsSingle}</span>
@@ -2532,7 +2924,7 @@ export function renderAiLabTab(s: GameState, lab: AiLabState): string {
             <button class="btn btn-sm" data-action="ailab-toggle-all-tools">${lab.showAllToolsTable ? 'Hide' : 'Show'} All Tools (${AI_TOOL_DECLARATIONS.length})</button>
             <button class="btn btn-sm" data-action="ailab-refresh-status">Refresh Status</button>
             <button class="btn btn-sm" data-action="ailab-smoke-test" ${lab.running ? 'disabled' : ''}>Run Smoke Test (/api/ai/test)</button>
-            <button class="btn btn-sm btn-primary" data-action="ai-lab-run-batch-10" ${lab.running ? 'disabled' : ''}>Run 10-Company 3-Pass Batch</button>
+            <button class="btn btn-sm btn-primary" data-action="ai-lab-run-batch-10" ${lab.running ? 'disabled' : ''}>Run ${DEFAULT_AI_BATCH_SIZE}-Company 2-Pass Batch</button>
           </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:16px;padding:10px 14px;background:var(--well-bg);border-top:1px solid var(--border);font-size:12px;align-items:center;">

@@ -38,7 +38,7 @@ import {
   isInventoryLocked,
 } from '../sim/engine';
 import type { B2BContract, BuildingAuction, GameState, HqSubTab, ResourceCategory, ResourceId, TransactionEntry } from '../types';
-import type { AiCompanyState, AiDecisionLogEntry } from '../ai/types';
+import { DEFAULT_AI_BATCH_SIZE, type AiCompanyState, type AiDecisionLogEntry } from '../ai/types';
 import { renderAiLoadingCardHtml, renderBatchRunTracesHtml, type AiLabState } from './aiLab';
 import type { UiDraft } from './render';
 import { uiIconImg } from '../icons';
@@ -320,7 +320,7 @@ function renderMobilePriceChartHtml(s: GameState, draft: UiDraft, itemId: string
         <span style="width:40px;flex-shrink:0;"></span>
       </div>
 
-      <div class="mob-sheet-scroll" style="padding:10px 10px 14px;">
+      <div class="mob-sheet-scroll" data-scroll-id="mob-mkt-chart" style="padding:10px 10px 14px;">
         <div class="mob-chart-card">
           <div class="mob-chart-card-title">CHART RESOLUTION</div>
           <div class="mob-res-grid">
@@ -659,7 +659,7 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
 function renderMobileExchangeOrdersHtml(s: GameState): string {
   const open = s.exchangeOrders.filter((o) => o.status === 'OPEN');
   return `
-    <div class="mob-sheet-scroll">
+    <div class="mob-sheet-scroll" data-scroll-id="mob-mkt-orders">
       <div class="mob-sec-bar">
         <span>Open Exchange Orders</span>
         <span class="mob-sec-bar-val">${open.length}</span>
@@ -799,7 +799,7 @@ function renderMobileExchangeBoostsHtml(s: GameState): string {
   const slotCost = getNextSlotBoostCost(s.unlockedSlots);
   const canUnlockSlot = hasEnoughBoosts(s, slotCost);
   return `
-    <div class="mob-sheet-scroll mob-exch-page">
+    <div class="mob-sheet-scroll mob-exch-page" data-scroll-id="mob-mkt-boosts">
       <div class="mob-exch-hdr">
         <div class="mob-exch-hdr-left">
           ${uiIconImg('ex_diamond', 16, 'mob-ui-ico-sm')}
@@ -850,7 +850,7 @@ function renderMobileExchangeBondsHtml(s: GameState, draft: UiDraft): string {
     });
 
   return `
-    <div class="mob-sheet-scroll mob-exch-page">
+    <div class="mob-sheet-scroll mob-exch-page" data-scroll-id="mob-mkt-bonds">
       <div class="mob-exch-hdr">
         <div class="mob-exch-hdr-left">
           ${uiIconImg('hq_statements', 15, 'mob-ui-ico-sm')}
@@ -955,7 +955,7 @@ function renderMobileExchangeGovOrdersHtml(s: GameState): string {
       : 0;
 
   return `
-    <div class="mob-sheet-scroll mob-exch-page">
+    <div class="mob-sheet-scroll mob-exch-page" data-scroll-id="mob-mkt-gov">
       ${
         tooSmall
           ? `<div class="mob-warn-banner">
@@ -1150,7 +1150,7 @@ function renderMobileExchangeAuctionsHtml(s: GameState, draft: UiDraft): string 
   });
 
   return `
-    <div class="mob-sheet-scroll mob-exch-page">
+    <div class="mob-sheet-scroll mob-exch-page" data-scroll-id="mob-mkt-auctions">
       <div class="mob-exch-hdr">
         <div class="mob-exch-hdr-left">
           ${uiIconImg('ex_gavel', 15, 'mob-ui-ico-sm')}
@@ -1350,7 +1350,7 @@ function renderMobileWhTotalHtml(s: GameState, draft: UiDraft): string {
   const outCollapsed = Boolean(collapsed['__outgoing']);
 
   return `
-    <div class="mob-sheet-scroll">
+    <div class="mob-sheet-scroll" data-scroll-id="mob-wh-total">
       <div class="mob-sec-bar mob-sec-grand">
         <span>Grand Total</span>
         <span class="mob-sec-bar-val">${fmtUsdPlain(grandTotal)}</span>
@@ -1512,7 +1512,7 @@ function renderMobileWhInventoryHtml(s: GameState, draft: UiDraft): string {
           })
           .join('');
 
-  return `<div class="mob-sheet-scroll mob-wh-scroll">${sectionsHtml}</div>`;
+  return `<div class="mob-sheet-scroll mob-wh-scroll" data-scroll-id="mob-wh-inv">${sectionsHtml}</div>`;
 }
 
 function renderContractFlowSummary(s: GameState, kind: 'out' | 'in'): string {
@@ -1591,7 +1591,7 @@ function renderMobileWhContractsHtml(s: GameState, draft: UiDraft, kind: 'out' |
   const title = kind === 'out' ? 'Outgoing contracts' : 'Incoming contracts';
 
   return `
-    <div class="mob-sheet-scroll">
+    <div class="mob-sheet-scroll" data-scroll-id="${kind === 'out' ? 'mob-wh-out' : 'mob-wh-in'}">
       <div class="mob-sec-bar">
         <span>${title}</span>
         <span class="mob-sort-toggle">
@@ -1995,7 +1995,7 @@ export function renderMobileExecutivesTabHtml(s: GameState): string {
   return `
     <div class="mob-page-shell">
       <div class="mob-page-body">
-        <div class="mob-sheet-scroll" style="padding:8px;">
+        <div class="mob-sheet-scroll" data-scroll-id="mob-exec" style="padding:8px;">
           <div class="mob-stmt-card">
             <div class="mob-sec-bar mob-sec-caps"><span>BOARD ROOM</span></div>
             <div class="mob-board-intro">
@@ -2151,12 +2151,12 @@ export function renderMobileAiLabTabHtml(s: GameState, lab: AiLabState): string 
   return `
     <div class="mob-page-shell">
       <div class="mob-page-body">
-        <div class="mob-sheet-scroll mob-ailab-stack">
+        <div class="mob-sheet-scroll mob-ailab-stack" data-scroll-id="mob-ailab">
           <div class="mob-ailab-card">
             <div class="mob-ailab-sec-head">
               <div>
                 <div class="mob-ailab-title">AI Experiential Lab</div>
-                <div class="tiny muted">10-Company × 3-Pass Batch &amp; Live Decisions</div>
+                <div class="tiny muted">2-Pass Simulated Routes (Batch of ${latestBatch?.companyIds.length ?? DEFAULT_AI_BATCH_SIZE} / 400)</div>
               </div>
               ${statusTag}
             </div>
@@ -2165,7 +2165,7 @@ export function renderMobileAiLabTabHtml(s: GameState, lab: AiLabState): string 
               <span class="tag info" style="font-size:10.5px;">Model: ${esc(activeModel)}</span>
               <span class="tag" style="font-size:10.5px;">Fallback: ${esc(lab.fallbackModel)}</span>
               <span class="tag" style="font-size:10.5px;">Thinking: ${esc(lab.thinkingLevel)}</span>
-              <span class="tag" style="font-size:10.5px;">Rivals: ${enabledCount}/10</span>
+              <span class="tag" style="font-size:10.5px;">Rivals: ${enabledCount}/${DEFAULT_AI_BATCH_SIZE}</span>
               <span class="tag" style="font-size:10.5px;">Today: ${s.aiSettings?.callsToday ?? 0} req</span>
             </div>
 
@@ -2173,7 +2173,7 @@ export function renderMobileAiLabTabHtml(s: GameState, lab: AiLabState): string 
               latestBatch
                 ? `<div class="mob-ailab-stats">
                     <div><span>Batches</span><strong>${lab.batchTraces.length}</strong></div>
-                    <div><span>Last RPD</span><strong>${latestBatch.rpdUsed} used</strong></div>
+                    <div><span>Last Req</span><strong>${latestBatch.rpdUsed} req</strong></div>
                     <div><span>Saved RPD</span><strong style="color:var(--soft-success-text);">+${latestBatch.savedRpdVsSingle}</strong></div>
                   </div>`
                 : ''
@@ -2186,7 +2186,7 @@ export function renderMobileAiLabTabHtml(s: GameState, lab: AiLabState): string 
               ${lab.running ? 'disabled' : ''}
               style="width:100%;min-height:42px;font-weight:700;font-size:13.5px;"
             >
-              ${lab.running ? '<span class="ai-btn-spinner"></span>Running 3-Pass Batch...' : 'Run 10-Company 3-Pass Batch'}
+              ${lab.running ? '<span class="ai-btn-spinner"></span>Running 2-Pass Batch...' : `Run ${DEFAULT_AI_BATCH_SIZE}-Company 2-Pass Batch`}
             </button>
 
             <div class="mob-ailab-subactions">
@@ -2204,9 +2204,9 @@ export function renderMobileAiLabTabHtml(s: GameState, lab: AiLabState): string 
           ${
             lab.running
               ? renderAiLoadingCardHtml(
-                  'Running 10-Company 3-Pass Batch',
+                  `Running ${DEFAULT_AI_BATCH_SIZE}-Company 2-Pass Batch`,
                   lab.statusMessage || `Model: ${activeModel}`,
-                  ['Pass 1: Audit & Draft', 'Pass 2: Conflict & B2B Check', 'Pass 3: Scoped Tool Commits']
+                  ['Pass 1: Audit & 3 Routes (A/B/C)', 'Local Sim: Item Flows & B2B Matches', 'Pass 2: Improved A2/B2/C2 & Commits']
                 )
               : ''
           }

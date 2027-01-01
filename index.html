@@ -281,8 +281,8 @@
       position: relative;
       z-index: 10;
       display: grid;
-      grid-template-rows: var(--topbar-h) 1fr;
-      grid-template-columns: var(--rail-w) 1fr;
+      grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+      grid-template-columns: var(--rail-w) minmax(0, 1fr);
       grid-template-areas:
         "topbar topbar"
         "rail main";
@@ -581,6 +581,9 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
+    }
+    .workspace > * {
+      flex-shrink: 0;
     }
     .workspace-pad {
       display: flex;
@@ -1055,8 +1058,8 @@
     }
     @media (max-width: 767px) {
       #app {
-        grid-template-rows: var(--topbar-h) 1fr 56px;
-        grid-template-columns: 1fr;
+        grid-template-rows: var(--topbar-h) minmax(0, 1fr) 56px;
+        grid-template-columns: minmax(0, 1fr);
         grid-template-areas:
           "topbar"
           "main"
@@ -1731,7 +1734,7 @@
     @media (max-width: 767px) {
       .chat-layout {
         grid-template-columns: 1fr;
-        grid-template-rows: auto 1fr;
+        grid-template-rows: auto minmax(0, 1fr);
       }
       .chat-dm-partners {
         flex-direction: row;
@@ -1746,7 +1749,7 @@
     }
     html[data-mobile-mode="true"] .chat-layout {
       grid-template-columns: 1fr;
-      grid-template-rows: auto 1fr;
+      grid-template-rows: auto minmax(0, 1fr);
     }
     html[data-mobile-mode="true"] .chat-dm-partners {
       flex-direction: row;
@@ -3350,8 +3353,8 @@
     }
     html[data-mobile-mode="true"] #app {
       display: grid;
-      grid-template-rows: calc(var(--topbar-h) + env(safe-area-inset-top)) 1fr calc(var(--mob-bottom-h) + env(safe-area-inset-bottom));
-      grid-template-columns: 1fr;
+      grid-template-rows: calc(var(--topbar-h) + env(safe-area-inset-top)) minmax(0, 1fr) calc(var(--mob-bottom-h) + env(safe-area-inset-bottom));
+      grid-template-columns: minmax(0, 1fr);
       grid-template-areas:
         "topbar"
         "main"
@@ -4472,16 +4475,23 @@
       flex-direction: column !important;
       background: linear-gradient(180deg, rgba(168,184,185,0.45) 0%, rgba(102,126,123,0.48) 100%) !important;
     }
+    html[data-mobile-mode="true"] .workspace.mob-non-map.mob-shell-locked > .mob-page-shell,
+    html[data-mobile-mode="true"] .workspace.mob-non-map.mob-shell-locked > .chat-panel,
+    html[data-mobile-mode="true"] .workspace.mob-non-map.mob-shell-locked > .exlab-shell {
+      flex: 1 1 0;
+      min-height: 0;
+    }
     html[data-mobile-mode="true"] .mob-page-shell {
       display: flex;
       flex-direction: column;
+      flex: 1 1 0;
       width: 100%;
       height: 100%;
       min-height: 0;
       overflow: hidden;
     }
     html[data-mobile-mode="true"] .mob-page-body {
-      flex: 1 1 auto;
+      flex: 1 1 0;
       min-height: 0;
       display: flex;
       flex-direction: column;
@@ -4489,8 +4499,10 @@
       background: rgba(226, 230, 232, 0.88);
     }
     html[data-mobile-mode="true"] .mob-sheet-scroll {
-      flex: 1 1 auto;
+      flex: 1 1 0;
+      min-height: 0;
       overflow-y: auto;
+      overflow-x: hidden;
       -webkit-overflow-scrolling: touch;
       padding-bottom: calc(16px + env(safe-area-inset-bottom));
     }
@@ -4585,7 +4597,7 @@
 
     /* Mobile Exchange Item Detail View (EXACT 222632 & 225004) */
     html[data-mobile-mode="true"] .mob-mkt-detail {
-      flex: 1 1 auto;
+      flex: 1 1 0;
       min-height: 0;
       display: flex;
       flex-direction: column;
@@ -4670,7 +4682,7 @@
     }
     html[data-mobile-mode="true"] .mob-mkt-book-wrap {
       position: relative;
-      flex: 1 1 auto;
+      flex: 1 1 0;
       min-height: 0;
       overflow: hidden;
       background: #eceff1;
@@ -4869,7 +4881,7 @@
 
     /* Mobile Full Price Chart Page (225027 & 225034) */
     html[data-mobile-mode="true"] .mob-chart-page {
-      flex: 1 1 auto;
+      flex: 1 1 0;
       min-height: 0;
       display: flex;
       flex-direction: column;
@@ -6680,8 +6692,12 @@
       font-size: 13px;
       padding: 7px 10px;
     }
+    html[data-mobile-mode="true"] .mob-page-body.mob-enc-body,
     .mob-enc-body {
+      flex: 1 1 0;
+      min-height: 0;
       overflow-y: auto;
+      overflow-x: hidden;
       -webkit-overflow-scrolling: touch;
       padding: 8px;
       display: block !important;
@@ -8000,6 +8016,9 @@
       max-width: 100%;
       box-sizing: border-box;
       overflow-x: hidden;
+    }
+    .mob-ailab-stack > * {
+      flex-shrink: 0;
     }
     .mob-ailab-card {
       background: var(--card-bg);

@@ -708,6 +708,7 @@ let lastOnboardingKey = '';
 let lastInspectorKey = '';
 let lastModalKey = '';
 let lastWorkspaceKey = '';
+let lastScrollContextKey = '';
 let lastDrawerKey = '';
 let lastCampusSubText = '';
 let lastCampusAoText = '';
@@ -720,6 +721,7 @@ export function resetRenderCaches(): void {
   lastInspectorKey = '';
   lastModalKey = '';
   lastWorkspaceKey = '';
+  lastScrollContextKey = '';
   lastDrawerKey = '';
   lastCampusSubText = '';
   lastCampusAoText = '';
@@ -2747,7 +2749,7 @@ function renderHqTab(s: GameState, draft: UiDraft): string {
     return `
       <div class="mob-page-shell">
         <div class="mob-page-body">
-          <div class="mob-sheet-scroll mob-hq-scroll ${s.selectedHqSubTab === 'achievements' ? 'mob-ach-scroll' : ''}">
+          <div class="mob-sheet-scroll mob-hq-scroll ${s.selectedHqSubTab === 'achievements' ? 'mob-ach-scroll' : ''}" data-scroll-id="mob-hq-${s.selectedHqSubTab}">
             ${isFullMobView ? mobBody : `<div class="mob-hq-card">${mobBody}</div>`}
           </div>
         </div>
@@ -4067,6 +4069,7 @@ function renderCompetitorMirrorWorkspace(el: HTMLElement, s: GameState, draft: U
   const mob = isMobileMode(s);
   el.classList.remove('mob-non-map', 'mob-shell-locked');
   el.classList.toggle('mob-mirror-view', mob);
+  lastScrollContextKey = '';
   const pid = draft.viewingCompanyId!;
   const p = PARTNERS.find((x) => x.id === pid) ?? PARTNERS[0];
   const aiC = s.aiCompanies?.[p.id];
@@ -4308,6 +4311,7 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
   el.classList.toggle('mob-shell-locked', mob && MOB_SHELL_LOCKED_TABS.has(s.selectedTab));
 
   if (s.selectedTab === 'map') {
+    lastScrollContextKey = '';
     if (mob) {
       const selectedPlot = s.plots[s.selectedPlot] ?? s.plots[0];
       // Exclude volatile draft.mobileProdQty from inspKey so typing inside #mob-prod-qty-input never destroys focus/caret!
@@ -4360,16 +4364,36 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
     return;
   }
 
-  // Preserve scroll positions across re-renders (prevents market list teleport bug!)
-  const mainScroll = el.scrollTop;
+  const scrollContextKey = [
+    mob ? 'M' : 'D',
+    s.selectedTab,
+    s.selectedTab === 'hq' ? s.selectedHqSubTab : '',
+    s.selectedTab === 'market'
+      ? `${draft.mobileMarketSubTab}:${draft.mobileMarketItemOpen ? (draft.mobileMarketShowChart ? `chart:${s.selectedMarketItem}` : `item:${s.selectedMarketItem}`) : 'list'}`
+      : '',
+    s.selectedTab === 'warehouse' ? draft.mobileWarehouseSubTab : '',
+    s.selectedTab === 'encyclopedia'
+      ? `${draft.encMode}:${draft.encSelectedType ?? ''}:${draft.encSelectedId ?? ''}:${draft.encMiscView}`
+      : '',
+    s.selectedTab === 'library' ? draft.librarySelectedGuide : '',
+    s.selectedTab === 'chat' ? `${draft.selectedChatChannel}:${draft.selectedPartnerId ?? ''}` : '',
+  ].join(':');
+  const sameScrollContext = scrollContextKey === lastScrollContextKey;
+
+  // Preserve scroll positions across in-place re-renders on the same tab/sub-tab
+  const mainScroll = sameScrollContext ? el.scrollTop : 0;
+  const mobSheetNodeBefore = sameScrollContext ? (el.querySelector('.mob-sheet-scroll') as HTMLElement | null) : null;
+  const mobSheetTopBefore = mobSheetNodeBefore ? mobSheetNodeBefore.scrollTop : 0;
   const scrollMap: Record<string, { top: number; left: number; atBottom: boolean }> = {};
-  el.querySelectorAll<HTMLElement>('[data-scroll-id]').forEach((node) => {
-    const sid = node.dataset.scrollId;
-    if (sid) {
-      const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
-      scrollMap[sid] = { top: node.scrollTop, left: node.scrollLeft, atBottom };
-    }
-  });
+  if (sameScrollContext) {
+    el.querySelectorAll<HTMLElement>('[data-scroll-id]').forEach((node) => {
+      const sid = node.dataset.scrollId;
+      if (sid) {
+        const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 24;
+        scrollMap[sid] = { top: node.scrollTop, left: node.scrollLeft, atBottom };
+      }
+    });
+  }
 
   const activeEl = document.activeElement as (HTMLInputElement | HTMLTextAreaElement) | null;
   const activeDraftInput =
@@ -4433,10 +4457,11 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
       break;
   }
 
-  el.scrollTop = mainScroll;
+  lastScrollContextKey = scrollContextKey;
+  el.scrollTop = sameScrollContext ? mainScroll : 0;
   el.querySelectorAll<HTMLElement>('[data-scroll-id]').forEach((node) => {
     const sid = node.dataset.scrollId;
-    const prev = sid ? scrollMap[sid] : undefined;
+    const prev = sameScrollContext && sid ? scrollMap[sid] : undefined;
     if (sid === 'chat-room-msgs' || sid === 'chat-dm-msgs') {
       if (!prev || prev.atBottom) {
         node.scrollTop = node.scrollHeight;
@@ -4447,8 +4472,17 @@ export function renderWorkspace(el: HTMLElement, s: GameState, draft: UiDraft): 
     } else if (prev) {
       node.scrollTop = prev.top;
       node.scrollLeft = prev.left;
+    } else if (!sameScrollContext) {
+      node.scrollTop = 0;
+      node.scrollLeft = 0;
     }
   });
+  if (sameScrollContext) {
+    const mobSheetNodeAfter = el.querySelector('.mob-sheet-scroll') as HTMLElement | null;
+    if (mobSheetNodeAfter && (!mobSheetNodeAfter.dataset.scrollId || !scrollMap[mobSheetNodeAfter.dataset.scrollId])) {
+      mobSheetNodeAfter.scrollTop = mobSheetTopBefore;
+    }
+  }
   el.querySelectorAll<HTMLTextAreaElement>('textarea.chat-textarea').forEach((ta) => {
     ta.style.height = 'auto';
     ta.style.height = `${Math.min(120, Math.max(34, ta.scrollHeight))}px`;

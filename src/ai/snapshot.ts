@@ -36,10 +36,11 @@ import {
   type BuildingRetailItemDossier,
   type BuildingTypeDossier,
 } from './buildingLibrary';
-import type {
-  AiCompanyState,
-  AiStrategicMilestone,
-  AiStrategicPhase,
+import {
+  DEFAULT_AI_BATCH_SIZE,
+  type AiCompanyState,
+  type AiStrategicMilestone,
+  type AiStrategicPhase,
 } from './types';
 
 export type { BuildingRecipeDossier, BuildingRetailItemDossier, BuildingTypeDossier };
@@ -1719,15 +1720,17 @@ export interface BatchedPlanningSnapshot {
 const SHARED_BATCH_OMIT_KEYS = new Set(['d', 'h', 'sea', 'phase', 'phaseMult', 'ev', 'px', 'mkt']);
 
 /**
- * Shared-once snapshot builder for up to 10 AI companies in a single batched strategic review.
+ * Shared-once snapshot builder for a configurable batch of AI companies (default DEFAULT_AI_BATCH_SIZE).
  * Emits global clock, economy phase, events, merged prices & live exchange depth once in `shared`,
  * and keeps each company's isolated planning slice keyed by `id`.
  */
 export function buildBatchedPlanningSnapshot(
   s: GameState,
-  companies: AiCompanyState[]
+  companies: AiCompanyState[],
+  batchSize: number = DEFAULT_AI_BATCH_SIZE
 ): BatchedPlanningSnapshot {
-  const batch = companies.filter(Boolean).slice(0, 10);
+  const limit = Math.max(1, Math.floor(batchSize));
+  const batch = companies.filter(Boolean).slice(0, limit);
   const phaseMeta = ECONOMY_PHASE_META[s.economyPhase];
   const mergedPx: Record<string, number> = {};
   const mergedMktMap = new Map<string, [string, number, number, number, number]>();

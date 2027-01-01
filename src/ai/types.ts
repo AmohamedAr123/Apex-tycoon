@@ -232,6 +232,8 @@ export interface DecisionAnswer {
   scores?: Record<string, number>;
 }
 
+export const DEFAULT_AI_BATCH_SIZE = 10;
+
 export interface AiBatchPromptSections {
   header: string;
   sharedTokens: number;
@@ -250,6 +252,46 @@ export interface AiBatchToolCallTrace {
   resultSummary: string;
 }
 
+export interface AiBatchB2BMatch {
+  sellerId: string;
+  buyerId: string;
+  itemId: string;
+  dailyQty: number;
+  quality: number;
+}
+
+export interface AiSimulatedRouteTrace {
+  id: string;
+  label: string;
+  rationale: string;
+  buildings: import('./roster200').RosterBuilding[];
+  itemFlows: import('./roster200').ItemFlowBalance[];
+  buyingTags: string[];
+  sellingTags: string[];
+  buyingOffers: import('./roster200').RosterTradeOffer[];
+  sellingOffers: import('./roster200').RosterTradeOffer[];
+  estRevenue24h: number;
+  estInputCost24h: number;
+  estNetProfit24h: number;
+  balanceScore: number;
+  bottlenecks: string[];
+  isBest: boolean;
+  plannedActions?: string;
+}
+
+export interface AiCompanyRouteSimTrace {
+  companyId: string;
+  companyName: string;
+  companyThought?: string;
+  routes: AiSimulatedRouteTrace[];
+  bestRouteId: string;
+  deltaVsPass1Best?: {
+    profit24hDelta: number;
+    balanceScoreDelta: number;
+    deficitsDelta: number;
+  };
+}
+
 export interface AiBatchPassTrace {
   pass: 1 | 2 | 3;
   label: string;
@@ -258,6 +300,9 @@ export interface AiBatchPassTrace {
   parsedSummary?: string;
   reasoningNotes?: string;
   toolCalls?: AiBatchToolCallTrace[];
+  routeSimulations?: AiCompanyRouteSimTrace[];
+  b2bMatches?: AiBatchB2BMatch[];
+  parseWarnings?: string[];
   durationMs: number;
   modelUsed?: string;
   ok: boolean;
@@ -275,4 +320,3 @@ export interface AiBatchRunTrace {
   rpdUsed: number;
   savedRpdVsSingle: number;
 }
-

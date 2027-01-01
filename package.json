@@ -8,7 +8,7 @@
     "build": "esbuild src/main.ts --bundle --outfile=dist/game.js --format=iife --target=es2020 --sourcemap",
     "start": "node server.js",
     "lint": "tsc --noEmit",
-    "test": "npx tsx --test src/ai/dmRouter.test.ts src/ai/roster200.test.ts src/sim/engine.invariants.test.ts src/sim/liveExchange.test.ts",
+    "test": "npx tsx --test src/ai/dmRouter.test.ts src/ai/roster200.test.ts src/ai/routeSimulator.test.ts src/sim/engine.invariants.test.ts src/sim/liveExchange.test.ts",
     "desktop:run": "neu run",
     "desktop:build": "neu build"
   },
