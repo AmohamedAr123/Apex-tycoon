@@ -2214,7 +2214,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
   );
   const hasReserveAsk = sortedAsks.some((a) => Boolean(a.isReserve));
   const waitingDemandList = liveSnap?.waitingDemand ?? [];
-  const waitingDemandTotal = waitingDemandList.reduce((acc, d) => acc + Math.max(0, d.qtyRemaining), 0);
+  const waitingDemandTotal = waitingDemandList.reduce((acc, d) => acc + Math.max(0, d.qty), 0);
 
   const bidsHtml =
     sortedBids.length > 0
@@ -2234,7 +2234,7 @@ function renderMarketTab(s: GameState, draft: UiDraft): string {
             <strong class="pos">${Math.round(waitingDemandTotal).toLocaleString()}u</strong> live waiting demand across ${waitingDemandList.length} buyer${waitingDemandList.length === 1 ? '' : 's'}.
             ${waitingDemandList
               .slice(0, 6)
-              .map((d) => `<div style="display:flex;justify-content:space-between;margin-top:3px;"><span>${esc(d.companyName)}</span><span class="mono">${Math.round(d.qtyRemaining).toLocaleString()}u</span></div>`)
+              .map((d) => `<div style="display:flex;justify-content:space-between;margin-top:3px;"><span>${esc(d.ownerName)}</span><span class="mono">${Math.round(d.qty).toLocaleString()}u</span></div>`)
               .join('')}
           </div>`
         : `<div class="tiny muted" style="padding:10px;text-align:center;">No open bids.</div>`;

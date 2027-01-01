@@ -2900,6 +2900,10 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'buyout-auction': {
+      if (AUCTIONS_LOCKED) {
+        pushToast('Building Auctions are coming soon while the live Exchange rolls out.', 'info');
+        break;
+      }
       const aucId = target.dataset.auction ?? '';
       if (buyNowAuction(state, aucId, simCallbacks)) {
         persistActiveSave();

@@ -1085,10 +1085,16 @@ export function manageReserveLiquidityForBook(
       MARKET_RESERVE_MIN_PREMIUM + severity * (MARKET_RESERVE_MAX_PREMIUM - MARKET_RESERVE_MIN_PREMIUM);
     const floor = book.basePrice * MARKET_PRICE_FLOOR_MULT;
     const ceil = book.basePrice * MARKET_PRICE_CEIL_MULT;
-    const reservePrice = r2(clamp(book.basePrice * (1 + premium), floor, ceil));
+    let reservePrice = r2(clamp(book.basePrice * (1 + premium), floor, ceil));
 
     if (existingReserveIdx >= 0) {
       const existing = book.asks[existingReserveIdx];
+      const wouldUndercutReal = book.asks.some(
+        (a) => !a.isReserve && a.qty > 0 && a.unitPrice < existing.unitPrice && a.unitPrice >= reservePrice
+      );
+      if (wouldUndercutReal) {
+        reservePrice = existing.unitPrice;
+      }
       const qtyDeltaPct = Math.abs(targetQty - existing.qty) / Math.max(1, existing.qty);
       const priceDeltaPct = Math.abs(reservePrice - existing.unitPrice) / Math.max(0.01, existing.unitPrice);
       if (qtyDeltaPct < 0.10 && priceDeltaPct < 0.02) {
@@ -1264,7 +1270,11 @@ function executeFillOnAsk(
   const ask = book.asks[askIdx];
   if (!ask || ask.qty <= 0 || qtyWanted <= 0) return { filled: 0, spent: 0, avgPrice: 0 };
 
-  const maxAffordable = Math.floor(buyer.cash / Math.max(0.01, ask.unitPrice));
+  const reserveFloor = ask.isReserve
+    ? Math.max(50, Math.min(buyer.startingCash * 0.05, buyer.dailyOperatingCost * 0.05))
+    : 0;
+  const spendableCash = ask.isReserve ? Math.max(0, buyer.cash - reserveFloor) : buyer.cash;
+  const maxAffordable = Math.floor(spendableCash / Math.max(0.01, ask.unitPrice));
   const fillQty = Math.min(ask.qty, Math.floor(qtyWanted), maxAffordable);
   if (fillQty <= 0) return { filled: 0, spent: 0, avgPrice: 0 };
 
@@ -2290,6 +2300,7 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
     book.vwap24h = book.vol24h > 0 ? r2(sumNotional / book.vol24h) : book.spot;
 
     const askDepth = book.asks.reduce((a, o) => a + o.qty, 0);
+    const realAskDepth = book.asks.reduce((a, o) => (!o.isReserve && o.qty > 0 ? a + o.qty : a), 0);
     const waitingDemandDepth = book.waitingDemand.reduce((a, d) => a + d.qty, 0);
     const isActive =
       askDepth > 0 ||
@@ -2299,8 +2310,8 @@ export function runPriceDiscoveryTick(s: GameState, options?: { logQuiet?: boole
       book.hourVol > 0 ||
       (book.history.length > 1 && book.vol24h > 0);
 
-    // Dampen bookImbalance with log1p; keep 0.15 idle decay toward 0 when current-hour flow is zero
-    const logAsk = Math.log1p(Math.max(0, askDepth));
+    // Dampen bookImbalance with log1p using real organic ask depth so Reserve asks do not suppress scarcity prices
+    const logAsk = Math.log1p(Math.max(0, realAskDepth));
     const logWait = Math.log1p(Math.max(0, waitingDemandDepth));
     const bookImbalance = (logWait - logAsk) / Math.max(1, logWait + logAsk);
     const logSupply = Math.log1p(Math.max(0, book.hourSupply));

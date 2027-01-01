@@ -1237,7 +1237,7 @@ test('19. Pass 2 profit-regression guard prevents big profit drops vs Pass 1 BES
   const [co] = makeBatchCompanies(s, 1);
   // Give the company a high-profit Pass 1 plan on power_plant Lv 10
   co.plots = [
-    { index: 0, buildingType: 'power_plant', level: 10, targetItemId: 'power', stageRole: 'output', quality: 0, hours: 24 },
+    { index: 0, buildingType: 'power_plant', level: 10, production: null, retail: null },
   ];
   const p1Parsed = new Map([
     [

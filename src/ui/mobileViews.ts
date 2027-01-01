@@ -586,7 +586,7 @@ function renderMobileExchangeItemDetailHtml(s: GameState, draft: UiDraft): strin
   const calc = computeMobileMarketAction(s, item.id, q, draft.mobileMarketQty, side);
 
   const hasReserveAsk = side === 'buy' && rawOrders.some((ord) => Boolean(ord.isReserve));
-  const waitingDemandTotal = liveSnap ? liveSnap.waitingDemand.reduce((acc, d) => acc + Math.max(0, d.qtyRemaining), 0) : 0;
+  const waitingDemandTotal = liveSnap ? liveSnap.waitingDemand.reduce((acc, d) => acc + Math.max(0, d.qty), 0) : 0;
 
   const rowsHtml =
     rawOrders.length === 0

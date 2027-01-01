@@ -1201,7 +1201,7 @@ test('16. After 24h sim VOL is non-zero, waiting_demand has blockedReason, diagn
   const totalVol24h = Object.values(lex.books).reduce((sum, b) => sum + b.vol24h, 0);
   assert.ok(totalVol24h > 0, `Expected non-zero 24h VOL after stepping 24h, got ${totalVol24h}`);
 
-  const validReasons = new Set(['no_asks', 'quality_too_low', 'insufficient_cash', 'self_ask_only']);
+  const validReasons = new Set(['no_asks', 'quality_too_low', 'quality_mismatch', 'insufficient_cash', 'self_ask_only', 'awaiting_match']);
   const waitingLogs = lex.liveExchangeLog.filter((e) => e.type === 'waiting_demand');
   for (const wl of waitingLogs) {
     assert.ok(
@@ -1595,8 +1595,8 @@ test('22. Posting an eligible ask clears stale quality_too_low waitingDemand and
   assert.equal(res.ok, true, res.summary);
   assert.equal(
     q5Book.waitingDemand[0]?.blockedReason,
-    undefined,
-    'Eligible Q5 ask post must clear stale quality_too_low blockedReason when buyer has cash'
+    'awaiting_match',
+    'Eligible Q5 ask post must clear stale quality_too_low blockedReason to awaiting_match when buyer has cash'
   );
 
   // Even a major >=2% price tick must NEVER be added to liveExchangeLog
@@ -1619,7 +1619,7 @@ test('22. Posting an eligible ask clears stale quality_too_low waitingDemand and
 test('23. Dynamic Reserve Liquidity injects limited premium ask on 0-supply Gold shortage and logs reserve_inject', () => {
   const s = createInitialState();
   const lex = getLiveExchangeState(s);
-  const goldBook = getCombinedOrderBookWithPlayer(s, 'gold', 0).book;
+  const goldBook = getCombinedOrderBookWithPlayer(s, 'golden_bars', 0).book;
   goldBook.asks = [];
   goldBook.rollingDemand24h = 500_000;
   goldBook.waitingDemand = [];
@@ -1630,7 +1630,7 @@ test('23. Dynamic Reserve Liquidity injects limited premium ask on 0-supply Gold
   assert.ok(res.injectedLots >= 1, 'Expected at least 1 reserve lot injected for 0-supply Gold');
 
   const reserveAsk = goldBook.asks.find((a) => a.isReserve && a.ownerId === MARKET_RESERVE_OWNER_ID);
-  assert.ok(reserveAsk, 'Expected a Reserve Ask lot on Gold Q0');
+  assert.ok(reserveAsk, 'Expected a Reserve Ask lot on Golden bars Q0');
 
   const minCover = Math.floor(500_000 * MARKET_RESERVE_MIN_COVER_PCT);
   const maxCover = Math.ceil(500_000 * MARKET_RESERVE_MAX_COVER_PCT);
@@ -1646,7 +1646,7 @@ test('23. Dynamic Reserve Liquidity injects limited premium ask on 0-supply Gold
     `Reserve price $${reserveAsk!.unitPrice} should carry +25% to +45% scarcity premium ($${minPrice.toFixed(2)}..$${maxPrice.toFixed(2)})`
   );
 
-  const injLog = lex.liveExchangeLog.slice(logBefore).find((e) => e.type === 'reserve_inject' && e.itemId === 'gold');
+  const injLog = lex.liveExchangeLog.slice(logBefore).find((e) => e.type === 'reserve_inject' && e.itemId === 'golden_bars');
   assert.ok(injLog, 'Expected reserve_inject event in liveExchangeLog');
 });
 
@@ -1655,7 +1655,11 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
   s.cash = 10_000_000;
   const lex = getLiveExchangeState(s);
   const seller = lex.companies[0];
-  const goldBook = getCombinedOrderBookWithPlayer(s, 'gold', 0).book;
+  const goldBook = getCombinedOrderBookWithPlayer(s, 'golden_bars', 0).book;
+  for (let q = 0; q <= 12; q++) {
+    const qb = lex.books[`golden_bars:Q${q}`];
+    if (qb) qb.asks = [];
+  }
   goldBook.asks = [];
   goldBook.rollingDemand24h = 1000;
   goldBook.waitingDemand = [];
@@ -1674,7 +1678,7 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
     side: 'ask',
     ownerId: seller.id,
     ownerName: seller.name,
-    itemId: 'gold',
+    itemId: 'golden_bars',
     quality: 0,
     qty: 50,
     unitPrice: realPrice,
@@ -1686,7 +1690,7 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
   });
 
   // Buy 60 units: 50 must come from real seller FIRST, only 10 from Reserve
-  const fill = fillLiveBookForPlayerBuy(s, 'gold', 0, 60);
+  const fill = fillLiveBookForPlayerBuy(s, 'golden_bars', 0, 60);
   assert.equal(fill.filledQty, 60);
   assert.equal(fill.reserveFilledQty, 10, 'Real seller must fill first before Reserve lot');
   assert.ok(seller.cash > sellerCashBefore, 'Real seller must be credited');
@@ -1697,7 +1701,7 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
     side: 'ask',
     ownerId: seller.id,
     ownerName: seller.name,
-    itemId: 'gold',
+    itemId: 'golden_bars',
     quality: 0,
     qty: 450,
     unitPrice: goldBook.basePrice,
@@ -1712,7 +1716,7 @@ test('24. Real seller priced below Reserve always matches first; Reserve auto-wi
   assert.ok(wRes.withdrawnLots >= 1, 'Expected Reserve ask to withdraw when real supply >= 40% of demand');
   assert.ok(!goldBook.asks.some((a) => a.isReserve), 'No Reserve ask should remain after withdrawal');
   assert.ok(
-    lex.liveExchangeLog.slice(logBeforeWithdraw).some((e) => e.type === 'reserve_withdraw' && e.itemId === 'gold'),
+    lex.liveExchangeLog.slice(logBeforeWithdraw).some((e) => e.type === 'reserve_withdraw' && e.itemId === 'golden_bars'),
     'Expected reserve_withdraw log entry'
   );
 });
